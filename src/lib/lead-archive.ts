@@ -65,12 +65,17 @@ export function cardFiledOn(company: { filedOn?: string; scoutBatch?: string }) 
   return "";
 }
 
-/** A send, a wording approval, or a queue that is not Coco's background draft. A stored draft is not a block. */
-export function outreachBlocksArchive(record: OutreachRecord | null | undefined) {
+/** A send or an approved wording. A stored draft and any queue, including a stale predraft, do not block. */
+function sentOrWordingBlocksArchive(record: OutreachRecord | null | undefined) {
   if (!record) return false;
   if (record.firstSentAt || (record.touches ?? 0) > 0 || record.sendApproved) return true;
-  if (Object.values(record.drafts ?? {}).some((draft) => Boolean(draft?.sent))) return true;
-  if (!record.queue?.queuedAt) return false;
+  return Object.values(record.drafts ?? {}).some((draft) => Boolean(draft?.sent));
+}
+
+/** A send, a wording approval, or a queue that is not Coco's background draft. Restore and the expired stamp still use this. */
+export function outreachBlocksArchive(record: OutreachRecord | null | undefined) {
+  if (sentOrWordingBlocksArchive(record)) return true;
+  if (!record?.queue?.queuedAt) return false;
   if (record.queue.queuedBy === COCO_PREDRAFT_BY) {
     const draft = record.drafts?.["1"];
     const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedSubject || draft?.editedBody);
@@ -83,6 +88,7 @@ function pipelineBlocksArchive(company: { pipeline?: string }) {
   return Boolean(company.pipeline && SENT_PIPELINE.has(company.pipeline));
 }
 
+/** Filed before today and still unreviewed, unless it was sent, wording-approved, or its review is approved. */
 export function archiveEligible(
   company: Company,
   record: OutreachRecord | null | undefined,
@@ -92,7 +98,7 @@ export function archiveEligible(
   if (pipelineBlocksArchive(company)) return false;
   const filed = cardFiledOn(company);
   if (!filed || filed >= today) return false;
-  if (outreachBlocksArchive(record)) return false;
+  if (sentOrWordingBlocksArchive(record)) return false;
   return true;
 }
 
@@ -104,21 +110,21 @@ export function expiredNeedsStamp(company: Company, record: OutreachRecord | nul
   return true;
 }
 
-/** Unreviewed cards filed before today, plus expired cards that have no archivedOn. Queued and sent cards are included. */
-export function countArchiveBacklog(companies: readonly Company[], today: string) {
+/** Same cards the archive will take: archiveEligible, plus expired cards that still need an archivedOn stamp. */
+export function countArchiveBacklog(
+  companies: readonly Company[],
+  records: ReadonlyMap<string, OutreachRecord>,
+  today: string,
+) {
   return companies.filter((company) => {
-    if (company.archivedOn) return false;
-    const review = company.review ?? "unreviewed";
-    if (review === "expired-unreviewed") return true;
-    if (review !== "unreviewed") return false;
-    const filed = cardFiledOn(company);
-    return Boolean(filed) && filed < today;
+    const record = records.get(company.id) ?? null;
+    return archiveEligible(company, record, today) || expiredNeedsStamp(company, record);
   }).length;
 }
 
 /**
  * Apply the backup onto a freshly read book.
- * A card that was approved, queued, or sent since the backup is left alone.
+ * A card that was approved or sent since the backup is left alone.
  * Cards Hunter added stay. No card is removed.
  */
 export function mergeArchive(
@@ -232,7 +238,7 @@ export async function archiveUnreviewedBeforeToday(options?: { today?: string; n
     const fresh = await loadBook();
     if (fresh.storage !== "redis") throw new Error("Redis is not configured");
     const records = await readOutreachMap(redis);
-    before = countArchiveBacklog(fresh.book.companies, today);
+    before = countArchiveBacklog(fresh.book.companies, records, today);
     const merged = mergeArchive(fresh.book.companies, records, backup, today);
     archived = merged.archived;
     fromUnreviewed = merged.fromUnreviewed;
@@ -241,7 +247,7 @@ export async function archiveUnreviewedBeforeToday(options?: { today?: string; n
     const check = await loadBook();
     if (check.storage !== "redis") break;
     const checkRecords = await readOutreachMap(redis);
-    after = countArchiveBacklog(check.book.companies, today);
+    after = countArchiveBacklog(check.book.companies, checkRecords, today);
     const missed = backup.cards.filter((card) => {
       const current = check.book.companies.find((item) => item.id === card.id);
       if (!current) return false;
