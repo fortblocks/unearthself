@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 import { readCocoWakeFailures } from "./coco-wake.ts";
-import { COCO_PREDRAFT_BY, HUNTER_OUTREACH_KEY, wakeCocoDraft } from "./hunter-outreach.ts";
+import { COCO_PREDRAFT_BY, HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord } from "./hunter-outreach.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { mergeHunterCompanies } from "./hunter-phase.ts";
 import {
   ARCHIVE_BACKUP_PREFIX,
   archiveUnreviewedBeforeToday,
   companiesForLeadLists,
+  countArchiveBacklog,
   leadIsArchived,
   readArchiveBackup,
   restoreArchivedFromBackup,
@@ -230,11 +231,11 @@ describe("lead archive", { concurrency: 1 }, () => {
 
     const now = new Date("2026-11-30T18:00:00.000Z");
     const result = await archiveUnreviewedBeforeToday({ today: TODAY, now });
-    assert.equal(result.before, 10);
-    assert.equal(result.after, 5);
-    assert.equal(result.fromUnreviewed, 4);
+    assert.equal(result.before, 8);
+    assert.equal(result.after, 1);
+    assert.equal(result.fromUnreviewed, 6);
     assert.equal(result.stampedExpired, 1);
-    assert.equal(result.archived, 5);
+    assert.equal(result.archived, 7);
     assert.equal(result.backupKey.startsWith(ARCHIVE_BACKUP_PREFIX), true);
     assert.equal(result.backup.cards.find((item) => item.id === "old-a")?.email, originalEmail);
     const priorExpired = result.backup.cards.find((item) => item.id === "already");
@@ -257,8 +258,10 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(byId.get("new-co")?.archivedOn, undefined);
     assert.equal(byId.get("today")?.review, "unreviewed");
     assert.equal(byId.get("approved")?.review, "approved");
-    assert.equal(byId.get("inflight")?.review, "unreviewed");
-    assert.equal(byId.get("queued")?.review, "unreviewed");
+    assert.equal(byId.get("inflight")?.review, "expired-unreviewed");
+    assert.equal(byId.get("inflight")?.archivedOn, TODAY);
+    assert.equal(byId.get("queued")?.review, "expired-unreviewed");
+    assert.equal(byId.get("queued")?.archivedOn, TODAY);
     assert.equal(byId.get("sent")?.review, "unreviewed");
     assert.equal(byId.get("piped")?.review, "unreviewed");
     assert.equal(byId.get("skipped")?.review, "skipped");
@@ -268,7 +271,7 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(expiredUnreviewedAlarmCount(book?.companies ?? []), 0);
 
     const downloaded = await readArchiveBackup(result.backupKey);
-    assert.equal(downloaded.cards.length, 6);
+    assert.equal(downloaded.cards.length, 8);
     assert.equal(downloaded.at, now.toISOString());
 
     const drafted = redis.hashes.get(HUNTER_OUTREACH_KEY)?.drafted as { touches: number };
@@ -294,6 +297,10 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(next.get("old-b")?.review, "approved");
     assert.equal(next.get("drafted")?.review, "expired-unreviewed");
     assert.equal(next.get("drafted")?.archivedOn, TODAY);
+    assert.equal(next.get("inflight")?.review, "expired-unreviewed");
+    assert.equal(next.get("inflight")?.archivedOn, TODAY);
+    assert.equal(next.get("queued")?.review, "expired-unreviewed");
+    assert.equal(next.get("queued")?.archivedOn, TODAY);
     assert.equal(next.get("batch")?.review, "unreviewed");
     assert.equal(next.get("batch")?.archivedOn, undefined);
     assert.equal(next.get("already")?.review, "expired-unreviewed");
@@ -333,8 +340,8 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(result.fromUnreviewed, 1);
     assert.equal(result.stampedExpired, 2);
     assert.equal(result.archived, 3);
-    assert.equal(result.before, 5);
-    assert.equal(result.after, 2);
+    assert.equal(result.before, result.archived);
+    assert.equal(result.after, 0);
     assert.deepEqual(
       result.backup.cards.map((item) => item.id).sort(),
       ["expired-today", "fresh", "old-expired"],
@@ -381,6 +388,104 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(next.get("stamped")?.archivedOn, YESTERDAY);
     assert.equal((await redis.get(result.backupKey)) != null, true);
     assert.equal(expiredUnreviewedAlarmCount(after?.companies ?? []), 4);
+  });
+
+  test("queued, drafted, and stale-predraft cards filed before today are archived", async () => {
+    const queuedAt = "2026-11-29T15:00:00.000Z";
+    const companies = [
+      card({ id: "queued", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "drafted", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "stale", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "sent", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "sent-draft", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "send", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "wording", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "approved", review: "approved", filedOn: YESTERDAY }),
+      card({ id: "today", review: "unreviewed", filedOn: TODAY }),
+      card({ id: "piped", review: "unreviewed", filedOn: YESTERDAY, pipeline: "sent" }),
+    ];
+    const records = new Map<string, OutreachRecord>([
+      [
+        "queued",
+        {
+          cardId: "queued",
+          touches: 0,
+          events: [],
+          queue: { queuedAt, queuedBy: "chris" },
+        },
+      ],
+      [
+        "drafted",
+        {
+          cardId: "drafted",
+          touches: 0,
+          events: [],
+          queue: { queuedAt, queuedBy: "ada@unearthself.xyz" },
+          drafts: { "1": { subject: "A different room", body: "Hello from Drumheller.", draftedAt: queuedAt } },
+        },
+      ],
+      [
+        "stale",
+        {
+          cardId: "stale",
+          touches: 0,
+          events: [],
+          queue: { queuedAt, queuedBy: COCO_PREDRAFT_BY },
+        },
+      ],
+      ["sent", { cardId: "sent", touches: 1, events: [] }],
+      [
+        "sent-draft",
+        {
+          cardId: "sent-draft",
+          touches: 0,
+          events: [],
+          drafts: { "1": { subject: "Sent", body: "Already gone.", sent: { subject: "Sent", body: "Already gone.", at: queuedAt } } },
+        },
+      ],
+      ["send", { cardId: "send", touches: 0, events: [], firstSentAt: queuedAt }],
+      [
+        "wording",
+        {
+          cardId: "wording",
+          touches: 0,
+          events: [],
+          sendApproved: { eventId: "evt-wording", touch: 1, subject: "Approved", body: "The wording stands.", at: queuedAt },
+        },
+      ],
+      ["today", { cardId: "today", touches: 0, events: [], queue: { queuedAt, queuedBy: "chris" } }],
+    ]);
+    assert.equal(countArchiveBacklog(companies, records, TODAY), 3);
+    const redis = memoryRedis();
+    redis.hashes.set(HUNTER_OUTREACH_KEY, Object.fromEntries(records));
+    const outreachBefore = structuredClone(redis.hashes.get(HUNTER_OUTREACH_KEY));
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+
+    const result = await archiveUnreviewedBeforeToday({ today: TODAY, now: new Date("2026-11-30T18:00:00.000Z") });
+    assert.equal(result.before, 3);
+    assert.equal(result.before, result.archived);
+    assert.equal(result.after, 0);
+    assert.equal(result.fromUnreviewed, 3);
+    assert.equal(result.stampedExpired, 0);
+    assert.deepEqual(result.backup.cards.map((item) => item.id).sort(), ["drafted", "queued", "stale"]);
+    assert.equal(redis.written.includes(HUNTER_DNC_KEY), false);
+    assert.equal(redis.written.includes(HUNTER_OUTREACH_KEY), false);
+    assert.deepEqual(redis.hashes.get(HUNTER_OUTREACH_KEY), outreachBefore);
+
+    const book = await redis.get<LeadsBook>(LEADS_KEY);
+    const byId = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    assert.equal(byId.size, companies.length);
+    for (const id of ["queued", "drafted", "stale"]) {
+      assert.equal(byId.get(id)?.review, "expired-unreviewed", id);
+      assert.equal(byId.get(id)?.archivedOn, TODAY, id);
+    }
+    for (const id of ["sent", "sent-draft", "send", "wording", "approved", "today", "piped"]) {
+      assert.equal(byId.get(id)?.review, id === "approved" ? "approved" : "unreviewed", id);
+      assert.equal(byId.get(id)?.archivedOn, undefined, id);
+    }
+    assert.equal(countArchiveBacklog(book?.companies ?? [], records, TODAY), result.after);
+    assert.equal(expiredUnreviewedAlarmCount(book?.companies ?? []), 0);
   });
 
   test("the expiry alarm skips cards that were archived", async () => {
