@@ -1,4 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
+import { cocoWebhookEnv, readCocoWakeFailures } from "@/lib/coco-wake";
+import {
+  archiveUnreviewedBeforeToday,
+  readArchiveBackup,
+  restoreArchivedFromBackup,
+  type ArchiveBackup,
+  type ArchiveResult,
+  type RestoreResult,
+} from "@/lib/lead-archive";
 import {
   clampMorningCount,
   DRAFT_REVISION,
@@ -12,21 +21,49 @@ import { requireStaffSession } from "@/lib/staff-session";
 import type { Company } from "@/lib/lead-score";
 
 export type LeadsLoad =
-  | { storage: "redis"; book: LeadsBook; coco: Record<string, CocoJoin> }
-  | { storage: "browser"; book: null; coco: Record<string, CocoJoin> };
+  | { storage: "redis"; book: LeadsBook; coco: Record<string, CocoJoin>; wakeFailures: number; webhookReady: boolean }
+  | { storage: "browser"; book: null; coco: Record<string, CocoJoin>; wakeFailures: number; webhookReady: boolean };
+
+async function wakeReport() {
+  const [wakeFailures, webhook] = await Promise.all([
+    readCocoWakeFailures().catch(() => 0),
+    Promise.resolve(cocoWebhookEnv()),
+  ]);
+  return { wakeFailures, webhookReady: webhook.ready };
+}
 
 export const getLeadsBook = createServerFn({ method: "GET" }).handler(async (): Promise<LeadsLoad> => {
   await requireStaffSession();
   const loaded = await loadBook();
-  if (loaded.storage === "browser") return { storage: "browser", book: null, coco: {} };
+  const wake = await wakeReport();
+  if (loaded.storage === "browser") return { storage: "browser", book: null, coco: {}, ...wake };
   let coco: Record<string, CocoJoin> = {};
   try {
     coco = await readCocoDesk(loaded.book.companies);
   } catch (error) {
     console.error("[leads] outreach join was not read", error instanceof Error ? error.name : "error");
   }
-  return { storage: "redis", book: loaded.book, coco };
+  return { storage: "redis", book: loaded.book, coco, ...wake };
 });
+
+export const archiveUnreviewedLeads = createServerFn({ method: "POST" }).handler(async (): Promise<ArchiveResult> => {
+  await requireStaffSession();
+  return archiveUnreviewedBeforeToday();
+});
+
+export const restoreArchivedLeads = createServerFn({ method: "POST" })
+  .validator((data: { backupKey: string }) => data)
+  .handler(async ({ data }): Promise<RestoreResult> => {
+    await requireStaffSession();
+    return restoreArchivedFromBackup(data.backupKey);
+  });
+
+export const downloadArchiveBackup = createServerFn({ method: "POST" })
+  .validator((data: { backupKey: string }) => data)
+  .handler(async ({ data }): Promise<ArchiveBackup> => {
+    await requireStaffSession();
+    return readArchiveBackup(data.backupKey);
+  });
 
 export const importLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[] }) => data)

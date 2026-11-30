@@ -5,7 +5,8 @@
  */
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
-import { cocoLetter, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { cocoLetter, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
   COCO_PREDRAFT_BY,
@@ -33,8 +34,11 @@ import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 
-/** How many cards one pass may draft. The hunter cron is every half hour, so a full day stays inside the file ceiling. */
+/** How many cards one pass may draft. Later passes, including after the day's last Hunter run, take the rest. */
 export const COCO_PREDRAFT_BURST = 4;
+
+/** Passes one predraft call may take. 12 bursts cover the daily contact-ready ceiling. */
+export const COCO_PREDRAFT_MAX_PASSES = 12;
 
 export function predraftCounterKey(today: string) {
   return `unearth:coco:predraft:v1:${today}`;
@@ -60,6 +64,14 @@ function predraftCandidate(
   return true;
 }
 
+/** A letter Coco may file. It has to pass the same voice check Approve wording uses. */
+export function approvableLetter(company: Company) {
+  const letter = cocoLetter(company);
+  if (!letter) return null;
+  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
+  return letter;
+}
+
 export function selectPredraftCompanies(
   companies: readonly Company[],
   records: ReadonlyMap<string, OutreachRecord>,
@@ -67,7 +79,7 @@ export function selectPredraftCompanies(
   today: string,
 ) {
   return companies
-    .filter((company) => predraftCandidate(company, records, dnc, today) && cocoLetter(company))
+    .filter((company) => predraftCandidate(company, records, dnc, today) && approvableLetter(company))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -79,7 +91,7 @@ export function selectNeedsResearchCompanies(
   today: string,
 ) {
   return companies
-    .filter((company) => predraftCandidate(company, records, dnc, today) && !cocoLetter(company))
+    .filter((company) => predraftCandidate(company, records, dnc, today) && !approvableLetter(company))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -103,12 +115,22 @@ export type PredraftResult = {
   stopped: "" | "spend" | "cap";
 };
 
+/** Hunter skipped the hunt. Drafting still runs, including after the last run of the Edmonton day. */
+export function predraftFollowsHunter(result: { ok: boolean; skipped?: string }) {
+  if (result.skipped === "killed" || result.skipped === "busy") return false;
+  return true;
+}
+
 /**
- * Drafts up to one burst of today's scored leads.
- * Stops when the monthly cap is spent or the daily draft count is full.
+ * Drafts today's scored leads, one burst at a time, until the queue is empty or the daily cap is spent.
+ * A later call picks up whatever this call left, including a call after Hunter has stopped for the day.
  * Wakes Coco only for a letter that passed the check, and only through the existing webhook.
  */
-export async function predraftFiledLeads(options?: { today?: string; fetchImpl?: WakeFetch }): Promise<PredraftResult> {
+export async function predraftFiledLeads(options?: {
+  today?: string;
+  fetchImpl?: WakeFetch;
+  maxPasses?: number;
+}): Promise<PredraftResult> {
   const empty: PredraftResult = { drafted: [], flagged: [], needsResearch: [], stopped: "" };
   const redis = await getRedisClient();
   if (!redis) return empty;
@@ -133,37 +155,55 @@ export async function predraftFiledLeads(options?: { today?: string; fetchImpl?:
     const marked = await markNeedsResearch(company.id);
     if (marked) needsResearch.push(company.id);
   }
-  const afterMarks = await readOutreachMap(redis);
-  const waiting = selectPredraftCompanies(book.companies, afterMarks, dnc, today).slice(0, COCO_PREDRAFT_BURST);
   const drafted: string[] = [];
   const flagged: string[] = [];
-  for (const company of waiting) {
-    const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
-    if (!reserved.allowed) return { drafted, flagged, needsResearch, stopped: "cap" };
-    const letter = cocoLetter(company);
-    if (!letter) {
-      await redis.decr(predraftCounterKey(today));
-      const marked = await markNeedsResearch(company.id);
-      if (marked) needsResearch.push(company.id);
-      continue;
-    }
-    const outcome = await storeBackgroundDraft({ company, subject: letter.subject, body: letter.body });
-    if (outcome === "skipped" || outcome === "unavailable") {
-      await redis.decr(predraftCounterKey(today));
-      if (outcome === "unavailable") break;
-      continue;
-    }
-    if (outcome === "flagged") {
-      flagged.push(company.id);
-      continue;
-    }
-    drafted.push(company.id);
-    try {
+  const passes = Math.max(1, options?.maxPasses ?? COCO_PREDRAFT_MAX_PASSES);
+  let stopped: PredraftResult["stopped"] = "";
+  let halt = false;
+  for (let pass = 0; pass < passes && !halt; pass += 1) {
+    const afterMarks = await readOutreachMap(redis);
+    const waiting = selectPredraftCompanies(book.companies, afterMarks, dnc, today).slice(0, COCO_PREDRAFT_BURST);
+    if (waiting.length === 0) break;
+    for (const company of waiting) {
+      const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
+      if (!reserved.allowed) {
+        stopped = "cap";
+        halt = true;
+        break;
+      }
+      const letter = approvableLetter(company);
+      if (!letter) {
+        await redis.decr(predraftCounterKey(today));
+        const marked = await markNeedsResearch(company.id);
+        if (marked) needsResearch.push(company.id);
+        continue;
+      }
+      const outcome = await storeBackgroundDraft({ company, subject: letter.subject, body: letter.body });
+      if (outcome === "skipped" || outcome === "unavailable") {
+        await redis.decr(predraftCounterKey(today));
+        if (outcome === "unavailable") {
+          halt = true;
+          break;
+        }
+        continue;
+      }
+      if (outcome === "flagged") {
+        flagged.push(company.id);
+        continue;
+      }
+      drafted.push(company.id);
       await wakeCocoDraft(company.id, options?.fetchImpl);
-    } catch {
-      // The letter is already filed. A missed wake does not mark the draft failed.
     }
   }
-  console.info(JSON.stringify({ coco: "predraft", by: COCO_PREDRAFT_BY, drafted: drafted.length, flagged: flagged.length, needsResearch: needsResearch.length }));
-  return { drafted, flagged, needsResearch, stopped: "" };
+  console.info(
+    JSON.stringify({
+      coco: "predraft",
+      by: COCO_PREDRAFT_BY,
+      drafted: drafted.length,
+      flagged: flagged.length,
+      needsResearch: needsResearch.length,
+      stopped,
+    }),
+  );
+  return { drafted, flagged, needsResearch, stopped };
 }

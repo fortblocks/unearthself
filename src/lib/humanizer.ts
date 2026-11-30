@@ -66,13 +66,18 @@ const PENDING_FACT: Array<[string, RegExp]> = [
 export type LetterReference = {
   hookText?: string;
   signalNote?: string;
+  /** Used when the card has no hook and no signal note. The letter has to contain this word for word. */
+  sourcedFact?: string;
 };
 
 /** The hook or the signal note has to appear word for word. Extra bridge text around it is allowed. */
 function hasSpecificReference(body: string, reference?: LetterReference) {
-  const parts = [reference?.hookText?.trim() ?? "", reference?.signalNote?.trim() ?? ""].filter((part) => part.length > 0);
-  if (parts.length === 0) return false;
-  return parts.some((part) => body.includes(part));
+  const hook = reference?.hookText?.trim() ?? "";
+  const signal = reference?.signalNote?.trim() ?? "";
+  if (hook || signal) return [hook, signal].filter((part) => part.length > 0).some((part) => body.includes(part));
+  const sourced = reference?.sourcedFact?.trim() ?? "";
+  if (!sourced) return false;
+  return body.includes(sourced);
 }
 
 export function humanizerCheck(subject: string, body: string, reference?: LetterReference): HumanizerResult {

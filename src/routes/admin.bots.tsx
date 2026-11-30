@@ -201,6 +201,10 @@ function BotsPage() {
               ) : null}
               <p className="mt-1 text-sm text-muted">Monthly spend: {hunter.monthlyCap}.</p>
               <p className="mt-1 text-sm text-shale">{hunter.bookingLink.note}</p>
+              <p className="mt-1 text-sm text-coal">
+                Coco wake failures: {hunter.cocoWakeFailures}.{" "}
+                {hunter.cocoWebhookReady ? "The draft webhook settings are present." : "Coco's draft webhook is not configured."}
+              </p>
               {hunter.alarms.length > 0 ? (
                 <ul className="mt-2 list-disc pl-5 text-sm text-coal" role="status">
                   {hunter.alarms.map((alarm) => (

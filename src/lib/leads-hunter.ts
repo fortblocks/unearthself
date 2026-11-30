@@ -6,6 +6,7 @@
  */
 
 import { companyCountry, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
+import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
 import { apolloApiKey, apolloCreditCap, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies } from "./apollo.ts";
 import {
   acceptPage,
@@ -1963,7 +1964,13 @@ export async function runHunterBatch(now = new Date(), hooks?: { clock?: () => n
     if (belowMedianAlarm(todaySoFar, previous)) {
       alarms.push("Filed cards are under half the 7-day median at this time of day.");
     }
-    if (expired.expired > 0) alarms.push(`${expired.expired} cards expired unreviewed.`);
+    const audibleExpired = expired.companies.filter(
+      (company, index) =>
+        company.review === "expired-unreviewed" &&
+        !company.archivedOn &&
+        loaded.book.companies[index]?.review !== "expired-unreviewed",
+    ).length;
+    if (audibleExpired > 0) alarms.push(`${audibleExpired} cards expired unreviewed.`);
     if (stopReason === "spend") alarms.push("Monthly dollar cap reached. Calling resumes next month.");
     const note = [
       slotLabel,
@@ -2259,6 +2266,11 @@ export async function recordHunterEffort(input: { calls: number; contactReady: n
   });
 }
 
+/** Expired-unreviewed cards a person archived do not keep the alarm ringing. */
+export function expiredUnreviewedAlarmCount(companies: readonly { review?: string; archivedOn?: string }[]) {
+  return companies.filter((company) => company.review === "expired-unreviewed" && !company.archivedOn).length;
+}
+
 export async function readHunterDesk(today = edmontonToday(), now = new Date()) {
   const redis = (await getRedisClient()) as HunterRedis | null;
   const state = redis ? parseHunterState(await redis.get<unknown>(HUNTER_KEY)) : freshHunterState();
@@ -2287,8 +2299,10 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
   );
   const alarms = recentAlarms.map((item) => item.text);
   if (beat.late) alarms.push("Heartbeat is late.");
-  const expired = companies.filter((company) => company.review === "expired-unreviewed").length;
+  const expired = expiredUnreviewedAlarmCount(companies);
   if (expired > 0) alarms.push(`${expired} cards expired unreviewed.`);
+  const cocoWakeFailures = await readCocoWakeFailures();
+  const cocoWebhook = cocoWebhookEnv();
   const cardsFiledToday = companies.filter((company) => company.filedOn === today || company.scoutBatch === today).length;
   const campaign = redis ? await readCampaign(redis, today) : freshCampaign(today);
   const creditRaw = redis ? await redis.get<string | number>(apolloCreditKey(month)) : 0;
@@ -2340,6 +2354,8 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
     apolloCreditsMonth,
     apolloCreditsToday: Number(dailyRaw) || 0,
     apolloCreditAlarm: creditAlarm(apolloCreditsMonth),
+    cocoWakeFailures,
+    cocoWebhookReady: cocoWebhook.ready,
   };
 }
 

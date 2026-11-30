@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { predraftFiledLeads } from "@/lib/coco-predraft";
+import { predraftFiledLeads, predraftFollowsHunter } from "@/lib/coco-predraft";
 import { clearLeakedDrafts } from "@/lib/hunter-outreach";
 import { runHunterBatch } from "@/lib/leads-hunter";
 
@@ -22,8 +22,7 @@ export const Route = createFileRoute("/api/cron/leads-hunter")({
           console.info(JSON.stringify({ coco: "cleared-leaked-drafts", error: "failed" }));
         }
         const result = await runHunterBatch();
-        const filed = result.ok && (!("skipped" in result) || result.skipped === "cards");
-        if (filed) {
+        if (predraftFollowsHunter(result)) {
           try {
             await predraftFiledLeads();
           } catch {

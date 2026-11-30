@@ -24,7 +24,16 @@ import {
   readLocalCompanies,
   type MorningBatch,
 } from "@/lib/leads-book";
-import { getLeadsBook, importLeadsCompanies, saveLeadsCompany, setLeadsMorningCount } from "@/lib/leads-api";
+import {
+  archiveUnreviewedLeads,
+  downloadArchiveBackup,
+  getLeadsBook,
+  importLeadsCompanies,
+  restoreArchivedLeads,
+  saveLeadsCompany,
+  setLeadsMorningCount,
+} from "@/lib/leads-api";
+import { leadIsArchived, type ArchiveBackup, type ArchiveResult } from "@/lib/lead-archive";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { cardSource } from "@/lib/leads-hunter";
 import { isContactReady } from "@/lib/hunter-cap";
@@ -114,6 +123,11 @@ function LeadsPage() {
   const [industry, setIndustry] = useState<Industry | "all">("all");
   const [band, setBand] = useState<ScoreBand | "all">("all");
   const [origin, setOrigin] = useState<(typeof ORIGINS)[number]>("all");
+  const [showArchived, setShowArchived] = useState(false);
+  const [archiveResult, setArchiveResult] = useState<ArchiveResult | null>(null);
+  const [backupKey, setBackupKey] = useState("");
+  const [archiving, setArchiving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [openId, setOpenId] = useState("");
   const [cocoById, setCocoById] = useState<Record<string, CocoJoin>>(loaded.coco ?? {});
   const rowsRef = useRef<Company[]>([]);
@@ -176,12 +190,28 @@ function LeadsPage() {
     [rows, cocoById],
   );
 
+  const visible = useMemo(
+    () => listed.filter((company) => showArchived || !leadIsArchived(company)),
+    [listed, showArchived],
+  );
+
+  const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
+
+  const needsResearch = useMemo(
+    () =>
+      listed.filter((company) => {
+        const card = cocoById[company.id];
+        return card?.stageLabel === "Needs research" || card?.skipNote === "Needs research";
+      }),
+    [listed, cocoById],
+  );
+
   const scored = useMemo(() => {
-    return listed.map((company) => ({
+    return visible.map((company) => ({
       company,
       score: scoreCompany({ ...company, today }),
     }));
-  }, [listed, today]);
+  }, [visible, today]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -201,10 +231,10 @@ function LeadsPage() {
   const morningRows = useMemo(() => {
     if (!rows || !morning) return [];
     const ids = new Set(
-      morningCompanies({ companies: listed, morningCount, morning, draftRevision: 0 }, today).map((company) => company.id),
+      morningCompanies({ companies: visible, morningCount, morning, draftRevision: 0 }, today).map((company) => company.id),
     );
     return filtered.filter(({ company }) => ids.has(company.id));
-  }, [rows, morning, morningCount, today, filtered, listed]);
+  }, [rows, morning, morningCount, today, filtered, visible]);
 
   async function persistCard(id: string) {
     const company = useDesk.getState().companies.find((item) => item.id === id);
@@ -244,6 +274,81 @@ function LeadsPage() {
       return;
     }
     localStorage.setItem(MORNING_LOCAL_KEY, String(count));
+  }
+
+  function saveBackupFile(backup: ArchiveBackup, key: string) {
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${key}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function archiveBacklog() {
+    if (storage !== "redis") {
+      toast.error("Redis is not connected. The archive stays on the server.");
+      return;
+    }
+    if (!window.confirm("Archive all unreviewed cards filed before today? Approved cards, and anything queued or sent, stay as they are.")) return;
+    setArchiving(true);
+    try {
+      const result = await archiveUnreviewedLeads();
+      setArchiveResult(result);
+      setBackupKey(result.backupKey);
+      saveBackupFile(result.backup, result.backupKey);
+      const book = await getLeadsBook();
+      if (book.storage === "redis" && book.book) {
+        setRows(book.book.companies);
+        useDesk.setState({ companies: book.book.companies });
+        setCocoById(book.coco);
+      }
+      toast.success(`Archived ${result.archived}. Unreviewed before today: ${result.before} before, ${result.after} after.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not archive");
+    } finally {
+      setArchiving(false);
+    }
+  }
+
+  async function restoreBackup() {
+    const key = backupKey.trim();
+    if (!key) {
+      toast.error("Paste a backup key first.");
+      return;
+    }
+    if (storage !== "redis") {
+      toast.error("Redis is not connected. Restore stays on the server.");
+      return;
+    }
+    if (!window.confirm("Restore cards from this backup? Nothing is deleted.")) return;
+    setRestoring(true);
+    try {
+      const result = await restoreArchivedLeads({ data: { backupKey: key } });
+      const book = await getLeadsBook();
+      if (book.storage === "redis" && book.book) {
+        setRows(book.book.companies);
+        useDesk.setState({ companies: book.book.companies });
+        setCocoById(book.coco);
+      }
+      toast.success(`Restored ${result.restored} from ${result.backupKey}.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not restore");
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  async function downloadBackup() {
+    const key = (archiveResult?.backupKey || backupKey).trim();
+    if (!key) return;
+    try {
+      const backup = archiveResult?.backupKey === key ? archiveResult.backup : await downloadArchiveBackup({ data: { backupKey: key } });
+      saveBackupFile(backup, key);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not download the backup");
+    }
   }
 
   return (
@@ -305,12 +410,61 @@ function LeadsPage() {
             </select>
           </div>
         </div>
+        <label className="mt-3 flex items-center gap-2 text-sm text-coal" htmlFor="lead-archived">
+          <input
+            id="lead-archived"
+            type="checkbox"
+            checked={showArchived}
+            onChange={(event) => setShowArchived(event.target.checked)}
+          />
+          Archived{archivedCount > 0 ? ` (${archivedCount})` : ""}
+        </label>
         <p className="mt-3 text-sm text-coal">
           Real data only. Every row here was filed by Hunter or added by hand.
         </p>
         {storage === "browser" ? (
           <p className="mt-3 text-sm text-shale">Redis is not connected. Changes stay in this browser.</p>
         ) : null}
+        <p className="mt-3 text-sm text-coal">
+          Coco wake failures: {loaded.wakeFailures}.{" "}
+          {loaded.webhookReady ? "The draft webhook settings are present." : "Coco's draft webhook is not configured."}
+        </p>
+        {needsResearch.length > 0 ? (
+          <p className="mt-3 text-sm text-coal">Needs research: {needsResearch.map((company) => company.org).join(", ")}.</p>
+        ) : null}
+        <div className="mt-4 grid gap-3 border border-line bg-paper p-4">
+          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Archive</p>
+          <p className="text-sm text-coal">
+            Archive all unreviewed cards filed before today. Approved cards, and anything already queued or sent, stay as they are. Nothing is deleted.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" disabled={archiving || storage !== "redis"} onClick={() => void archiveBacklog()}>
+              {archiving ? "Archiving" : "Archive all unreviewed cards filed before today"}
+            </Button>
+            <Button type="button" variant="outline" disabled={!archiveResult && !backupKey.trim()} onClick={() => void downloadBackup()}>
+              Download backup
+            </Button>
+          </div>
+          {archiveResult ? (
+            <p className="text-sm text-coal">
+              Unreviewed filed before today: {archiveResult.before} before, {archiveResult.after} after. Archived {archiveResult.archived}. Backup {archiveResult.backupKey}.
+            </p>
+          ) : null}
+          <div>
+            <Label htmlFor="lead-backup-key">Restore from backup</Label>
+            <Input
+              id="lead-backup-key"
+              value={backupKey}
+              onChange={(event) => setBackupKey(event.target.value)}
+              placeholder="unearth:leads:archive-backup:"
+            />
+          </div>
+          <div>
+            <Button type="button" variant="outline" disabled={restoring || storage !== "redis"} onClick={() => void restoreBackup()}>
+              {restoring ? "Restoring" : "Restore from backup"}
+            </Button>
+          </div>
+        </div>
       </Section>
 
       <Section
@@ -352,7 +506,11 @@ function LeadsPage() {
         ) : rows.length === 0 ? (
           <p className="border-y border-line py-4 text-sm text-shale">No companies filed yet.</p>
         ) : filtered.length === 0 ? (
-          <p className="border-y border-line py-4 text-sm text-shale">No companies match.</p>
+          <p className="border-y border-line py-4 text-sm text-shale">
+            {!showArchived && archivedCount > 0 && listed.length === archivedCount
+              ? "Archived cards are hidden. Turn on Archived to see them."
+              : "No companies match."}
+          </p>
         ) : (
           <CompanyList
             rows={filtered}
@@ -648,6 +806,7 @@ function CompanyPanel({
           <p className="mt-3 text-xs tracking-widest text-[#7A5B2B] uppercase">Review</p>
           <p className="mt-1 text-sm text-coal">
             {company.review ?? "unreviewed"}
+            {company.archivedOn ? ` · archived ${company.archivedOn}` : ""}
             {company.skipReason ? ` · ${company.skipReason}` : ""}
             {company.pipeline ? ` · ${company.pipeline}` : ""}
           </p>
