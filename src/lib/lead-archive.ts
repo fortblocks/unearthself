@@ -24,7 +24,12 @@ export type ArchiveBackup = {
 export type ArchiveResult = {
   before: number;
   after: number;
+  /** Newly archived from unreviewed, plus already expired cards that gained archivedOn. */
   archived: number;
+  /** Cards whose review was unreviewed and is now expired-unreviewed. */
+  fromUnreviewed: number;
+  /** Cards that were already expired-unreviewed and had no archivedOn. */
+  stampedExpired: number;
   backupKey: string;
   backup: ArchiveBackup;
 };
@@ -74,22 +79,38 @@ export function outreachBlocksArchive(record: OutreachRecord | null | undefined)
   return true;
 }
 
+function pipelineBlocksArchive(company: { pipeline?: string }) {
+  return Boolean(company.pipeline && SENT_PIPELINE.has(company.pipeline));
+}
+
 export function archiveEligible(
   company: Company,
   record: OutreachRecord | null | undefined,
   today: string,
 ) {
   if ((company.review ?? "unreviewed") !== "unreviewed") return false;
-  if (company.pipeline && SENT_PIPELINE.has(company.pipeline)) return false;
+  if (pipelineBlocksArchive(company)) return false;
   const filed = cardFiledOn(company);
   if (!filed || filed >= today) return false;
   if (outreachBlocksArchive(record)) return false;
   return true;
 }
 
-export function countUnreviewedBefore(companies: readonly Company[], today: string) {
+/** Already expired, with no archive date, on any filed date. Queued and sent cards stay out. */
+export function expiredNeedsStamp(company: Company, record: OutreachRecord | null | undefined) {
+  if (company.review !== "expired-unreviewed" || company.archivedOn) return false;
+  if (pipelineBlocksArchive(company)) return false;
+  if (outreachBlocksArchive(record)) return false;
+  return true;
+}
+
+/** Unreviewed cards filed before today, plus expired cards that have no archivedOn. Queued and sent cards are included. */
+export function countArchiveBacklog(companies: readonly Company[], today: string) {
   return companies.filter((company) => {
-    if ((company.review ?? "unreviewed") !== "unreviewed") return false;
+    if (company.archivedOn) return false;
+    const review = company.review ?? "unreviewed";
+    if (review === "expired-unreviewed") return true;
+    if (review !== "unreviewed") return false;
     const filed = cardFiledOn(company);
     return Boolean(filed) && filed < today;
   }).length;
@@ -105,22 +126,44 @@ export function mergeArchive(
   records: ReadonlyMap<string, OutreachRecord>,
   backup: ArchiveBackup,
   today: string,
-): { companies: Company[]; archived: number } {
+): { companies: Company[]; archived: number; fromUnreviewed: number; stampedExpired: number } {
   const ids = new Set(backup.cards.map((card) => card.id));
-  let archived = 0;
+  let fromUnreviewed = 0;
+  let stampedExpired = 0;
   const next = companies.map((company) => {
     if (!ids.has(company.id)) return company;
-    if (!archiveEligible(company, records.get(company.id) ?? null, today)) return company;
-    archived += 1;
-    return { ...company, review: "expired-unreviewed" as const, archivedOn: today };
+    const record = records.get(company.id) ?? null;
+    if (archiveEligible(company, record, today)) {
+      fromUnreviewed += 1;
+      return { ...company, review: "expired-unreviewed" as const, archivedOn: today };
+    }
+    if (expiredNeedsStamp(company, record)) {
+      stampedExpired += 1;
+      return { ...company, review: "expired-unreviewed" as const, archivedOn: today };
+    }
+    return company;
   });
-  return { companies: next, archived };
+  return { companies: next, archived: fromUnreviewed + stampedExpired, fromUnreviewed, stampedExpired };
+}
+
+function restoreBlocked(company: Company, record: OutreachRecord | null | undefined) {
+  if (company.review === "approved") return true;
+  if (pipelineBlocksArchive(company)) return true;
+  if (outreachBlocksArchive(record)) return true;
+  return false;
+}
+
+/** Review and archivedOn already match the backup, so another write would change nothing. */
+function matchesBackup(company: Company, old: Company) {
+  if ((company.review ?? "unreviewed") !== (old.review ?? "unreviewed")) return false;
+  if (old.archivedOn) return company.archivedOn === old.archivedOn;
+  return !company.archivedOn;
 }
 
 /**
- * Put archived cards back to the review they had in the backup.
- * Approved cards, and anything queued or sent, stay. Other fields stay as they are now.
- * Missing cards are not invented. Nothing is deleted.
+ * Put every backed-up card back to the review and archivedOn it had.
+ * A card that has since been approved, queued, or sent stays as it is.
+ * Other fields stay as they are now. Missing cards are not invented. Nothing is deleted.
  */
 export function mergeRestore(
   companies: readonly Company[],
@@ -132,13 +175,12 @@ export function mergeRestore(
   const next = companies.map((company) => {
     const old = prior.get(company.id);
     if (!old) return company;
-    if (company.review === "approved") return company;
-    if (company.review !== "expired-unreviewed" || !company.archivedOn) return company;
-    if (outreachBlocksArchive(records.get(company.id) ?? null)) return company;
-    if (company.pipeline && SENT_PIPELINE.has(company.pipeline)) return company;
+    const record = records.get(company.id) ?? null;
+    if (restoreBlocked(company, record) || matchesBackup(company, old)) return company;
     restored += 1;
     const restoredCard: Company = { ...company, review: old.review ?? "unreviewed" };
-    delete restoredCard.archivedOn;
+    if (old.archivedOn) restoredCard.archivedOn = old.archivedOn;
+    else delete restoredCard.archivedOn;
     return restoredCard;
   });
   return { companies: next, restored };
@@ -168,9 +210,10 @@ export async function archiveUnreviewedBeforeToday(options?: { today?: string; n
   const first = await loadBook();
   if (first.storage !== "redis") throw new Error("Redis is not configured");
   const firstRecords = await readOutreachMap(redis);
-  const targets = first.book.companies.filter((company) =>
-    archiveEligible(company, firstRecords.get(company.id) ?? null, today),
-  );
+  const targets = first.book.companies.filter((company) => {
+    const record = firstRecords.get(company.id) ?? null;
+    return archiveEligible(company, record, today) || expiredNeedsStamp(company, record);
+  });
   const backup: ArchiveBackup = {
     at,
     today,
@@ -181,30 +224,35 @@ export async function archiveUnreviewedBeforeToday(options?: { today?: string; n
   if (redis.lpush) await redis.lpush(ARCHIVE_BACKUP_INDEX_KEY, backupKey);
 
   let archived = 0;
+  let fromUnreviewed = 0;
+  let stampedExpired = 0;
   let before = 0;
   let after = 0;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const fresh = await loadBook();
     if (fresh.storage !== "redis") throw new Error("Redis is not configured");
     const records = await readOutreachMap(redis);
-    before = countUnreviewedBefore(fresh.book.companies, today);
+    before = countArchiveBacklog(fresh.book.companies, today);
     const merged = mergeArchive(fresh.book.companies, records, backup, today);
     archived = merged.archived;
+    fromUnreviewed = merged.fromUnreviewed;
+    stampedExpired = merged.stampedExpired;
     await writeMergedBook(fresh.book, merged.companies);
     const check = await loadBook();
     if (check.storage !== "redis") break;
     const checkRecords = await readOutreachMap(redis);
-    after = countUnreviewedBefore(check.book.companies, today);
+    after = countArchiveBacklog(check.book.companies, today);
     const missed = backup.cards.filter((card) => {
       const current = check.book.companies.find((item) => item.id === card.id);
       if (!current) return false;
-      if (!archiveEligible(current, checkRecords.get(current.id) ?? null, today)) return false;
+      const record = checkRecords.get(current.id) ?? null;
+      if (!archiveEligible(current, record, today) && !expiredNeedsStamp(current, record)) return false;
       return current.review !== "expired-unreviewed" || !current.archivedOn;
     });
     if (missed.length === 0) break;
   }
-  console.info(JSON.stringify({ leads: "archive", before, after, archived, backupKey }));
-  return { before, after, archived, backupKey, backup };
+  console.info(JSON.stringify({ leads: "archive", before, after, archived, fromUnreviewed, stampedExpired, backupKey }));
+  return { before, after, archived, fromUnreviewed, stampedExpired, backupKey, backup };
 }
 
 export async function readArchiveBackup(backupKey: string): Promise<ArchiveBackup> {

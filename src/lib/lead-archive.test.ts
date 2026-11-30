@@ -230,11 +230,16 @@ describe("lead archive", { concurrency: 1 }, () => {
 
     const now = new Date("2026-11-30T18:00:00.000Z");
     const result = await archiveUnreviewedBeforeToday({ today: TODAY, now });
-    assert.equal(result.before, 9);
+    assert.equal(result.before, 10);
     assert.equal(result.after, 5);
-    assert.equal(result.archived, 4);
+    assert.equal(result.fromUnreviewed, 4);
+    assert.equal(result.stampedExpired, 1);
+    assert.equal(result.archived, 5);
     assert.equal(result.backupKey.startsWith(ARCHIVE_BACKUP_PREFIX), true);
     assert.equal(result.backup.cards.find((item) => item.id === "old-a")?.email, originalEmail);
+    const priorExpired = result.backup.cards.find((item) => item.id === "already");
+    assert.equal(priorExpired?.review, "expired-unreviewed");
+    assert.equal(priorExpired?.archivedOn, undefined);
     assert.equal(redis.written.includes(HUNTER_DNC_KEY), false);
 
     const book = await redis.get<LeadsBook>(LEADS_KEY);
@@ -258,11 +263,12 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(byId.get("piped")?.review, "unreviewed");
     assert.equal(byId.get("skipped")?.review, "skipped");
     assert.equal(byId.get("already")?.review, "expired-unreviewed");
-    assert.equal(byId.get("already")?.archivedOn, undefined);
+    assert.equal(byId.get("already")?.archivedOn, TODAY);
     assert.equal(byId.get("nodate")?.review, "unreviewed");
+    assert.equal(expiredUnreviewedAlarmCount(book?.companies ?? []), 0);
 
     const downloaded = await readArchiveBackup(result.backupKey);
-    assert.equal(downloaded.cards.length, 5);
+    assert.equal(downloaded.cards.length, 6);
     assert.equal(downloaded.at, now.toISOString());
 
     const drafted = redis.hashes.get(HUNTER_OUTREACH_KEY)?.drafted as { touches: number };
@@ -277,7 +283,7 @@ describe("lead archive", { concurrency: 1 }, () => {
       }),
     });
     const restored = await restoreArchivedFromBackup(result.backupKey);
-    assert.equal(restored.restored, 2);
+    assert.equal(restored.restored, 3);
     assert.equal(restored.backupKey, result.backupKey);
     const after = await redis.get<LeadsBook>(LEADS_KEY);
     const next = new Map((after?.companies ?? []).map((company) => [company.id, company]));
@@ -290,10 +296,91 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(next.get("drafted")?.archivedOn, TODAY);
     assert.equal(next.get("batch")?.review, "unreviewed");
     assert.equal(next.get("batch")?.archivedOn, undefined);
+    assert.equal(next.get("already")?.review, "expired-unreviewed");
+    assert.equal(next.get("already")?.archivedOn, undefined);
+    assert.equal(expiredUnreviewedAlarmCount(after?.companies ?? []), 1);
     assert.equal((await redis.get(result.backupKey)) != null, true);
     assert.equal(redis.deleted.includes(result.backupKey), false);
     await assert.rejects(() => readArchiveBackup("not-a-key"), /Unknown backup/);
     await assert.rejects(() => restoreArchivedFromBackup(`${ARCHIVE_BACKUP_PREFIX}missing`), /Backup not found/);
+  });
+
+  test("both backlog groups are stamped, drop out of the alarm, and restore to their prior review", async () => {
+    const companies = [
+      card({ id: "fresh", review: "unreviewed", filedOn: YESTERDAY }),
+      card({ id: "old-expired", review: "expired-unreviewed", filedOn: "" }),
+      card({ id: "expired-today", review: "expired-unreviewed", filedOn: TODAY }),
+      card({ id: "expired-queued", review: "expired-unreviewed", filedOn: "2026-01-01" }),
+      card({ id: "expired-sent", review: "expired-unreviewed", filedOn: "2026-01-02", pipeline: "sent" }),
+      card({ id: "approved", review: "approved", filedOn: YESTERDAY }),
+      card({ id: "stamped", review: "expired-unreviewed", filedOn: YESTERDAY, archivedOn: YESTERDAY }),
+      card({ id: "open-today", review: "unreviewed", filedOn: TODAY }),
+    ];
+    const redis = memoryRedis();
+    redis.hashes.set(HUNTER_OUTREACH_KEY, {
+      "expired-queued": {
+        cardId: "expired-queued",
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-11-01T15:00:00.000Z", queuedBy: "chris" },
+      },
+    });
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+    assert.equal(expiredUnreviewedAlarmCount(companies), 4);
+
+    const result = await archiveUnreviewedBeforeToday({ today: TODAY, now: new Date("2026-11-30T18:00:00.000Z") });
+    assert.equal(result.fromUnreviewed, 1);
+    assert.equal(result.stampedExpired, 2);
+    assert.equal(result.archived, 3);
+    assert.equal(result.before, 5);
+    assert.equal(result.after, 2);
+    assert.deepEqual(
+      result.backup.cards.map((item) => item.id).sort(),
+      ["expired-today", "fresh", "old-expired"],
+    );
+    assert.equal(result.backup.cards.find((item) => item.id === "fresh")?.review, "unreviewed");
+    assert.equal(result.backup.cards.find((item) => item.id === "old-expired")?.archivedOn, undefined);
+    assert.equal(redis.written.includes(HUNTER_DNC_KEY), false);
+
+    const book = await redis.get<LeadsBook>(LEADS_KEY);
+    const byId = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    assert.equal(byId.size, companies.length);
+    assert.equal(byId.get("fresh")?.review, "expired-unreviewed");
+    assert.equal(byId.get("fresh")?.archivedOn, TODAY);
+    assert.equal(byId.get("old-expired")?.review, "expired-unreviewed");
+    assert.equal(byId.get("old-expired")?.archivedOn, TODAY);
+    assert.equal(byId.get("expired-today")?.archivedOn, TODAY);
+    assert.equal(byId.get("expired-queued")?.archivedOn, undefined);
+    assert.equal(byId.get("expired-sent")?.archivedOn, undefined);
+    assert.equal(byId.get("approved")?.review, "approved");
+    assert.equal(byId.get("stamped")?.archivedOn, YESTERDAY);
+    assert.equal(byId.get("open-today")?.review, "unreviewed");
+    assert.equal(expiredUnreviewedAlarmCount(book?.companies ?? []), 2);
+    const desk = await readHunterDesk(TODAY, new Date("2026-11-30T04:00:00.000Z"));
+    assert.equal(desk.alarms.includes("2 cards expired unreviewed."), true);
+
+    const current = await redis.get<LeadsBook>(LEADS_KEY);
+    await redis.set(LEADS_KEY, {
+      ...current,
+      companies: (current?.companies ?? []).map((company) =>
+        company.id === "fresh" ? { ...company, review: "approved" as const } : company,
+      ),
+    });
+    const restored = await restoreArchivedFromBackup(result.backupKey);
+    assert.equal(restored.restored, 2);
+    const after = await redis.get<LeadsBook>(LEADS_KEY);
+    const next = new Map((after?.companies ?? []).map((company) => [company.id, company]));
+    assert.equal(next.size, companies.length);
+    assert.equal(next.get("fresh")?.review, "approved");
+    assert.equal(next.get("fresh")?.archivedOn, TODAY);
+    assert.equal(next.get("old-expired")?.review, "expired-unreviewed");
+    assert.equal(next.get("old-expired")?.archivedOn, undefined);
+    assert.equal(next.get("expired-today")?.review, "expired-unreviewed");
+    assert.equal(next.get("expired-today")?.archivedOn, undefined);
+    assert.equal(next.get("stamped")?.archivedOn, YESTERDAY);
+    assert.equal((await redis.get(result.backupKey)) != null, true);
+    assert.equal(expiredUnreviewedAlarmCount(after?.companies ?? []), 4);
   });
 
   test("the expiry alarm skips cards that were archived", async () => {

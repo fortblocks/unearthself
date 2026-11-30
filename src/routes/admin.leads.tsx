@@ -291,7 +291,7 @@ function LeadsPage() {
       toast.error("Redis is not connected. The archive stays on the server.");
       return;
     }
-    if (!window.confirm("Archive all unreviewed cards filed before today? Approved cards, and anything queued or sent, stay as they are.")) return;
+    if (!window.confirm("Archive unreviewed cards filed before today, and stamp cards that are already expired with no archive date? Approved cards, and anything queued or sent, stay as they are.")) return;
     setArchiving(true);
     try {
       const result = await archiveUnreviewedLeads();
@@ -304,7 +304,9 @@ function LeadsPage() {
         useDesk.setState({ companies: book.book.companies });
         setCocoById(book.coco);
       }
-      toast.success(`Archived ${result.archived}. Unreviewed before today: ${result.before} before, ${result.after} after.`);
+      toast.success(
+        `Newly archived from unreviewed: ${result.fromUnreviewed}. Already expired, now stamped: ${result.stampedExpired}. Total ${result.archived}.`,
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not archive");
     } finally {
@@ -435,7 +437,7 @@ function LeadsPage() {
         <div className="mt-4 grid gap-3 border border-line bg-paper p-4">
           <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Archive</p>
           <p className="text-sm text-coal">
-            Archive all unreviewed cards filed before today. Approved cards, and anything already queued or sent, stay as they are. Nothing is deleted.
+            Archive all unreviewed cards filed before today. Cards already expired with no archive date are stamped too, whatever their filed date. Approved cards, and anything already queued or sent, stay as they are. Nothing is deleted.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" disabled={archiving || storage !== "redis"} onClick={() => void archiveBacklog()}>
@@ -447,7 +449,7 @@ function LeadsPage() {
           </div>
           {archiveResult ? (
             <p className="text-sm text-coal">
-              Unreviewed filed before today: {archiveResult.before} before, {archiveResult.after} after. Archived {archiveResult.archived}. Backup {archiveResult.backupKey}.
+              Newly archived from unreviewed: {archiveResult.fromUnreviewed}. Already expired, now stamped: {archiveResult.stampedExpired}. Total {archiveResult.archived}. In scope before {archiveResult.before}, after {archiveResult.after}. Backup {archiveResult.backupKey}.
             </p>
           ) : null}
           <div>
