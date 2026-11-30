@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDesk } from "@/lib/desk-store";
+import { deskCocoCues, leadOnDefaultView, leadWaitingOnCoco } from "@/lib/coco-draft";
 import {
   cocoAwaitingDraft,
   draftPanelKind,
@@ -29,10 +30,12 @@ import {
   downloadArchiveBackup,
   getLeadsBook,
   importLeadsCompanies,
+  removeNoDraftLeads,
   restoreArchivedLeads,
   saveLeadsCompany,
   setLeadsMorningCount,
 } from "@/lib/leads-api";
+import type { RemoveNoDraftResult } from "@/lib/lead-remove";
 import { leadIsArchived, type ArchiveBackup, type ArchiveResult } from "@/lib/lead-archive";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { cardSource } from "@/lib/leads-hunter";
@@ -124,6 +127,9 @@ function LeadsPage() {
   const [band, setBand] = useState<ScoreBand | "all">("all");
   const [origin, setOrigin] = useState<(typeof ORIGINS)[number]>("all");
   const [showArchived, setShowArchived] = useState(false);
+  const [showWaiting, setShowWaiting] = useState(false);
+  const [removeResult, setRemoveResult] = useState<RemoveNoDraftResult | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [archiveResult, setArchiveResult] = useState<ArchiveResult | null>(null);
   const [backupKey, setBackupKey] = useState("");
   const [archiving, setArchiving] = useState(false);
@@ -191,19 +197,30 @@ function LeadsPage() {
   );
 
   const visible = useMemo(
-    () => listed.filter((company) => showArchived || !leadIsArchived(company)),
-    [listed, showArchived],
+    () =>
+      listed.filter((company) => {
+        if (leadIsArchived(company)) return showArchived;
+        const cues = deskCocoCues(cocoById[company.id]);
+        if (leadOnDefaultView(company, cues)) return true;
+        return showWaiting;
+      }),
+    [listed, showArchived, showWaiting, cocoById],
+  );
+
+  const waitingCount = useMemo(
+    () => listed.filter((company) => leadWaitingOnCoco(company, deskCocoCues(cocoById[company.id]))).length,
+    [listed, cocoById],
   );
 
   const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
 
   const needsResearch = useMemo(
     () =>
-      listed.filter((company) => {
+      visible.filter((company) => {
         const card = cocoById[company.id];
         return card?.stageLabel === "Needs research" || card?.skipNote === "Needs research";
       }),
-    [listed, cocoById],
+    [visible, cocoById],
   );
 
   const scored = useMemo(() => {
@@ -291,7 +308,7 @@ function LeadsPage() {
       toast.error("Redis is not connected. The archive stays on the server.");
       return;
     }
-    if (!window.confirm("Archive unreviewed cards filed before today, and stamp cards that are already expired with no archive date? Approved cards, and anything queued or sent, stay as they are.")) return;
+    if (!window.confirm("Archive unreviewed cards filed before today, and stamp cards that are already expired with no archive date? Approved cards, anything queued or sent, and cards still waiting on Coco, stay as they are.")) return;
     setArchiving(true);
     try {
       const result = await archiveUnreviewedLeads();
@@ -339,6 +356,37 @@ function LeadsPage() {
       toast.error(error instanceof Error ? error.message : "Could not restore");
     } finally {
       setRestoring(false);
+    }
+  }
+
+  async function removeNoDraft() {
+    if (storage !== "redis") {
+      toast.error("Redis is not connected. Removal stays on the server.");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Permanently remove every card that has no completed Coco draft, including cards filed today? This permanently deletes them from the leads book. Archived cards, and anything sent or approved, stay. This cannot be undone.",
+      )
+    ) {
+      return;
+    }
+    setRemoving(true);
+    try {
+      const result = await removeNoDraftLeads();
+      setRemoveResult(result);
+      const book = await getLeadsBook();
+      if (book.storage === "redis" && book.book) {
+        setRows(book.book.companies);
+        useDesk.setState({ companies: book.book.companies });
+        setCocoById(book.coco);
+      }
+      const names = result.companies.length ? ` ${result.companies.join(", ")}.` : "";
+      toast.success(`Permanently removed ${result.removed}.${names}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not remove cards");
+    } finally {
+      setRemoving(false);
     }
   }
 
@@ -421,6 +469,16 @@ function LeadsPage() {
           />
           Archived{archivedCount > 0 ? ` (${archivedCount})` : ""}
         </label>
+        <p className="mt-3 text-sm text-coal">Waiting on Coco: {waitingCount}</p>
+        <label className="mt-1 flex items-center gap-2 text-sm text-coal" htmlFor="lead-waiting-coco">
+          <input
+            id="lead-waiting-coco"
+            type="checkbox"
+            checked={showWaiting}
+            onChange={(event) => setShowWaiting(event.target.checked)}
+          />
+          Show cards waiting on Coco
+        </label>
         <p className="mt-3 text-sm text-coal">
           Real data only. Every row here was filed by Hunter or added by hand.
         </p>
@@ -437,7 +495,7 @@ function LeadsPage() {
         <div className="mt-4 grid gap-3 border border-line bg-paper p-4">
           <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Archive</p>
           <p className="text-sm text-coal">
-            Archive all unreviewed cards filed before today. Cards already expired with no archive date are stamped too, whatever their filed date. Approved cards, and anything already queued or sent, stay as they are. Nothing is deleted.
+            Archive all unreviewed cards filed before today. Cards already expired with no archive date are stamped too, whatever their filed date. Approved cards, anything already queued or sent, and cards still waiting on Coco, stay as they are. Nothing is deleted.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" disabled={archiving || storage !== "redis"} onClick={() => void archiveBacklog()}>
@@ -466,6 +524,23 @@ function LeadsPage() {
               {restoring ? "Restoring" : "Restore from backup"}
             </Button>
           </div>
+        </div>
+        <div className="mt-4 grid gap-3 border border-line bg-paper p-4">
+          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">No Coco draft</p>
+          <p className="text-sm text-coal">
+            Permanently remove every card that has no completed Coco draft, including cards filed today. Archived cards, and anything sent or approved, stay. Nothing is backed up. Do-not-contact and the outreach records stay as they are.
+          </p>
+          <div>
+            <Button type="button" variant="outline" disabled={removing || storage !== "redis"} onClick={() => void removeNoDraft()}>
+              {removing ? "Removing" : "Permanently remove cards with no Coco draft"}
+            </Button>
+          </div>
+          {removeResult ? (
+            <p className="text-sm text-coal">
+              Permanently removed {removeResult.removed}
+              {removeResult.companies.length ? `: ${removeResult.companies.join(", ")}` : ""}.
+            </p>
+          ) : null}
         </div>
       </Section>
 
@@ -511,7 +586,9 @@ function LeadsPage() {
           <p className="border-y border-line py-4 text-sm text-shale">
             {!showArchived && archivedCount > 0 && listed.length === archivedCount
               ? "Archived cards are hidden. Turn on Archived to see them."
-              : "No companies match."}
+              : waitingCount > 0 && !showWaiting
+                ? "Cards waiting on Coco are hidden. Turn on Show cards waiting on Coco to see them."
+                : "No companies match."}
           </p>
         ) : (
           <CompanyList
@@ -661,6 +738,11 @@ function CompanyRow({
           ) : null}
           {cocoById[company.id]?.stage === "draft-ready" ? (
             <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">Draft ready</span>
+          ) : null}
+          {company.cocoDraft && company.cocoDraft !== "checked" ? (
+            <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">
+              Waiting on Coco. {company.cocoDraft === "pending" ? "Pending" : "Drafted"}
+            </span>
           ) : null}
           {(cocoById[company.id]?.blocked ?? []).map((reason) => (
             <span key={reason} className="mt-1 block text-xs font-semibold normal-case tracking-normal text-coal">

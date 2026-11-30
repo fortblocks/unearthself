@@ -8,6 +8,7 @@ import {
   type ArchiveResult,
   type RestoreResult,
 } from "@/lib/lead-archive";
+import { removeCardsWithNoCocoDraft, type RemoveNoDraftResult } from "@/lib/lead-remove";
 import {
   clampMorningCount,
   DRAFT_REVISION,
@@ -57,6 +58,11 @@ export const restoreArchivedLeads = createServerFn({ method: "POST" })
     await requireStaffSession();
     return restoreArchivedFromBackup(data.backupKey);
   });
+
+export const removeNoDraftLeads = createServerFn({ method: "POST" }).handler(async (): Promise<RemoveNoDraftResult> => {
+  await requireStaffSession();
+  return removeCardsWithNoCocoDraft();
+});
 
 export const downloadArchiveBackup = createServerFn({ method: "POST" })
   .validator((data: { backupKey: string }) => data)

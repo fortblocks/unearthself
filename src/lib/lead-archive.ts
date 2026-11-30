@@ -5,6 +5,7 @@
  * The book is re-read after the backup and merged, so a Hunter write in between is kept.
  */
 
+import { cocoDraftBlocksBacklog } from "./coco-draft.ts";
 import { COCO_PREDRAFT_BY, readOutreachMap, type OutreachRecord } from "./hunter-outreach.ts";
 import type { Company } from "./lead-score.ts";
 import { edmontonToday } from "./lead-score.ts";
@@ -88,12 +89,13 @@ function pipelineBlocksArchive(company: { pipeline?: string }) {
   return Boolean(company.pipeline && SENT_PIPELINE.has(company.pipeline));
 }
 
-/** Filed before today and still unreviewed, unless it was sent, wording-approved, or its review is approved. */
+/** Filed before today and still unreviewed, unless it was sent, wording-approved, or its review is approved. A card still waiting on Coco is not backlog. */
 export function archiveEligible(
   company: Company,
   record: OutreachRecord | null | undefined,
   today: string,
 ) {
+  if (cocoDraftBlocksBacklog(company)) return false;
   if ((company.review ?? "unreviewed") !== "unreviewed") return false;
   if (pipelineBlocksArchive(company)) return false;
   const filed = cardFiledOn(company);
@@ -104,6 +106,7 @@ export function archiveEligible(
 
 /** Already expired, with no archive date, on any filed date. Queued and sent cards stay out. */
 export function expiredNeedsStamp(company: Company, record: OutreachRecord | null | undefined) {
+  if (cocoDraftBlocksBacklog(company)) return false;
   if (company.review !== "expired-unreviewed" || company.archivedOn) return false;
   if (pipelineBlocksArchive(company)) return false;
   if (outreachBlocksArchive(record)) return false;
