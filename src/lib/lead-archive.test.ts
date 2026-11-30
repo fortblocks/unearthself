@@ -160,16 +160,15 @@ describe("lead archive", { concurrency: 1 }, () => {
     );
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
     assert.equal(page.includes('id="lead-archived"'), true);
-    assert.equal(page.includes("Archive all unreviewed cards filed before today"), true);
-    assert.equal(page.includes("Restore from backup"), true);
+    assert.equal(page.includes("Archive all unreviewed cards filed before today"), false);
+    assert.equal(page.includes("Download backup"), false);
+    assert.equal(page.includes("Restore from backup"), false);
     assert.equal(page.includes('kicker="This morning"'), true);
     assert.equal(page.includes('kicker="All companies"'), true);
     assert.equal(page.includes("leadIsArchived"), true);
     const api = readFileSync(new URL("./leads-api.ts", import.meta.url), "utf8");
     for (const name of ["archiveUnreviewedLeads", "restoreArchivedLeads", "downloadArchiveBackup"]) {
-      const start = api.indexOf(`export const ${name}`);
-      assert.equal(start >= 0, true, name);
-      assert.equal(api.slice(start, start + 400).includes("requireStaffSession()"), true, name);
+      assert.equal(api.includes(`export const ${name}`), false, name);
     }
     const cron = readFileSync(new URL("../routes/api.cron.leads-hunter.ts", import.meta.url), "utf8");
     assert.equal(cron.includes("predraftFollowsHunter"), true);

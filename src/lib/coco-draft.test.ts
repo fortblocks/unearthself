@@ -319,13 +319,11 @@ describe("coco draft gate", () => {
     assert.equal(redis.written.some((key) => key.startsWith(ARCHIVE_BACKUP_PREFIX) && key !== backupKey), false);
     assert.equal(redis.deleted.length, 0);
     const api = readFileSync(new URL("./leads-api.ts", import.meta.url), "utf8");
-    const start = api.indexOf("export const removeNoDraftLeads");
-    assert.equal(start >= 0, true);
-    assert.equal(api.slice(start, start + 400).includes("requireStaffSession()"), true);
+    assert.equal(api.includes("export const removeNoDraftLeads"), false);
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
-    assert.equal(page.includes("Permanently remove cards with no Coco draft"), true);
-    assert.equal(page.includes("This permanently deletes them from the leads book."), true);
-    assert.equal(page.includes("Permanently removed"), true);
+    assert.equal(page.includes("No Coco draft"), false);
+    assert.equal(page.includes("Permanently remove cards with no Coco draft"), false);
+    assert.equal(page.includes("This permanently deletes them from the leads book."), false);
   });
 
   test("a waiting card is not expired backlog and does not ring the alarm", () => {

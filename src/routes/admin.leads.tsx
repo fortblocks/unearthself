@@ -25,18 +25,8 @@ import {
   readLocalCompanies,
   type MorningBatch,
 } from "@/lib/leads-book";
-import {
-  archiveUnreviewedLeads,
-  downloadArchiveBackup,
-  getLeadsBook,
-  importLeadsCompanies,
-  removeNoDraftLeads,
-  restoreArchivedLeads,
-  saveLeadsCompany,
-  setLeadsMorningCount,
-} from "@/lib/leads-api";
-import type { RemoveNoDraftResult } from "@/lib/lead-remove";
-import { leadIsArchived, type ArchiveBackup, type ArchiveResult } from "@/lib/lead-archive";
+import { getLeadsBook, importLeadsCompanies, saveLeadsCompany, setLeadsMorningCount } from "@/lib/leads-api";
+import { leadIsArchived } from "@/lib/lead-archive";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { cardSource } from "@/lib/leads-hunter";
 import { isContactReady } from "@/lib/hunter-cap";
@@ -128,12 +118,6 @@ function LeadsPage() {
   const [origin, setOrigin] = useState<(typeof ORIGINS)[number]>("all");
   const [showArchived, setShowArchived] = useState(false);
   const [showWaiting, setShowWaiting] = useState(false);
-  const [removeResult, setRemoveResult] = useState<RemoveNoDraftResult | null>(null);
-  const [removing, setRemoving] = useState(false);
-  const [archiveResult, setArchiveResult] = useState<ArchiveResult | null>(null);
-  const [backupKey, setBackupKey] = useState("");
-  const [archiving, setArchiving] = useState(false);
-  const [restoring, setRestoring] = useState(false);
   const [openId, setOpenId] = useState("");
   const [cocoById, setCocoById] = useState<Record<string, CocoJoin>>(loaded.coco ?? {});
   const rowsRef = useRef<Company[]>([]);
@@ -293,114 +277,6 @@ function LeadsPage() {
     localStorage.setItem(MORNING_LOCAL_KEY, String(count));
   }
 
-  function saveBackupFile(backup: ArchiveBackup, key: string) {
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${key}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async function archiveBacklog() {
-    if (storage !== "redis") {
-      toast.error("Redis is not connected. The archive stays on the server.");
-      return;
-    }
-    if (!window.confirm("Archive unreviewed cards filed before today, and stamp cards that are already expired with no archive date? Approved cards, anything queued or sent, and cards still waiting on Coco, stay as they are.")) return;
-    setArchiving(true);
-    try {
-      const result = await archiveUnreviewedLeads();
-      setArchiveResult(result);
-      setBackupKey(result.backupKey);
-      saveBackupFile(result.backup, result.backupKey);
-      const book = await getLeadsBook();
-      if (book.storage === "redis" && book.book) {
-        setRows(book.book.companies);
-        useDesk.setState({ companies: book.book.companies });
-        setCocoById(book.coco);
-      }
-      toast.success(
-        `Newly archived from unreviewed: ${result.fromUnreviewed}. Already expired, now stamped: ${result.stampedExpired}. Total ${result.archived}.`,
-      );
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not archive");
-    } finally {
-      setArchiving(false);
-    }
-  }
-
-  async function restoreBackup() {
-    const key = backupKey.trim();
-    if (!key) {
-      toast.error("Paste a backup key first.");
-      return;
-    }
-    if (storage !== "redis") {
-      toast.error("Redis is not connected. Restore stays on the server.");
-      return;
-    }
-    if (!window.confirm("Restore cards from this backup? Nothing is deleted.")) return;
-    setRestoring(true);
-    try {
-      const result = await restoreArchivedLeads({ data: { backupKey: key } });
-      const book = await getLeadsBook();
-      if (book.storage === "redis" && book.book) {
-        setRows(book.book.companies);
-        useDesk.setState({ companies: book.book.companies });
-        setCocoById(book.coco);
-      }
-      toast.success(`Restored ${result.restored} from ${result.backupKey}.`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not restore");
-    } finally {
-      setRestoring(false);
-    }
-  }
-
-  async function removeNoDraft() {
-    if (storage !== "redis") {
-      toast.error("Redis is not connected. Removal stays on the server.");
-      return;
-    }
-    if (
-      !window.confirm(
-        "Permanently remove every card that has no completed Coco draft, including cards filed today? This permanently deletes them from the leads book. Archived cards, and anything sent or approved, stay. This cannot be undone.",
-      )
-    ) {
-      return;
-    }
-    setRemoving(true);
-    try {
-      const result = await removeNoDraftLeads();
-      setRemoveResult(result);
-      const book = await getLeadsBook();
-      if (book.storage === "redis" && book.book) {
-        setRows(book.book.companies);
-        useDesk.setState({ companies: book.book.companies });
-        setCocoById(book.coco);
-      }
-      const names = result.companies.length ? ` ${result.companies.join(", ")}.` : "";
-      toast.success(`Permanently removed ${result.removed}.${names}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not remove cards");
-    } finally {
-      setRemoving(false);
-    }
-  }
-
-  async function downloadBackup() {
-    const key = (archiveResult?.backupKey || backupKey).trim();
-    if (!key) return;
-    try {
-      const backup = archiveResult?.backupKey === key ? archiveResult.backup : await downloadArchiveBackup({ data: { backupKey: key } });
-      saveBackupFile(backup, key);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not download the backup");
-    }
-  }
-
   return (
     <div className="grid gap-10">
       <Section kicker="Leads">
@@ -492,56 +368,6 @@ function LeadsPage() {
         {needsResearch.length > 0 ? (
           <p className="mt-3 text-sm text-coal">Needs research: {needsResearch.map((company) => company.org).join(", ")}.</p>
         ) : null}
-        <div className="mt-4 grid gap-3 border border-line bg-paper p-4">
-          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Archive</p>
-          <p className="text-sm text-coal">
-            Archive all unreviewed cards filed before today. Cards already expired with no archive date are stamped too, whatever their filed date. Approved cards, anything already queued or sent, and cards still waiting on Coco, stay as they are. Nothing is deleted.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" disabled={archiving || storage !== "redis"} onClick={() => void archiveBacklog()}>
-              {archiving ? "Archiving" : "Archive all unreviewed cards filed before today"}
-            </Button>
-            <Button type="button" variant="outline" disabled={!archiveResult && !backupKey.trim()} onClick={() => void downloadBackup()}>
-              Download backup
-            </Button>
-          </div>
-          {archiveResult ? (
-            <p className="text-sm text-coal">
-              Newly archived from unreviewed: {archiveResult.fromUnreviewed}. Already expired, now stamped: {archiveResult.stampedExpired}. Total {archiveResult.archived}. In scope before {archiveResult.before}, after {archiveResult.after}. Backup {archiveResult.backupKey}.
-            </p>
-          ) : null}
-          <div>
-            <Label htmlFor="lead-backup-key">Restore from backup</Label>
-            <Input
-              id="lead-backup-key"
-              value={backupKey}
-              onChange={(event) => setBackupKey(event.target.value)}
-              placeholder="unearth:leads:archive-backup:"
-            />
-          </div>
-          <div>
-            <Button type="button" variant="outline" disabled={restoring || storage !== "redis"} onClick={() => void restoreBackup()}>
-              {restoring ? "Restoring" : "Restore from backup"}
-            </Button>
-          </div>
-        </div>
-        <div className="mt-4 grid gap-3 border border-line bg-paper p-4">
-          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">No Coco draft</p>
-          <p className="text-sm text-coal">
-            Permanently remove every card that has no completed Coco draft, including cards filed today. Archived cards, and anything sent or approved, stay. Nothing is backed up. Do-not-contact and the outreach records stay as they are.
-          </p>
-          <div>
-            <Button type="button" variant="outline" disabled={removing || storage !== "redis"} onClick={() => void removeNoDraft()}>
-              {removing ? "Removing" : "Permanently remove cards with no Coco draft"}
-            </Button>
-          </div>
-          {removeResult ? (
-            <p className="text-sm text-coal">
-              Permanently removed {removeResult.removed}
-              {removeResult.companies.length ? `: ${removeResult.companies.join(", ")}` : ""}.
-            </p>
-          ) : null}
-        </div>
       </Section>
 
       <Section
