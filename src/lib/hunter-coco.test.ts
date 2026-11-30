@@ -16,7 +16,7 @@ import {
 } from "./coco-letter.ts";
 import type { Lead } from "../data/desk.ts";
 import { humanizerCheck } from "./humanizer.ts";
-import { predraftFiledLeads } from "./coco-predraft.ts";
+import { predraftFiledLeads, predraftFollowsHunter } from "./coco-predraft.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { handleHunterRead } from "./hunter-read.ts";
 import {
@@ -144,7 +144,9 @@ function company(partial: Partial<Company> & { id: string }): Company {
     filedOn: partial.filedOn ?? "2026-11-01",
     enrichment: partial.enrichment ?? "enriched",
     contactSource: "Public page",
-    place: "Calgary, Alberta, Canada",
+    place: "place" in partial ? partial.place : "Calgary, Alberta, Canada",
+    apolloIndustry: partial.apolloIndustry,
+    facts: partial.facts,
     emailMx: partial.emailMx,
     cardFlags: partial.cardFlags,
     pipeline: partial.pipeline ?? "",
@@ -485,9 +487,14 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
     process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
     const lines: string[] = [];
+    const errors: string[] = [];
     const original = console.info;
+    const originalError = console.error;
     console.info = (line?: unknown) => {
       lines.push(String(line ?? ""));
+    };
+    console.error = (line?: unknown) => {
+      errors.push(String(line ?? ""));
     };
     try {
       const woke = await wakeCocoDraft("ready-card", async () => ({ status: 202 }));
@@ -498,10 +505,11 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       assert.equal(failed.status, 0);
     } finally {
       console.info = original;
+      console.error = originalError;
     }
     assert.deepEqual(JSON.parse(lines[0] ?? "{}"), { webhook: "coco-draft", cardId: "ready-card", status: 202 });
-    assert.deepEqual(JSON.parse(lines[1] ?? "{}"), { webhook: "coco-draft", cardId: "ready-card", status: 0 });
-    const text = lines.join("\n");
+    assert.deepEqual(JSON.parse(errors[0] ?? "{}"), { webhook: "coco-draft", cardId: "ready-card", status: 0, reason: "thrown" });
+    const text = `${lines.join("\n")}\n${errors.join("\n")}`;
     assert.equal(text.includes("secret-key"), false);
     assert.equal(text.includes("X-Coco-Key"), false);
     assert.equal(text.includes("webhook down"), false);
@@ -1124,10 +1132,10 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
         return { status: 200 };
       },
     });
-    assert.deepEqual(first.drafted, ["a", "b", "c", "d"]);
+    assert.deepEqual(first.drafted, ["a", "b", "c", "d", "e", "f"]);
     assert.deepEqual(first.flagged, []);
     assert.equal(first.stopped, "");
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     const ready = await readCocoCard("a");
     assert.equal(ready?.stage, "draft-ready");
     assert.equal(ready?.body.includes("<a href="), true);
@@ -1233,8 +1241,25 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const publicWhy = "Research card from Hunter. Public pages show: Distributed or high-performing team; B Corp, sustainability, or purpose.";
     for (const why of [hunterWhy, publicWhy]) {
       const bare = cocoLetter(company({ id: "bare", org: "Affinity Bridge", why, hook: undefined, signals: [] }));
-      assert.equal(bare, null);
+      assert.ok(bare);
+      assert.equal(bare.body.includes(why), false);
+      assert.equal(bare.body.includes("Research card"), false);
     }
+    assert.equal(
+      cocoLetter(
+        company({
+          id: "bare-empty",
+          org: "Affinity Bridge",
+          why: hunterWhy,
+          hook: undefined,
+          signals: [],
+          industry: "other",
+          place: "",
+          city: "Elsewhere",
+        }),
+      ),
+      null,
+    );
     const hook = {
       text: "Affinity Bridge is a Certified B Corp and full-service digital agency.",
       sourceUrl: "https://affinitybridge.example/about",
@@ -1328,36 +1353,64 @@ Christopher`;
     if (!saved.ok) assert.equal(saved.error, "internal-text");
   });
 
-  test("a hook-less card stores no draft and shows Needs research", async () => {
+  test("a card with no dated hook is drafted from facts already on the card", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
+    const why = "Research card from Hunter. Public pages show: Distributed or high-performing team.";
     const card = company({
       id: "no-hook",
       org: "Affinity Bridge",
       filedOn: today,
-      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      why,
       hook: undefined,
       signals: [],
+      industry: "energy",
+      place: "Calgary, Alberta, Canada",
     });
     await seed(redis, [card]);
     const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
-    assert.deepEqual(result.drafted, []);
-    assert.deepEqual(result.needsResearch, ["no-hook"]);
+    assert.deepEqual(result.drafted, ["no-hook"]);
+    assert.deepEqual(result.needsResearch, []);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook"] ?? "{}") as {
-      drafts?: { "1"?: { subject?: string; body?: string } };
-      draftSkipped?: { reason?: string };
+      drafts?: { "1"?: { body?: string } };
     };
-    assert.equal(stored.drafts?.["1"]?.body, undefined);
-    assert.equal(stored.drafts?.["1"]?.subject, undefined);
-    assert.equal(stored.draftSkipped?.reason, "Needs research");
-    const view = await readCocoCard("no-hook");
+    const body = stored.drafts?.["1"]?.body ?? "";
+    assert.equal(body.includes("Affinity Bridge is an energy company in Calgary, Alberta, Canada."), true);
+    assert.equal(body.includes("energy"), true);
+    assert.equal(body.includes("Calgary, Alberta, Canada"), true);
+    assert.equal(body.includes(why), false);
+    assert.equal(body.includes("Research card"), false);
+    assert.equal(body.includes("Hunter"), false);
+    assert.equal(body.includes("B Corporation"), false);
+    assert.equal(body.includes("staff welfare"), false);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(book?.companies[0]?.why, why);
+  });
+
+  test("a card with nothing that fits the letter stays Needs research", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const sentence = "The public page says the firm inspects pipelines for its crews across Alberta.";
+    const hook = Array.from({ length: 6 }, () => sentence).join(" ");
+    const card = company({
+      id: "too-long",
+      org: "Affinity Bridge",
+      filedOn: today,
+      why: "Research card from Hunter.",
+      hook: { text: hook, sourceUrl: "https://affinity.example/about", sourceDate: today, kind: "offsite" },
+      signals: [],
+    });
+    await seed(redis, [card]);
+    assert.equal(cocoLetter(card), null);
+    const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
+    assert.deepEqual(result.drafted, []);
+    assert.deepEqual(result.needsResearch, ["too-long"]);
+    const view = await readCocoCard("too-long");
     assert.equal(view?.stage, "draft-skipped");
     assert.equal(view?.stageLabel, "Needs research");
     assert.equal(view?.body ?? "", "");
-    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
-    assert.equal(book?.companies[0]?.why, card.why);
-    assert.equal(book?.companies[0]?.org, "Affinity Bridge");
   });
 
   test("every why the code can produce stays out of the letter", () => {
@@ -1383,7 +1436,9 @@ Christopher`;
     };
     for (const why of whys) {
       const bare = cocoLetter(company({ id: "prop", org: "Hunter Engineering", why, hook: undefined, signals: [] }));
-      assert.equal(bare, null, why);
+      assert.ok(bare, why);
+      if (why) assert.equal(bare.body.includes(why), false, why);
+      assert.equal(bare.body.includes("Research card"), false, why);
       const letter = cocoLetter(company({ id: "prop", org: "Hunter Engineering", why, hook, signals: [] }));
       assert.ok(letter, why);
       assert.equal(draftLeaksInternal(letter.body, "Hunter Engineering"), false, why);
@@ -1513,13 +1568,28 @@ Founding Partner`,
     });
     const draft = cocoLetter(sourced);
     assert.ok(draft);
-    const bridged = draft.body.replace(
-      `${fact}.`,
-      `${fact}, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.`,
-    );
-    assert.equal(humanizerCheck(draft.subject, bridged, letterSpecifics(sourced)).pass, true);
+    assert.equal(draft.body.includes(`${fact}.`), true);
+    assert.equal(draft.body.includes("staff welfare"), true);
+    assert.equal(draft.body.split("why I'm writing").length - 1, 1);
+    assert.equal(draft.body.includes("Mars"), false);
+    assert.equal(humanizerCheck(draft.subject, draft.body, letterSpecifics(sourced)).pass, true);
+    assert.equal(draftRejectionCheck(draft.subject, draft.body, sourced.org), null);
     assert.equal(
-      cocoLetter(company({ id: "gam-empty", org: "GAM Tech", buyerName: "", why: card.why, hook: undefined, signals: [] })),
+      cocoLetter(
+        company({
+          id: "gam-empty",
+          org: "GAM Tech",
+          buyerName: "",
+          why: card.why,
+          hook: undefined,
+          signals: [],
+          industry: "other",
+          place: "",
+          city: "Elsewhere",
+          facts: [],
+          profileHits: [],
+        }),
+      ),
       null,
     );
   });
@@ -1608,5 +1678,76 @@ Founding Partner`,
     assert.equal(empty.body.includes("We're taking bookings for 2027 now."), false);
     const leaked = draftFor("concierge", lead({ contact: "Ada North", note: "Research card from Hunter." }));
     assert.equal(leaked.body.includes("Research card"), false);
+  });
+
+  test("a later run drafts the cards one burst left behind", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const cards = ["a", "b", "c", "d", "e", "f"].map((id) => company({ id, filedOn: today, org: `Org ${id}` }));
+    await seed(redis, cards);
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    const calls: string[] = [];
+    const fetchImpl = async (url: string) => {
+      calls.push(url);
+      return { status: 200 };
+    };
+    const first = await predraftFiledLeads({ today, maxPasses: 1, fetchImpl });
+    assert.deepEqual(first.drafted, ["a", "b", "c", "d"]);
+    assert.equal(calls.length, 4);
+    const second = await predraftFiledLeads({ today, maxPasses: 1, fetchImpl });
+    assert.deepEqual(second.drafted, ["e", "f"]);
+    assert.equal(calls.length, 6);
+    assert.equal(predraftFollowsHunter({ ok: true, skipped: "hours" }), true);
+    assert.equal(predraftFollowsHunter({ ok: false, skipped: "cards" }), true);
+    assert.equal(predraftFollowsHunter({ ok: true, skipped: "paused" }), true);
+    assert.equal(predraftFollowsHunter({ ok: false }), true);
+    assert.equal(predraftFollowsHunter({ ok: true, skipped: "killed" }), false);
+    assert.equal(predraftFollowsHunter({ ok: true, skipped: "busy" }), false);
+  });
+
+  test("the bridge quotes the card and invents nothing else", () => {
+    const planted = "Certified penguin sanctuary on Mars";
+    const snippet = "GAM Tech builds field software for crews in Edmonton.";
+    const card = company({
+      id: "bridge",
+      org: "GAM Tech",
+      buyerName: "",
+      industry: "other",
+      apolloIndustry: "software",
+      place: "Edmonton, Alberta",
+      city: "Edmonton",
+      why: `Research card from Hunter. ${planted}`,
+      hook: undefined,
+      signals: [],
+      facts: [{ sourceUrl: "https://gamtech.example/about", fetchedOn: "2026-11-01", snippet }],
+    });
+    const letter = cocoLetter(card);
+    assert.ok(letter);
+    assert.equal(letter.body.includes(snippet), true);
+    assert.equal(letter.body.includes("software"), true);
+    assert.equal(letter.body.includes("Edmonton, Alberta"), true);
+    assert.equal(letter.body.includes(planted), false);
+    assert.equal(letter.body.includes("Mars"), false);
+    assert.equal(letter.body.includes("penguin"), false);
+    assert.equal(letter.body.includes("Research card"), false);
+    assert.equal(letter.body.includes("Hunter"), false);
+    assert.equal(letter.body.includes("Coco"), false);
+    assert.equal(letter.body.includes("\u2014"), false);
+    assert.equal(humanizerCheck(letter.subject, letter.body, letterSpecifics(card)).pass, true);
+    assert.equal(draftRejectionCheck(letter.subject, letter.body, card.org), null);
+    const banned = [
+      "That's what made me think your team might enjoy what we do",
+      "I came across GAM Tech recently",
+      "founder of the Unearth Self team",
+      "That is the reason for this letter",
+      "building a place for teams",
+      "Tess and I",
+      "A short reply is enough",
+      "Spring 2027",
+    ];
+    for (const phrase of banned) assert.equal(letter.body.includes(phrase), false, phrase);
   });
 });

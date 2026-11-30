@@ -21,6 +21,7 @@ import {
   letterSpecifics,
   NEEDS_RESEARCH_REASON,
 } from "./coco-letter.ts";
+import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
@@ -1902,10 +1903,18 @@ function webhookReady() {
   return { url, key, header };
 }
 
+async function logWakeFailure(cardId: string, status: number, reason: "not-configured" | "http" | "thrown") {
+  console.error(JSON.stringify({ webhook: "coco-draft", cardId, status, reason }));
+  await noteCocoWakeFailure();
+}
+
 /** Wakes Coco with the card id only. The header name comes from COCO_DRAFT_WEBHOOK_HEADER. A missing setting makes no call. */
 export async function wakeCocoDraft(cardId: string, fetchImpl?: WakeFetch) {
   const ready = webhookReady();
-  if (!ready) return { called: false, status: 0 };
+  if (!ready) {
+    await logWakeFailure(cardId, 0, "not-configured");
+    return { called: false, status: 0 };
+  }
   const call = fetchImpl ?? fetch;
   try {
     const response = await call(ready.url, {
@@ -1914,10 +1923,14 @@ export async function wakeCocoDraft(cardId: string, fetchImpl?: WakeFetch) {
       body: JSON.stringify({ cardId }),
       signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     });
+    if (response.status < 200 || response.status >= 300) {
+      await logWakeFailure(cardId, response.status, "http");
+      return { called: true, status: response.status };
+    }
     console.info(JSON.stringify({ webhook: "coco-draft", cardId, status: response.status }));
     return { called: true, status: response.status };
   } catch {
-    console.info(JSON.stringify({ webhook: "coco-draft", cardId, status: 0 }));
+    await logWakeFailure(cardId, 0, "thrown");
     return { called: true, status: 0 };
   }
 }

@@ -119,6 +119,8 @@ export type Company = {
   };
   caslStatus?: "recorded" | "awaiting-chris";
   review?: "unreviewed" | "approved" | "skipped" | "expired-unreviewed";
+  /** Edmonton date a staff archive marked this card. The expiry alarm ignores it. */
+  archivedOn?: string;
   skipReason?: "wrong-size" | "wrong-sector" | "no-retreat-signal" | "bad-contact" | "duplicate" | "other";
   pipeline?: "" | "sent" | "replied" | "booked" | "won" | "lost";
   pipelineOn?: string;

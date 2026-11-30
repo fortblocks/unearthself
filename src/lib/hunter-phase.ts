@@ -828,6 +828,7 @@ export function makeLineage(input: {
 
 const DESK_FIELDS = [
   "review",
+  "archivedOn",
   "skipReason",
   "pipeline",
   "pipelineOn",
