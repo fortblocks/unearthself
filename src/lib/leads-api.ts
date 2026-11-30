@@ -1,15 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { cocoWebhookEnv, readCocoWakeFailures } from "@/lib/coco-wake";
 import {
-  archiveUnreviewedBeforeToday,
-  readArchiveBackup,
-  restoreArchivedFromBackup,
-  type ArchiveBackup,
-  type ArchiveResult,
-  type RestoreResult,
-} from "@/lib/lead-archive";
-import { removeCardsWithNoCocoDraft, type RemoveNoDraftResult } from "@/lib/lead-remove";
-import {
   clampMorningCount,
   DRAFT_REVISION,
   loadBook,
@@ -46,30 +37,6 @@ export const getLeadsBook = createServerFn({ method: "GET" }).handler(async (): 
   }
   return { storage: "redis", book: loaded.book, coco, ...wake };
 });
-
-export const archiveUnreviewedLeads = createServerFn({ method: "POST" }).handler(async (): Promise<ArchiveResult> => {
-  await requireStaffSession();
-  return archiveUnreviewedBeforeToday();
-});
-
-export const restoreArchivedLeads = createServerFn({ method: "POST" })
-  .validator((data: { backupKey: string }) => data)
-  .handler(async ({ data }): Promise<RestoreResult> => {
-    await requireStaffSession();
-    return restoreArchivedFromBackup(data.backupKey);
-  });
-
-export const removeNoDraftLeads = createServerFn({ method: "POST" }).handler(async (): Promise<RemoveNoDraftResult> => {
-  await requireStaffSession();
-  return removeCardsWithNoCocoDraft();
-});
-
-export const downloadArchiveBackup = createServerFn({ method: "POST" })
-  .validator((data: { backupKey: string }) => data)
-  .handler(async ({ data }): Promise<ArchiveBackup> => {
-    await requireStaffSession();
-    return readArchiveBackup(data.backupKey);
-  });
 
 export const importLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[] }) => data)
