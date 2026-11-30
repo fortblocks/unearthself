@@ -1,0 +1,488 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, test } from "node:test";
+import {
+  COCO_DRAFT_RETURN,
+  advanceCocoDraft,
+  cardHasNothingSourced,
+  deskCocoCues,
+  hasCompletedCocoDraft,
+  leadOnDefaultView,
+  leadWaitingOnCoco,
+  setCocoDraftStatus,
+} from "./coco-draft.ts";
+import { handleOutreach, HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord } from "./hunter-outreach.ts";
+import { HUNTER_DNC_KEY } from "./hunter-config.ts";
+import { applyReviewExpiry } from "./hunter-phase.ts";
+import {
+  ARCHIVE_BACKUP_PREFIX,
+  archiveUnreviewedBeforeToday,
+  countArchiveBacklog,
+} from "./lead-archive.ts";
+import { mergeRemoveNoDraft, removeCardsWithNoCocoDraft, removeNoDraftEligible } from "./lead-remove.ts";
+import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
+import { expiredUnreviewedAlarmCount } from "./leads-hunter.ts";
+import type { Company } from "./lead-score.ts";
+
+const TODAY = "2026-11-30";
+const YESTERDAY = "2026-11-29";
+const WRITE = "w".repeat(32);
+
+function card(partial: Partial<Company> & { id: string }): Company {
+  return {
+    id: partial.id,
+    org: partial.org ?? `Org ${partial.id}`,
+    domain: partial.domain ?? `${partial.id}.example.com`,
+    city: partial.city ?? "Calgary",
+    industry: partial.industry ?? "energy",
+    sizeBand: "80-800",
+    sourceUrl: "https://example.com/about",
+    why: partial.why ?? "A public page.",
+    buyerName: partial.buyerName ?? "Ada North",
+    buyerTitle: "People Lead",
+    email: partial.email ?? `ada@${partial.id}.example.com`,
+    emailSource: "https://example.com/contact",
+    timingNote: "",
+    timingScore: 0,
+    status: "watch",
+    filedLeadId: "",
+    draftSubject: "",
+    draftBody: "",
+    lastTouch: "",
+    scoutBatch: "",
+    source: "hunter",
+    review: partial.review ?? "unreviewed",
+    filedOn: partial.filedOn,
+    pipeline: partial.pipeline ?? "",
+    archivedOn: partial.archivedOn,
+    cocoDraft: partial.cocoDraft,
+    hook: partial.hook,
+    signals: partial.signals,
+    facts: partial.facts,
+    profileHits: partial.profileHits,
+  };
+}
+
+function memoryRedis(mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook) {
+  const values = new Map<string, unknown>();
+  const hashes = new Map<string, Record<string, unknown>>();
+  const written: string[] = [];
+  const deleted: string[] = [];
+  let bookReads = 0;
+  const redis = {
+    written,
+    deleted,
+    hashes,
+    async get<T>(key: string): Promise<T | null> {
+      if (key === LEADS_KEY && mutateOnSecondBookRead) {
+        bookReads += 1;
+        const current = values.get(key) as LeadsBook | undefined;
+        if (bookReads === 2 && current) {
+          const next = mutateOnSecondBookRead(current);
+          values.set(key, next);
+          return next as T;
+        }
+      }
+      return values.has(key) ? (values.get(key) as T) : null;
+    },
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && values.has(key)) return null;
+      written.push(key);
+      values.set(key, value);
+      return "OK";
+    },
+    async del(key: string) {
+      deleted.push(key);
+      values.delete(key);
+      return 1;
+    },
+    async incr(key: string) {
+      const next = Number(values.get(key) ?? 0) + 1;
+      values.set(key, next);
+      return next;
+    },
+    async decr(key: string) {
+      const next = Number(values.get(key) ?? 0) - 1;
+      values.set(key, next);
+      return next;
+    },
+    async expire() {
+      return 1;
+    },
+    async eval(_script: string, keys?: string[]) {
+      const key = keys?.[0];
+      if (key) values.delete(key);
+      return 1;
+    },
+    async hset(key: string, field: string | Record<string, unknown>) {
+      const hash = hashes.get(key) ?? {};
+      if (field && typeof field === "object") Object.assign(hash, field);
+      hashes.set(key, hash);
+      return 1;
+    },
+    async hget(key: string, field: string) {
+      return hashes.get(key)?.[field] ?? null;
+    },
+    async hgetall(key: string) {
+      return hashes.get(key) ?? {};
+    },
+    async lpush() {
+      return 1;
+    },
+    async ltrim() {
+      return "OK";
+    },
+    async lrange() {
+      return [];
+    },
+  };
+  return redis;
+}
+
+function record(partial: Partial<OutreachRecord> & { cardId: string }): OutreachRecord {
+  return {
+    cardId: partial.cardId,
+    touches: partial.touches ?? 0,
+    events: partial.events ?? [],
+    firstSentAt: partial.firstSentAt,
+    sendApproved: partial.sendApproved,
+    drafts: partial.drafts,
+    draftSkipped: partial.draftSkipped,
+  };
+}
+
+describe("coco draft gate", () => {
+  const previous: Record<string, string | undefined> = {};
+
+  afterEach(() => {
+    useRedisClientForTests(null);
+    for (const [key, value] of Object.entries(previous)) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test("default views show a checked card and anything already sent or approved", () => {
+    const pending = card({ id: "pending", cocoDraft: "pending", filedOn: TODAY });
+    const drafted = card({ id: "drafted", cocoDraft: "drafted", filedOn: TODAY });
+    const checked = card({ id: "checked", cocoDraft: "checked", filedOn: TODAY });
+    const approved = card({ id: "approved", review: "approved", cocoDraft: "pending", filedOn: TODAY });
+    const sent = card({ id: "sent", pipeline: "sent", cocoDraft: "pending", filedOn: YESTERDAY });
+    const bare = card({ id: "bare", filedOn: YESTERDAY });
+    const unsourced = card({ id: "empty", org: "EdgeConneX", cocoDraft: "checked", filedOn: TODAY });
+    const sourced = card({
+      id: "sourced",
+      cocoDraft: "checked",
+      filedOn: TODAY,
+      hook: {
+        text: "The team is hiring a people lead this quarter.",
+        sourceUrl: "https://example.com/news",
+        sourceDate: "2026-11-01",
+        kind: "hiring",
+      },
+    });
+    assert.equal(cardHasNothingSourced(unsourced), true);
+    assert.equal(cardHasNothingSourced(sourced), false);
+    assert.equal(leadOnDefaultView(pending), false);
+    assert.equal(leadOnDefaultView(drafted), false);
+    assert.equal(leadOnDefaultView(checked), true);
+    assert.equal(leadOnDefaultView(approved), true);
+    assert.equal(leadOnDefaultView(sent), true);
+    assert.equal(leadOnDefaultView(bare), false);
+    assert.equal(leadOnDefaultView(unsourced, { needsResearch: true }), false);
+    assert.equal(leadOnDefaultView(sourced, { needsResearch: true }), true);
+    assert.equal(leadOnDefaultView(unsourced, { needsResearch: true, sent: true }), true);
+    assert.equal(leadWaitingOnCoco(pending), true);
+    assert.equal(leadWaitingOnCoco(drafted), true);
+    assert.equal(leadWaitingOnCoco(bare), true);
+    assert.equal(leadWaitingOnCoco(unsourced, { needsResearch: true }), true);
+    assert.equal(leadWaitingOnCoco(checked), false);
+    assert.equal(leadWaitingOnCoco(approved), false);
+    assert.equal(leadWaitingOnCoco(card({ id: "old", review: "expired-unreviewed", cocoDraft: "pending" })), false);
+    assert.equal(deskCocoCues({ stage: "wording-approved", stageLabel: "Wording approved", skipNote: "" }).sendApproved, true);
+    assert.equal(deskCocoCues({ stage: "draft-skipped", stageLabel: "Needs research", skipNote: "Needs research" }).needsResearch, true);
+    const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
+    assert.equal(page.includes("Waiting on Coco:"), true);
+    assert.equal(page.includes('id="lead-waiting-coco"'), true);
+    assert.equal(page.includes("Show cards waiting on Coco"), true);
+    assert.equal(page.includes("leadOnDefaultView"), true);
+    assert.equal(page.includes('kicker="This morning"'), true);
+    assert.equal(page.includes('kicker="All companies"'), true);
+    assert.equal(page.includes("Contact-ready"), true);
+    assert.equal(page.includes("Needs research"), true);
+    assert.equal(advanceCocoDraft("checked", "pending"), "checked");
+    assert.equal(advanceCocoDraft("drafted", "pending"), "drafted");
+    assert.equal(advanceCocoDraft("pending", "drafted"), "drafted");
+    assert.equal(advanceCocoDraft("drafted", "checked"), "checked");
+    assert.equal(advanceCocoDraft("checked", "drafted"), "drafted");
+  });
+
+  test("the staff action permanently removes no-draft cards and leaves the rest", async () => {
+    const companies = [
+      card({ id: "today", org: "EdgeConneX", filedOn: TODAY, cocoDraft: "pending" }),
+      card({ id: "old", org: "DHC Communications Inc.", filedOn: YESTERDAY }),
+      card({ id: "research", org: "Ayspire", filedOn: TODAY, cocoDraft: "pending" }),
+      card({ id: "archived", org: "Kept Archive", review: "expired-unreviewed", archivedOn: YESTERDAY, filedOn: YESTERDAY }),
+      card({ id: "skipped", org: "Kept Skip", review: "skipped", filedOn: YESTERDAY }),
+      card({ id: "approved", org: "Kept Approved", review: "approved", filedOn: TODAY }),
+      card({ id: "piped", org: "Kept Sent", pipeline: "sent", filedOn: YESTERDAY }),
+      card({ id: "replied", org: "Kept Reply", pipeline: "replied", filedOn: YESTERDAY }),
+      card({ id: "wording", org: "Kept Wording", filedOn: TODAY }),
+      card({ id: "touched", org: "Kept Touch", filedOn: YESTERDAY }),
+      card({ id: "sent-draft", org: "Kept Sent Draft", filedOn: YESTERDAY }),
+      card({ id: "letter", org: "Kept Letter", filedOn: YESTERDAY }),
+      card({ id: "checked", org: "Kept Checked", cocoDraft: "checked", filedOn: TODAY }),
+      card({ id: "flip", org: "Became Approved", filedOn: TODAY, cocoDraft: "pending" }),
+    ];
+    const outreach: Record<string, OutreachRecord> = {
+      research: record({
+        cardId: "research",
+        draftSkipped: { reason: "Needs research", touch: 1, at: "2026-11-30T12:00:00.000Z" },
+      }),
+      wording: record({
+        cardId: "wording",
+        sendApproved: { eventId: "11111111-1111-4111-8111-111111111111", touch: 1, subject: "Hello", body: "Body", at: "2026-11-30T12:00:00.000Z" },
+      }),
+      touched: record({ cardId: "touched", touches: 1, firstSentAt: "2026-11-29T12:00:00.000Z" }),
+      "sent-draft": record({
+        cardId: "sent-draft",
+        drafts: { "1": { sent: { subject: "Sent", body: "Gone", at: "2026-11-29T12:00:00.000Z" } } },
+      }),
+      letter: record({
+        cardId: "letter",
+        drafts: { "1": { subject: "A different room", body: "Hello from Drumheller.", draftedAt: "2026-11-29T12:00:00.000Z" } },
+      }),
+    };
+    assert.equal(removeNoDraftEligible(companies[0]!, null), true);
+    assert.equal(removeNoDraftEligible(companies[3]!, null), false);
+    assert.equal(hasCompletedCocoDraft(companies[11]!, outreach.letter?.drafts), true);
+    assert.equal(removeNoDraftEligible(companies[11]!, outreach.letter ?? null), false);
+
+    const redis = memoryRedis((book) => ({
+      ...book,
+      companies: [
+        ...book.companies.map((company) => (company.id === "flip" ? { ...company, review: "approved" as const } : company)),
+        card({ id: "hunter-new", org: "Added Mid Run", filedOn: TODAY, cocoDraft: "pending" }),
+      ],
+    }));
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const backupKey = `${ARCHIVE_BACKUP_PREFIX}2026-11-29T120000.000Z`;
+    const backup = { at: "2026-11-29T12:00:00.000Z", today: YESTERDAY, cards: [card({ id: "saved", org: "Backup Card" })] };
+    await redis.set(backupKey, backup);
+    await redis.set(HUNTER_DNC_KEY, [{ domain: "example.com", email: "", reason: "dont-contact" }]);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+    for (const [id, row] of Object.entries(outreach)) {
+      await redis.hset(HUNTER_OUTREACH_KEY, { [id]: JSON.stringify(row) });
+    }
+    const outreachBefore = JSON.stringify(redis.hashes.get(HUNTER_OUTREACH_KEY));
+    const lines: string[] = [];
+    const original = console.info;
+    console.info = (line?: unknown) => {
+      lines.push(String(line ?? ""));
+    };
+    let result: { removed: number; companies: string[] };
+    try {
+      result = await removeCardsWithNoCocoDraft();
+    } finally {
+      console.info = original;
+    }
+    assert.equal(result.removed, 3);
+    assert.deepEqual(result.companies, ["EdgeConneX", "DHC Communications Inc.", "Ayspire"]);
+    const logged = JSON.parse(lines.find((line) => line.includes("remove-no-draft")) ?? "{}") as {
+      removed: number;
+      companies: string[];
+    };
+    assert.equal(logged.removed, 3);
+    assert.deepEqual(logged.companies, result.companies);
+    const book = (await redis.get<LeadsBook>(LEADS_KEY))?.companies ?? [];
+    const ids = book.map((company) => company.id).sort();
+    assert.deepEqual(ids, [
+      "approved",
+      "archived",
+      "checked",
+      "flip",
+      "hunter-new",
+      "letter",
+      "piped",
+      "replied",
+      "sent-draft",
+      "skipped",
+      "touched",
+      "wording",
+    ]);
+    assert.equal(book.find((company) => company.id === "flip")?.review, "approved");
+    assert.equal(book.find((company) => company.id === "hunter-new")?.org, "Added Mid Run");
+    assert.equal(JSON.stringify(redis.hashes.get(HUNTER_OUTREACH_KEY)), outreachBefore);
+    assert.deepEqual(await redis.get(HUNTER_DNC_KEY), [{ domain: "example.com", email: "", reason: "dont-contact" }]);
+    assert.deepEqual(await redis.get(backupKey), backup);
+    assert.equal(redis.written.some((key) => key.startsWith(ARCHIVE_BACKUP_PREFIX) && key !== backupKey), false);
+    assert.equal(redis.deleted.length, 0);
+    const api = readFileSync(new URL("./leads-api.ts", import.meta.url), "utf8");
+    const start = api.indexOf("export const removeNoDraftLeads");
+    assert.equal(start >= 0, true);
+    assert.equal(api.slice(start, start + 400).includes("requireStaffSession()"), true);
+    const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
+    assert.equal(page.includes("Permanently remove cards with no Coco draft"), true);
+    assert.equal(page.includes("This permanently deletes them from the leads book."), true);
+    assert.equal(page.includes("Permanently removed"), true);
+  });
+
+  test("a waiting card is not expired backlog and does not ring the alarm", () => {
+    const pending = card({ id: "pending", review: "unreviewed", filedOn: "2026-11-20", cocoDraft: "pending" });
+    const drafted = card({ id: "drafted", review: "unreviewed", filedOn: "2026-11-20", cocoDraft: "drafted" });
+    const checked = card({ id: "checked", review: "unreviewed", filedOn: "2026-11-20", cocoDraft: "checked" });
+    const legacy = card({ id: "legacy", review: "unreviewed", filedOn: "2026-11-20" });
+    const rows = applyReviewExpiry([pending, drafted, checked, legacy], TODAY, 5);
+    assert.equal(rows.expired, 2);
+    assert.equal(rows.companies.find((company) => company.id === "pending")?.review, "unreviewed");
+    assert.equal(rows.companies.find((company) => company.id === "drafted")?.review, "unreviewed");
+    assert.equal(rows.companies.find((company) => company.id === "checked")?.review, "expired-unreviewed");
+    assert.equal(rows.companies.find((company) => company.id === "legacy")?.review, "expired-unreviewed");
+    const records = new Map<string, OutreachRecord>();
+    assert.equal(countArchiveBacklog([pending, drafted, checked, legacy], records, TODAY), 2);
+    const stale = card({ id: "stale", review: "expired-unreviewed", filedOn: "2026-11-01", cocoDraft: "pending" });
+    assert.equal(expiredUnreviewedAlarmCount([stale, checked]), 0);
+    assert.equal(expiredUnreviewedAlarmCount([legacy]), 0);
+    assert.equal(
+      expiredUnreviewedAlarmCount([card({ id: "open", review: "expired-unreviewed", filedOn: YESTERDAY })]),
+      1,
+    );
+  });
+
+  test("archive still takes a checked or legacy card and leaves a waiting card", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const companies = [
+      card({ id: "pending", review: "unreviewed", filedOn: YESTERDAY, cocoDraft: "pending" }),
+      card({ id: "checked", review: "unreviewed", filedOn: YESTERDAY, cocoDraft: "checked" }),
+      card({ id: "legacy", review: "unreviewed", filedOn: YESTERDAY }),
+    ];
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+    const result = await archiveUnreviewedBeforeToday({ today: TODAY, now: new Date("2026-11-30T18:00:00.000Z") });
+    assert.equal(result.archived, 2);
+    assert.deepEqual(result.backup.cards.map((company) => company.id).sort(), ["checked", "legacy"]);
+    const book = await redis.get<LeadsBook>(LEADS_KEY);
+    const byId = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    assert.equal(byId.get("pending")?.review, "unreviewed");
+    assert.equal(byId.get("pending")?.archivedOn, undefined);
+    assert.equal(byId.get("checked")?.review, "expired-unreviewed");
+    assert.equal(byId.get("legacy")?.archivedOn, TODAY);
+    assert.equal(result.backupKey.startsWith(ARCHIVE_BACKUP_PREFIX), true);
+  });
+
+  test("Hunter filing and the wake set pending, and Coco's draft return sets drafted or checked", async () => {
+    previous.HUNTER_WRITE_TOKEN = process.env.HUNTER_WRITE_TOKEN;
+    process.env.HUNTER_WRITE_TOKEN = WRITE;
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const waiting = card({ id: "card-1", org: "Cloudwifi Inc.", filedOn: TODAY });
+    const done = card({ id: "card-2", org: "Aviat Networks", filedOn: TODAY, cocoDraft: "checked" });
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [waiting, done] });
+    await setCocoDraftStatus("card-1", "pending");
+    let book = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "card-1")?.cocoDraft, "pending");
+    await wakeCocoDraft("card-2");
+    book = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "card-2")?.cocoDraft, "checked");
+    await wakeCocoDraft("card-1");
+    book = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "card-1")?.cocoDraft, "pending");
+
+    const refused = await handleOutreach(
+      new Request("https://www.unearthself.xyz/api/hunter/outreach", {
+        method: "POST",
+        headers: { authorization: `Bearer ${WRITE}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          eventId: randomUUID(),
+          cardId: "card-1",
+          type: "drafted",
+          at: new Date().toISOString(),
+          touch: 1,
+          subject: "A short note",
+          body: "Hello from Drumheller.",
+          experimentId: "exp-1",
+          variantId: "var-a",
+          checked: "yes",
+        }),
+      }),
+    );
+    assert.equal(refused.status, 400);
+    assert.equal(((await refused.json()) as { field: string }).field, "checked");
+
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      "card-1": JSON.stringify(record({ cardId: "card-1", queue: undefined })),
+    });
+    const queued = record({
+      cardId: "card-1",
+      events: [],
+    });
+    (queued as OutreachRecord & { queue?: { queuedAt: string; queuedBy: string } }).queue = {
+      queuedAt: new Date().toISOString(),
+      queuedBy: "coco-predraft",
+    };
+    await redis.hset(HUNTER_OUTREACH_KEY, { "card-1": JSON.stringify(queued) });
+
+    const drafted = await handleOutreach(
+      new Request("https://www.unearthself.xyz/api/hunter/outreach", {
+        method: "POST",
+        headers: { authorization: `Bearer ${WRITE}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          eventId: randomUUID(),
+          cardId: "card-1",
+          type: "drafted",
+          at: new Date().toISOString(),
+          touch: 1,
+          subject: "A short note",
+          body: "Hello from Drumheller.",
+          experimentId: "exp-1",
+          variantId: "var-a",
+        }),
+      }),
+    );
+    assert.equal(drafted.status, 200);
+    book = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "card-1")?.cocoDraft, "drafted");
+
+    const checked = await handleOutreach(
+      new Request("https://www.unearthself.xyz/api/hunter/outreach", {
+        method: "POST",
+        headers: { authorization: `Bearer ${WRITE}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          eventId: randomUUID(),
+          cardId: "card-1",
+          type: "drafted",
+          at: new Date().toISOString(),
+          touch: 1,
+          subject: "A short note",
+          body: "Hello from Drumheller.",
+          experimentId: "exp-1",
+          variantId: "var-a",
+          checked: true,
+        }),
+      }),
+    );
+    assert.equal(checked.status, 200);
+    book = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "card-1")?.cocoDraft, "checked");
+
+    const route = readFileSync(new URL("../routes/api.hunter.outreach.ts", import.meta.url), "utf8");
+    assert.equal(route.includes("Method: POST"), true);
+    assert.equal(route.includes("Route: /api/hunter/outreach"), true);
+    assert.equal(route.includes("Header name: Authorization"), true);
+    assert.equal(route.includes('"type": "drafted"'), true);
+    assert.equal(route.includes('"checked": true'), true);
+    assert.equal(COCO_DRAFT_RETURN.method, "POST");
+    assert.equal(COCO_DRAFT_RETURN.route, "/api/hunter/outreach");
+    assert.equal(COCO_DRAFT_RETURN.authHeader, "Authorization");
+    assert.equal(route.includes(WRITE), false);
+  });
+});
+
+test("merge keeps a card that was not in the original target set", () => {
+  const kept = card({ id: "kept", org: "Kept", filedOn: TODAY, cocoDraft: "pending" });
+  const added = card({ id: "added", org: "Added Mid Run", filedOn: TODAY, cocoDraft: "pending" });
+  const merged = mergeRemoveNoDraft([kept, added], new Map(), new Set(["kept"]));
+  assert.deepEqual(merged.removed.map((company) => company.id), ["kept"]);
+  assert.deepEqual(merged.companies.map((company) => company.id), ["added"]);
+});

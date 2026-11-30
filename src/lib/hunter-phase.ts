@@ -701,7 +701,7 @@ export function reviewExpired(filedOn: string, today: string, review: ReviewStat
   return age >= days;
 }
 
-export function applyReviewExpiry<T extends { review?: ReviewState; filedOn?: string; scoutBatch?: string }>(
+export function applyReviewExpiry<T extends { review?: ReviewState; filedOn?: string; scoutBatch?: string; cocoDraft?: string }>(
   companies: T[],
   today: string,
   days: number,
@@ -712,6 +712,7 @@ export function applyReviewExpiry<T extends { review?: ReviewState; filedOn?: st
     const filedOn = company.filedOn || (/^\d{4}-\d{2}-\d{2}$/.test(company.scoutBatch ?? "") ? company.scoutBatch ?? "" : "");
     if (epoch && filedOn && filedOn < epoch) return company;
     const review = company.review ?? "unreviewed";
+    if (company.cocoDraft === "pending" || company.cocoDraft === "drafted") return company;
     if (!reviewExpired(filedOn, today, review, days)) return company;
     expired += 1;
     return { ...company, review: "expired-unreviewed" as const };

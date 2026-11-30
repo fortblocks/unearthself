@@ -121,6 +121,13 @@ export type Company = {
   review?: "unreviewed" | "approved" | "skipped" | "expired-unreviewed";
   /** Edmonton date a staff archive marked this card. The expiry alarm ignores it. */
   archivedOn?: string;
+  /**
+   * Coco's draft on this card.
+   * pending: Hunter filed it, or the wake asked Coco to write.
+   * drafted: Coco posted a draft and the Copy Humanizer pass is not done.
+   * checked: Coco posted checked true. The Copy Humanizer pass is done.
+   */
+  cocoDraft?: "pending" | "drafted" | "checked";
   skipReason?: "wrong-size" | "wrong-sector" | "no-retreat-signal" | "bad-contact" | "duplicate" | "other";
   pipeline?: "" | "sent" | "replied" | "booked" | "won" | "lost";
   pipelineOn?: string;
@@ -696,6 +703,7 @@ export function mergeScoutRows(
       draftBody: "",
       lastTouch: opts.today,
       scoutBatch: opts.batch,
+      cocoDraft: "pending",
       buyerJudgment: row.buyerJudgment,
       fitRating: row.fitRating,
       hook: row.hook,

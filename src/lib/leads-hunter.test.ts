@@ -12,7 +12,7 @@ import {
   regionWeightForPlace,
   searchRegionCycle,
 } from "../data/hunter-profile.ts";
-import { dailyFileRoom } from "./hunter-phase.ts";
+import { dailyFileRoom, isDuplicateCard, makeDncEntry } from "./hunter-phase.ts";
 import { formatFunnelDrops } from "./hunter-drops.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import type { HunterCard } from "./leads-hunter.ts";
@@ -347,7 +347,31 @@ test("a known domain is updated and a new domain is filed once", () => {
   assert.equal(again.updated, 1);
   assert.equal(second.contactReady, 1);
   assert.equal(second.companies[0]?.enrichment, "enriched");
+  assert.equal(second.companies[0]?.cocoDraft, "pending");
   assert.equal(again.contactReady, 0);
+  assert.equal(again.companies[0]?.cocoDraft, "pending");
+});
+
+test("Hunter dedupe is the live book, so a removed company can be filed again", () => {
+  const calgaryPage = page.replace("Berlin, Germany", "Calgary, Canada");
+  const [card] = verifyHunterDrafts([draft({ place: "Calgary, Canada" })], { [url]: calgaryPage }, { regionId: "canada", today: "2026-11-18" });
+  assert.ok(card);
+  const filed = fileHunterCards([], [acceptBuyer(card)], { today: "2026-11-18" });
+  assert.equal(filed.filed, 1);
+  assert.equal(isDuplicateCard(filed.companies, card.domain, card.email), true);
+  const checked = filed.companies.map((company) => ({ ...company, cocoDraft: "checked" as const }));
+  const updated = fileHunterCards(checked, [acceptBuyer(card)], { today: "2026-11-18" });
+  assert.equal(updated.filed, 0);
+  assert.equal(updated.companies[0]?.cocoDraft, "checked");
+  const again = fileHunterCards([], [acceptBuyer(card)], { today: "2026-11-18" });
+  assert.equal(again.filed, 1);
+  assert.equal(again.companies[0]?.cocoDraft, "pending");
+  const held = fileHunterCards([], [acceptBuyer(card)], {
+    today: "2026-11-18",
+    dnc: [makeDncEntry({ domain: card.domain, reason: "dont-contact", today: "2026-11-18" })],
+  });
+  assert.equal(held.filed, 0);
+  assert.equal(held.drops["do-not-contact"], 1);
 });
 
 test("a blank name and title on a known card are filled from the verified page", () => {

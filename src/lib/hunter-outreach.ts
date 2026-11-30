@@ -21,6 +21,7 @@ import {
   letterSpecifics,
   NEEDS_RESEARCH_REASON,
 } from "./coco-letter.ts";
+import { setCocoDraftStatus } from "./coco-draft.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
@@ -92,6 +93,7 @@ const KNOWN_FIELDS = new Set([
   "sources",
   "note",
   "reason",
+  "checked",
 ]);
 
 const FIELDS_FOR: Record<EventType, string[]> = {
@@ -102,7 +104,7 @@ const FIELDS_FOR: Record<EventType, string[]> = {
   bounced: ["messageId", "note"],
   booked: ["messageId", "note"],
   drafting: ["touch"],
-  drafted: ["touch", "subject", "body", "variantId", "experimentId", "sources"],
+  drafted: ["touch", "subject", "body", "variantId", "experimentId", "sources", "checked"],
   send_approved: ["touch", "subject", "body"],
   draft_skipped: ["touch", "reason"],
   send_withdrawn: ["touch"],
@@ -243,6 +245,8 @@ type ParsedEvent = {
   sources?: DraftSource[];
   note?: string;
   reason?: string;
+  /** True when Coco's Copy Humanizer pass is done. Only read on a drafted event. */
+  checked?: boolean;
 };
 
 class InvalidParam extends Error {
@@ -844,6 +848,10 @@ function parseEvent(value: unknown, now: number): { ok: true; event: ParsedEvent
       if (!sources.ok) return { ok: false, field: "sources" };
       event.sources = sources.sources;
     }
+    if ("checked" in row) {
+      if (typeof row.checked !== "boolean") return { ok: false, field: "checked" };
+      event.checked = row.checked;
+    }
   }
   if (type === "draft_skipped") {
     if (typeof row.reason !== "string") return { ok: false, field: "reason" };
@@ -1244,6 +1252,13 @@ export async function handleOutreach(request: Request) {
         await persistLift(outcome.company.id, outcome.applied.record);
       } catch {
         console.error("[outreach] pipeline lift was not saved");
+      }
+    }
+    if (parsed.event.type === "drafted") {
+      try {
+        await setCocoDraftStatus(parsed.event.cardId, parsed.event.checked ? "checked" : "drafted");
+      } catch {
+        console.error("[leads] coco draft status was not saved");
       }
     }
     const liftedBook = await loadBook();
@@ -1908,8 +1923,13 @@ async function logWakeFailure(cardId: string, status: number, reason: "not-confi
   await noteCocoWakeFailure();
 }
 
-/** Wakes Coco with the card id only. The header name comes from COCO_DRAFT_WEBHOOK_HEADER. A missing setting makes no call. */
+/** Wakes Coco with the card id only. The header name comes from COCO_DRAFT_WEBHOOK_HEADER. A missing setting makes no call. The card waits at pending. */
 export async function wakeCocoDraft(cardId: string, fetchImpl?: WakeFetch) {
+  try {
+    await setCocoDraftStatus(cardId, "pending");
+  } catch {
+    // A missed status must not stop the wake.
+  }
   const ready = webhookReady();
   if (!ready) {
     await logWakeFailure(cardId, 0, "not-configured");

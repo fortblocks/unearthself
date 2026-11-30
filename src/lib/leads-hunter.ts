@@ -799,6 +799,7 @@ function blankCompany(card: HunterCard, id: string, today: string): Company {
     review: "unreviewed",
     pipeline: "",
     filedOn: today,
+    cocoDraft: "pending",
     dedupeKey: cardDedupeKey(card.domain, card.email),
     contactLastSeenOn: card.email ? today : "",
     buyerJudgment: isStoredJudgment(card.buyerJudgment) ? card.buyerJudgment : undefined,
@@ -2266,9 +2267,15 @@ export async function recordHunterEffort(input: { calls: number; contactReady: n
   });
 }
 
-/** Expired-unreviewed cards a person archived do not keep the alarm ringing. */
-export function expiredUnreviewedAlarmCount(companies: readonly { review?: string; archivedOn?: string }[]) {
-  return companies.filter((company) => company.review === "expired-unreviewed" && !company.archivedOn).length;
+/** Expired-unreviewed cards a person archived do not keep the alarm ringing. A card still waiting on Coco is not expired backlog. */
+export function expiredUnreviewedAlarmCount(
+  companies: readonly { review?: string; archivedOn?: string; cocoDraft?: string }[],
+) {
+  return companies.filter((company) => {
+    if (company.review !== "expired-unreviewed" || company.archivedOn) return false;
+    if (company.cocoDraft === "pending" || company.cocoDraft === "drafted") return false;
+    return true;
+  }).length;
 }
 
 export async function readHunterDesk(today = edmontonToday(), now = new Date()) {
