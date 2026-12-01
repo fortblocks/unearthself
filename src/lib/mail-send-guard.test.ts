@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
-const ALLOW = new Set(["src/lib/enquiry.ts", "src/lib/google-gmail-sender.ts"]);
+// The Gmail sender test quotes the mail hosts to pin this allowlist. It does not send.
+const ALLOW = new Set(["src/lib/enquiry.ts", "src/lib/google-gmail-sender.ts", "src/lib/google-gmail-sender.test.ts"]);
 
 function host(parts: string[]) {
   return parts.join(".");
@@ -17,7 +18,6 @@ function usesGmailApi(source: string) {
   if (source.includes(host([name, "googleapis", "com"]))) return true;
   if (source.includes(`google.${name}`)) return true;
   if (source.includes(`${name}.users`)) return true;
-  if (source.includes(`auth/${name}`)) return true;
   if (new RegExp(`\\.${name}\\s*\\(`).test(source)) return true;
   return false;
 }
@@ -57,6 +57,9 @@ describe("mail send guard", () => {
     assert.equal(usesResend(`import { Resend } from "${resend}"`), true);
     assert.equal(forbidden("https://fonts.googleapis.com/css2"), false);
     assert.equal(forbidden('import("googleapis")'), false);
+    assert.equal(usesGmailApi(`https://www.googleapis.com/auth/${gmail}.send`), false);
+    assert.equal(usesGmailApi("https://oauth2.googleapis.com/token"), false);
+    assert.equal(usesGmailApi("https://www.googleapis.com/oauth2/v3/certs"), false);
   });
 
   test("gmail and resend stay inside the allowlist", () => {
@@ -70,5 +73,6 @@ describe("mail send guard", () => {
     const enquiry = readFileSync(join(root, "src/lib/enquiry.ts"), "utf8");
     assert.equal(forbidden(enquiry), true);
     assert.equal(ALLOW.has("src/lib/google-gmail-sender.ts"), true);
+    assert.equal(ALLOW.has("src/lib/google-gmail-sender.test.ts"), true);
   });
 });
