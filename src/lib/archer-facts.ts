@@ -9,7 +9,7 @@
  * isSourcedFact is unchanged, so a card that already has an http source keeps its status.
  * Snippets stored on facts are the pack's notes. They do not make a hooked letter eligible.
  * Optional pack fields are stored on the hook or signal and never gate a card.
- * { cardId, noFact: true, reason, checkedOn } marks the card researched-no-fact and calls noHookLetter.
+ * { cardId, noFact: true, reason, checkedOn } marks the card researched-no-fact and files noHookLetter.
  * When the pack passes isSourcedFact and the existing letter gate, the card is handed to Coco
  * through predraftWakeTarget. Copy Humanizer and cocoDraft === "checked" are unchanged.
  * This file does not set the token.
@@ -33,13 +33,14 @@
  * }
  */
 
-import { approvableLetter, handoffEligibleCard, noHookLetter } from "./coco-predraft.ts";
+import { approvableLetter, handoffEligibleCard } from "./coco-predraft.ts";
 import { isSourcedFact } from "./coco-letter.ts";
 import {
   clearNeedsResearch,
   clearResearchedNoFact,
   markNeedsResearch,
   noteResearchedNoFact,
+  storeBackgroundDraft,
   type WakeFetch,
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
@@ -275,9 +276,24 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
       if (row.hook != null || row.signals != null || row.facts != null) return finish(400, { error: "invalid", field: "noFact" });
       const stamped = await noteResearchedNoFact(cardId, { reason, checkedOn: checkedOn.date });
       if (!stamped) return finish(503, { error: "Unavailable", retryable: true });
-      const letter = noHookLetter(company);
-      if (!letter) await markNeedsResearch(cardId);
-      return finish(200, { ok: true, cardId, noFact: true, letter: letter ? "letter" : "needs-research" });
+      const letter = approvableLetter(company);
+      if (!letter) {
+        await markNeedsResearch(cardId);
+        return finish(200, { ok: true, cardId, noFact: true, letter: "needs-research" });
+      }
+      await clearNeedsResearch(cardId);
+      const outcome = await storeBackgroundDraft({
+        company,
+        subject: letter.subject,
+        body: letter.body,
+        noHook: true,
+      });
+      if (outcome === "unavailable") return finish(503, { error: "Unavailable", retryable: true });
+      if (outcome !== "ready" && outcome !== "skipped") {
+        await markNeedsResearch(cardId);
+        return finish(200, { ok: true, cardId, noFact: true, letter: "needs-research" });
+      }
+      return finish(200, { ok: true, cardId, noFact: true, letter: "letter" });
     }
     const hookRead = readHook(row.hook);
     if (hookRead.error) return finish(400, { error: "invalid", field: hookRead.error });

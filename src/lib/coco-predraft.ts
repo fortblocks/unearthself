@@ -7,7 +7,8 @@
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { archerWebhookConfigured, wakeArcherResearch } from "./archer-wake.ts";
-import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON, noHookLetter, noHookLetterReference } from "./coco-letter.ts";
+import { noHookSlotFilled } from "./coco-no-hook.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
@@ -18,6 +19,7 @@ import {
   markNeedsResearch,
   noteArcherWoken,
   readOutreachMap,
+  replaceUnsentNoHookDraft,
   storeBackgroundDraft,
   wakeCocoDraft,
   type OutreachRecord,
@@ -83,13 +85,8 @@ export function needsArcherResearch(company: Company) {
   return isContactReady(company) && !isSourcedFact(company);
 }
 
-/**
- * The no-hook letter. The template slot is empty until that path lands.
- * Null leaves a researched-no-fact card at Needs research.
- */
-export function noHookLetter(_company: Company): { subject: string; body: string } | null {
-  return null;
-}
+/** Archer and predraft share the letter in coco-letter.ts. The slot lives in coco-no-hook.ts. */
+export { noHookLetter };
 
 export function predraftCounterKey(today: string) {
   return `unearth:coco:predraft:v1:${today}`;
@@ -204,11 +201,10 @@ function voiceCheckedLetter(company: Company, letter: { subject: string; body: s
 }
 
 /**
- * A letter the site may file, and the first reason it cannot.
- * unsourced is !isSourcedFact. A coloured letter is tried before the plain one.
+ * Hooked letter. A coloured one is tried before the plain one.
+ * unsourced is not decided here.
  */
-function reviewedLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
-  if (!isSourcedFact(company)) return { letter: null, block: "unsourced" };
+function reviewedSourcedLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
   const coloured = cocoLetter(company);
   const colouredChecked = voiceCheckedLetter(company, coloured);
   if (colouredChecked) return { letter: colouredChecked, block: "" };
@@ -220,8 +216,32 @@ function reviewedLetter(company: Company): { letter: { subject: string; body: st
 }
 
 /**
+ * Single fallback when the card has no sourced fact.
+ * While the slot is empty this is the same stop as before: no letter, block unsourced.
+ * A card already held for research never reaches this, because predraftCandidate rejects that hold first.
+ */
+function reviewedNoHookLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
+  if (!noHookSlotFilled()) return { letter: null, block: "unsourced" };
+  const letter = noHookLetter(company);
+  if (!letter) return { letter: null, block: "unsourced" };
+  if (!humanizerCheck(letter.subject, letter.body, noHookLetterReference(company)).pass) {
+    return { letter: null, block: "voiceFailed" };
+  }
+  return { letter, block: "" };
+}
+
+/**
+ * A letter the site may file, and the first reason it cannot.
+ * A sourced fact keeps the hooked letter. The no-hook slot is the only other branch.
+ */
+function reviewedLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
+  if (isSourcedFact(company)) return reviewedSourcedLetter(company);
+  return reviewedNoHookLetter(company);
+}
+
+/**
  * A letter the site may file. It uses the same sourced-fact rule as cleanup and the wake.
- * A description, a website line, markup, or an org/industry/place sentence is not enough.
+ * While the no-hook slot is empty, a description, a website line, markup, or an org/industry/place sentence is not enough.
  * Colour from a description is kept only when the voice check still passes.
  */
 export function approvableLetter(company: Company) {
@@ -286,7 +306,11 @@ export function selectPredraftCompanies(
 ) {
   return uniqueById(
     companies
-      .filter((company) => predraftCandidate(company, records, dnc, today) && isSourcedFact(company) && approvableLetter(company))
+      .filter((company) => {
+        if (!predraftCandidate(company, records, dnc, today) || !approvableLetter(company)) return false;
+        if (isSourcedFact(company)) return true;
+        return noHookSlotFilled();
+      })
       .sort(comparePredraft(today)),
   );
 }
@@ -300,7 +324,12 @@ export function selectNeedsResearchCompanies(
 ) {
   return uniqueById(
     companies
-      .filter((company) => predraftCandidate(company, records, dnc, today) && !approvableLetter(company))
+      .filter((company) => {
+        if (!predraftCandidate(company, records, dnc, today)) return false;
+        if (isSourcedFact(company)) return !approvableLetter(company);
+        if (noHookSlotFilled() && approvableLetter(company)) return false;
+        return !approvableLetter(company);
+      })
       .sort(comparePredraft(today)),
   );
 }
@@ -387,6 +416,15 @@ export async function handoffEligibleCard(
   if (!company || !isSourcedFact(company)) return "ineligible";
   const dnc = await loadDoNotContact(redis);
   const records = await readOutreachMap(redis);
+  const prior = records.get(company.id)?.drafts?.["1"];
+  if (prior?.noHook === true && !prior.sent && !prior.editedSubject && !prior.editedBody) {
+    const letter = approvableLetter(company);
+    if (!letter) return "ineligible";
+    const replaced = await replaceUnsentNoHookDraft({ company, subject: letter.subject, body: letter.body });
+    if (!replaced) return "ineligible";
+    await predraftWakeTarget().wake(company.id, options?.fetchImpl);
+    return "coco";
+  }
   if (predraftBlock(company, records, dnc, today) !== "") return "ineligible";
   const letter = approvableLetter(company);
   if (!letter) return "ineligible";
@@ -406,6 +444,28 @@ export async function handoffEligibleCard(
 export function predraftFollowsHunter(result: { ok: boolean; skipped?: string }) {
   if (result.skipped === "killed" || result.skipped === "busy") return false;
   return true;
+}
+
+/** An unsent no-hook draft becomes the hooked letter once the card has a sourced fact. */
+async function promoteNoHookDrafts(
+  companies: readonly Company[],
+  records: ReadonlyMap<string, OutreachRecord>,
+  wake: PredraftWakeTarget,
+  fetchImpl?: WakeFetch,
+) {
+  let woken = 0;
+  for (const company of companies) {
+    if (!isSourcedFact(company)) continue;
+    const draft = records.get(company.id)?.drafts?.["1"];
+    if (draft?.noHook !== true || draft.sent) continue;
+    const letter = approvableLetter(company);
+    if (!letter) continue;
+    const replaced = await replaceUnsentNoHookDraft({ company, subject: letter.subject, body: letter.body });
+    if (!replaced) continue;
+    const result = await wake.wake(company.id, fetchImpl);
+    if (result.called && result.status >= 200 && result.status < 300) woken += 1;
+  }
+  return woken;
 }
 
 /**
@@ -442,21 +502,23 @@ export async function predraftFiledLeads(options?: {
   const refreshed = await loadBook();
   const book = refreshed.storage === "redis" ? refreshed.book : loaded.book;
   const freshRecords = await readOutreachMap(redis);
+  const wake = options?.wake ?? predraftWakeTarget();
+  const promotedWakes = await promoteNoHookDrafts(book.companies, freshRecords, wake, options?.fetchImpl);
+  const records = await readOutreachMap(redis);
   if (options?.funnel) {
     options.funnel.day = today;
-    Object.assign(options.funnel, countPredraftBook(book.companies, freshRecords, dnc, today));
+    Object.assign(options.funnel, countPredraftBook(book.companies, records, dnc, today));
   }
   const needsResearch: string[] = [];
-  for (const company of selectNeedsResearchCompanies(book.companies, freshRecords, dnc, today)) {
+  for (const company of selectNeedsResearchCompanies(book.companies, records, dnc, today)) {
     if (needsArcherResearch(company)) continue;
     const marked = await markNeedsResearch(company.id);
     if (marked) needsResearch.push(company.id);
   }
   const drafted: string[] = [];
   const flagged: string[] = [];
-  let cocoWoken = 0;
+  let cocoWoken = promotedWakes;
   const handled = new Set<string>();
-  const wake = options?.wake ?? predraftWakeTarget();
   const passes = Math.max(1, options?.maxPasses ?? COCO_PREDRAFT_MAX_PASSES);
   let stopped: PredraftResult["stopped"] = "";
   let halt = false;
@@ -482,7 +544,12 @@ export async function predraftFiledLeads(options?: {
         if (marked) needsResearch.push(company.id);
         continue;
       }
-      const outcome = await storeBackgroundDraft({ company, subject: letter.subject, body: letter.body });
+      const outcome = await storeBackgroundDraft({
+        company,
+        subject: letter.subject,
+        body: letter.body,
+        noHook: !isSourcedFact(company) && noHookSlotFilled(),
+      });
       if (outcome === "skipped" || outcome === "unavailable") {
         await redis.decr(predraftCounterKey(today));
         if (outcome === "unavailable") {
@@ -496,7 +563,7 @@ export async function predraftFiledLeads(options?: {
         continue;
       }
       drafted.push(company.id);
-      if (!isSourcedFact(company)) continue;
+      if (!isSourcedFact(company) && !noHookSlotFilled()) continue;
       const woken = await wake.wake(company.id, options?.fetchImpl);
       if (woken.called && woken.status >= 200 && woken.status < 300) cocoWoken += 1;
     }

@@ -217,7 +217,11 @@ export function LeadCardActions({
 }: LeadCardActionsProps) {
   const [fitOpen, setFitOpen] = useState(false);
   const warnings = draftEditWarnings(subject, body);
-  const voice = humanizerCheck(subject, body, { hookText: coco.letterHook, signalNote: coco.letterSignal });
+  const voice = humanizerCheck(
+    subject,
+    body,
+    coco.voiceReference ?? { hookText: coco.letterHook, signalNote: coco.letterSignal },
+  );
   const badGreeting = greetingNameCheck(body);
   const letterCheck = draftRejectionCheck(subject, body);
   const editable = coco.stage === "draft-ready" || coco.stage === "wording-approved" || coco.stage === "draft-flagged";
