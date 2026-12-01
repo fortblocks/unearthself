@@ -11,12 +11,15 @@ import {
   draftLeaksInternal,
   draftMentionsTessAndI,
   greetingNameCheck,
+  isCodeLikeFact,
   letterSpecifics,
+  renderCocoLetter,
   usableFirstName,
 } from "./coco-letter.ts";
 import type { Lead } from "../data/desk.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { predraftFiledLeads, predraftFollowsHunter } from "./coco-predraft.ts";
+import { cardHasNothingSourced, leadOnDefaultView } from "./coco-draft.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { handleHunterRead } from "./hunter-read.ts";
 import {
@@ -30,6 +33,8 @@ import {
   readCocoCard,
   saveCocoDraftEdit,
   clearLeakedDrafts,
+  clearUnsourcedSitePredrafts,
+  COCO_PREDRAFT_BY,
   BADLANDS_PROGRAMME_LINE,
   OUTREACH_CONTACT_LINE,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
@@ -1140,7 +1145,14 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
-    const cards = ["a", "b", "c", "d", "e", "f"].map((id) => company({ id, filedOn: today, org: `Org ${id}` }));
+    const cards = ["a", "b", "c", "d", "e", "f"].map((id) =>
+      company({
+        id,
+        filedOn: today,
+        org: `Org ${id}`,
+        why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      }),
+    );
     await seed(redis, cards);
     const calls: string[] = [];
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
@@ -1374,7 +1386,7 @@ Christopher`;
     if (!saved.ok) assert.equal(saved.error, "internal-text");
   });
 
-  test("a card with no dated hook is drafted from facts already on the card", async () => {
+  test("an unsourced card is skipped", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
@@ -1386,27 +1398,224 @@ Christopher`;
       why,
       hook: undefined,
       signals: [],
+      facts: [],
+      profileHits: [],
       industry: "energy",
       place: "Calgary, Alberta, Canada",
     });
+    assert.equal(cardHasNothingSourced(card), true);
     await seed(redis, [card]);
     const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
-    assert.deepEqual(result.drafted, ["no-hook"]);
-    assert.deepEqual(result.needsResearch, []);
+    assert.deepEqual(result.drafted, []);
+    assert.deepEqual(result.needsResearch, ["no-hook"]);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook"] ?? "{}") as {
-      drafts?: { "1"?: { body?: string } };
+      drafts?: { "1"?: { body?: string; subject?: string; humanizerPass?: boolean } };
+      draftSkipped?: { reason?: string };
     };
-    const body = stored.drafts?.["1"]?.body ?? "";
-    assert.equal(body.includes("Affinity Bridge is an energy company in Calgary, Alberta, Canada."), true);
-    assert.equal(body.includes("energy"), true);
-    assert.equal(body.includes("Calgary, Alberta, Canada"), true);
-    assert.equal(body.includes(why), false);
-    assert.equal(body.includes("Research card"), false);
-    assert.equal(body.includes("Hunter"), false);
-    assert.equal(body.includes("B Corporation"), false);
-    assert.equal(body.includes("staff welfare"), false);
+    assert.equal(stored.drafts?.["1"]?.body, undefined);
+    assert.equal(stored.drafts?.["1"]?.subject, undefined);
+    assert.equal(stored.drafts?.["1"]?.humanizerPass, undefined);
+    assert.equal(stored.draftSkipped?.reason, "Needs research");
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     assert.equal(book?.companies[0]?.why, why);
+    assert.notEqual(book?.companies[0]?.cocoDraft, "checked");
+  });
+
+  test("a markup-only signal is skipped and never rendered", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const scrap =
+      '})(window,document);var cmagility={init:function(){return document.querySelector("#app");}}; <div class="hero">CM Agility</div>';
+    assert.equal(isCodeLikeFact(scrap), true);
+    assert.equal(isCodeLikeFact(".hero{color:#fff;margin:0;}"), true);
+    assert.equal(isCodeLikeFact("CM Agility&nbsp;builds field software for its crews."), true);
+    assert.equal(isCodeLikeFact("The about page names a leadership offsite."), false);
+    assert.equal(isCodeLikeFact("GAM Tech builds field software for crews in Edmonton."), false);
+    assert.equal(isCodeLikeFact("Affinity Bridge is an energy company in Calgary, Alberta, Canada."), false);
+    const card = company({
+      id: "markup",
+      org: "CM Agility",
+      filedOn: today,
+      why: "Research card from Hunter.",
+      hook: undefined,
+      signals: [
+        {
+          id: "code",
+          kind: "win",
+          date: "2026-11-20",
+          sourceUrl: "https://cmagility.com/",
+          note: scrap,
+        },
+      ],
+      facts: [{ sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: scrap }],
+      profileHits: [{ id: "code", label: "Code", sourceUrl: "https://cmagility.com/", snippet: scrap }],
+      industry: "tech",
+      place: "Calgary, Alberta",
+    });
+    assert.equal(cardHasNothingSourced(card), true);
+    const specifics = letterSpecifics(card);
+    assert.equal(specifics.hookText, "");
+    assert.equal(specifics.signalNote, "");
+    assert.equal(specifics.sourcedFact.includes("querySelector"), false);
+    assert.equal(specifics.sourcedFact.includes("<div"), false);
+    const letter = cocoLetter(card);
+    const rendered = `${letter?.body ?? ""}\n${renderCocoLetter({ org: card.org, greeting: "Hello,", hookParagraph: scrap }).body}`;
+    assert.equal(rendered.includes(scrap), false);
+    assert.equal(rendered.includes("querySelector"), false);
+    assert.equal(rendered.includes("function()"), false);
+    assert.equal(rendered.includes("<div"), false);
+    assert.equal(rendered.includes("cmagility={"), false);
+    await seed(redis, [card]);
+    const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
+    assert.deepEqual(result.drafted, []);
+    assert.deepEqual(result.needsResearch, ["markup"]);
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.markup ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(stored.drafts?.["1"]?.body, undefined);
+  });
+
+  test("a sourced card still predrafts and the predraft never sets the Copy Humanizer pass", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const hook = "The about page names a leadership offsite.";
+    const card = company({
+      id: "sourced",
+      org: "Northwind Example",
+      filedOn: today,
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      hook: { text: hook, sourceUrl: "https://northwind.example/about", sourceDate: "2026-11-01", kind: "offsite" },
+      signals: [],
+    });
+    card.cocoDraft = "pending";
+    assert.equal(cardHasNothingSourced(card), false);
+    await seed(redis, [card]);
+    const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
+    assert.deepEqual(result.drafted, ["sourced"]);
+    assert.deepEqual(result.needsResearch, []);
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.sourced ?? "{}") as {
+      drafts?: { "1"?: { body?: string; humanizerPass?: boolean } };
+    };
+    assert.equal(stored.drafts?.["1"]?.humanizerPass, false);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes(hook.replace(/\.$/, "")), true);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.notEqual(book?.companies[0]?.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(card), false);
+    assert.equal(leadOnDefaultView({ ...card, cocoDraft: "checked" }), true);
+  });
+
+  test("clearing the C-1204 site predraft is idempotent", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const scrap =
+      '})(window,document);var cmagility={init:function(){return document.querySelector("#app");}}; <div class="hero">CM Agility</div>';
+    const agility = company({
+      id: "C-1204",
+      org: "CM Agility",
+      filedOn: today,
+      why: "Research card from Hunter.",
+      hook: undefined,
+      signals: [
+        {
+          id: "undated",
+          kind: "win",
+          date: "",
+          sourceUrl: "https://cmagility.com/",
+          note: scrap,
+        },
+      ],
+      facts: [{ sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: scrap }],
+      profileHits: [],
+      industry: "tech",
+      place: "Calgary, Alberta",
+    });
+    agility.cocoDraft = "pending";
+    const kept = company({
+      id: "kept",
+      org: "GAM Tech",
+      filedOn: today,
+      hook: {
+        text: "GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer.",
+        sourceUrl: "https://gamtech.example/about",
+        sourceDate: "2026-11-27",
+        kind: "purpose",
+      },
+      signals: [],
+    });
+    kept.cocoDraft = "checked";
+    assert.equal(cardHasNothingSourced(agility), true);
+    assert.equal(cardHasNothingSourced(kept), false);
+    const keptLetter = cocoLetter(kept);
+    assert.ok(keptLetter);
+    await seed(redis, [agility, kept]);
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      "C-1204": JSON.stringify({
+        cardId: "C-1204",
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-11-30T12:00:00.000Z", queuedBy: COCO_PREDRAFT_BY },
+        drafts: {
+          "1": {
+            subject: "A different room for the CM Agility team",
+            body: `Hello,\n\n${scrap}\n\nChristopher`,
+            draftedAt: "2026-11-30T12:00:00.000Z",
+            humanizerPass: true,
+            humanizerNotes: [],
+          },
+        },
+      }),
+      kept: JSON.stringify({
+        cardId: "kept",
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-11-30T12:00:00.000Z", queuedBy: COCO_PREDRAFT_BY },
+        drafts: {
+          "1": {
+            subject: keptLetter.subject,
+            body: keptLetter.body,
+            draftedAt: "2026-11-30T12:00:00.000Z",
+            humanizerPass: true,
+          },
+        },
+      }),
+    });
+    const cleared = await clearUnsourcedSitePredrafts();
+    assert.deepEqual(cleared.companies, ["CM Agility"]);
+    assert.equal(cleared.count, 1);
+    const agilityRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["C-1204"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string; subject?: string; humanizerPass?: boolean } };
+      draftSkipped?: { reason?: string };
+    };
+    assert.equal(agilityRecord.drafts?.["1"]?.body, undefined);
+    assert.equal(agilityRecord.drafts?.["1"]?.subject, undefined);
+    assert.equal(agilityRecord.drafts?.["1"]?.humanizerPass, undefined);
+    assert.equal(agilityRecord.draftSkipped?.reason, "Needs research");
+    const keptRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.kept ?? "{}") as {
+      drafts?: { "1"?: { body?: string; humanizerPass?: boolean } };
+    };
+    assert.equal(keptRecord.drafts?.["1"]?.body, keptLetter.body);
+    assert.equal(keptRecord.drafts?.["1"]?.humanizerPass, true);
+    const again = await clearUnsourcedSitePredrafts();
+    assert.equal(again.count, 0);
+    assert.deepEqual(again.companies, []);
+    const still = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["C-1204"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(still.drafts?.["1"]?.body, undefined);
+    const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    assert.equal(book?.companies.find((item) => item.id === "C-1204")?.cocoDraft, "pending");
+    assert.equal(book?.companies.find((item) => item.id === "kept")?.cocoDraft, "checked");
+    const cron = readFileSync(new URL("../routes/api.cron.leads-hunter.ts", import.meta.url), "utf8");
+    const predraft = readFileSync(new URL("./coco-predraft.ts", import.meta.url), "utf8");
+    const gate = readFileSync(new URL("./coco-draft.ts", import.meta.url), "utf8");
+    assert.equal(cron.includes("clearUnsourcedSitePredrafts()"), true);
+    assert.equal(predraft.includes("await clearUnsourcedSitePredrafts()"), true);
+    assert.equal(gate.includes('return company.cocoDraft === "checked"'), true);
+    assert.equal(leadOnDefaultView({ ...agility, cocoDraft: "checked" }), true);
+    assert.equal(leadOnDefaultView({ ...agility, cocoDraft: "pending" }), false);
   });
 
   test("a card with nothing that fits the letter stays Needs research", async () => {
@@ -1705,7 +1914,14 @@ Founding Partner`,
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
-    const cards = ["a", "b", "c", "d", "e", "f"].map((id) => company({ id, filedOn: today, org: `Org ${id}` }));
+    const cards = ["a", "b", "c", "d", "e", "f"].map((id) =>
+      company({
+        id,
+        filedOn: today,
+        org: `Org ${id}`,
+        why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      }),
+    );
     await seed(redis, cards);
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";

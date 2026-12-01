@@ -43,7 +43,7 @@ export const COCO_DRAFT_RETURN = {
 
 const SENT_PIPELINE = new Set(["sent", "replied", "booked", "won"]);
 
-/** A page hook or a signal note. A sentence built only from the org, industry, and place is not a source. */
+/** A verified hook or a dated signal note. Markup is not a source. A sentence built only from the org, industry, and place is not a source. */
 export function cardHasNothingSourced(company: Company) {
   const { hookText, signalNote, sourcedFact } = letterSpecifics(company);
   if (hookText || signalNote) return false;

@@ -22,7 +22,7 @@ import {
   letterSpecifics,
   NEEDS_RESEARCH_REASON,
 } from "./coco-letter.ts";
-import { setCocoDraftStatus } from "./coco-draft.ts";
+import { cardHasNothingSourced, setCocoDraftStatus } from "./coco-draft.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
@@ -2218,7 +2218,8 @@ export async function storeBackgroundDraft(input: {
       draftedAt: now,
       problems: draftProblems(ensured.body),
       unsubscribeAppended: ensured.appended ? true : undefined,
-      humanizerPass: voice.pass,
+      // The site voice check is not Coco's Copy Humanizer. Only a drafted event with checked true is that pass.
+      humanizerPass: false,
       humanizerNotes: voice.notes,
     };
     fresh.drafts = drafts;
@@ -2346,6 +2347,71 @@ export async function clearLeakedDrafts(): Promise<ClearedLeaks> {
     if (bookChanged) await saveBook({ ...latest.book, companies });
   }
   console.info(JSON.stringify({ coco: "cleared-leaked-drafts", count: cleared.length, companies: cleared }));
+  return { count: cleared.length, companies: cleared };
+}
+
+function isSitePredraft(record: OutreachRecord) {
+  if (record.events.some((event) => event.type === "drafted")) return false;
+  if (record.queue?.queuedBy === COCO_PREDRAFT_BY) return true;
+  return Object.values(record.drafts ?? {}).some((draft) => typeof draft?.humanizerPass === "boolean");
+}
+
+function unsourcedPredraftCopy(record: OutreachRecord) {
+  return Object.values(record.drafts ?? {}).some((draft) => draft && !draft.sent && draftCopy(draft).length > 0);
+}
+
+/**
+ * Removes stored site predrafts from cards with no real sourced fact.
+ * A verified hook, a dated signal, or another sourced line counts. Markup and a sentence
+ * built only from the org, industry, and place do not. Sent mail and a letter Coco posted stay.
+ * The card's cocoDraft status is left as it is.
+ * Idempotent: a second run finds no draft text and writes nothing.
+ * The hunter cron runs this before the hunt, and every predraft pass runs it again.
+ */
+export async function clearUnsourcedSitePredrafts(): Promise<ClearedLeaks> {
+  const empty: ClearedLeaks = { count: 0, companies: [] };
+  const redis = await getRedisClient();
+  if (!redis) return empty;
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") return empty;
+  const records = await readOutreachMap(redis);
+  const cleared: string[] = [];
+  for (const company of loaded.book.companies) {
+    if (!cardHasNothingSourced(company)) continue;
+    const record = records.get(company.id);
+    if (!record || recordAlreadySent(record) || record.sendApproved) continue;
+    if (!isSitePredraft(record) || !unsourcedPredraftCopy(record)) continue;
+    const did = await withOutreachLock(redis, company.id, async () => {
+      const fresh = await readOutreachRecord(redis, company.id);
+      if (!fresh || recordAlreadySent(fresh) || fresh.sendApproved) return false;
+      if (!isSitePredraft(fresh) || !unsourcedPredraftCopy(fresh)) return false;
+      if (!cardHasNothingSourced(company)) return false;
+      const drafts = { ...(fresh.drafts ?? {}) };
+      for (const key of ["1", "2", "3"] as const) {
+        const draft = drafts[key];
+        if (!draft || draft.sent) continue;
+        if (draftCopy(draft).length === 0) continue;
+        const next: OutreachDraft = { ...draft };
+        delete next.subject;
+        delete next.body;
+        delete next.editedSubject;
+        delete next.editedBody;
+        delete next.problems;
+        delete next.humanizerPass;
+        delete next.humanizerNotes;
+        drafts[key] = next;
+      }
+      fresh.drafts = drafts;
+      delete fresh.draftRejected;
+      if (fresh.draftSkipped?.reason !== NEEDS_RESEARCH_REASON) {
+        fresh.draftSkipped = { reason: NEEDS_RESEARCH_REASON, touch: 1, at: new Date().toISOString() };
+      }
+      await writeOutreachRecord(redis, fresh);
+      return true;
+    });
+    if (did) cleared.push(company.org);
+  }
+  console.info(JSON.stringify({ coco: "cleared-unsourced-predrafts", count: cleared.length, companies: cleared }));
   return { count: cleared.length, companies: cleared };
 }
 
