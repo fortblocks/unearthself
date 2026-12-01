@@ -36,7 +36,9 @@ import {
   approveWording,
   cocoJoin,
   cocoStage,
+  BOT_SEND_RECORD_ERROR,
   handleOutreach,
+  recordHumanOutreachSend,
   draftRejectionCheck,
   readCocoCard,
   replaceUnsentNoHookDraft,
@@ -427,14 +429,14 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
         assert.deepEqual(await response.json(), { error: "invalid", field: "sources" });
       }
       const onSend = await post(letter(card.id, "send_approved", { body: `Hello from Drumheller.\n${link}`, sources: [{ url: page }] }));
-      assert.equal(onSend.status, 400);
-      assert.deepEqual(await onSend.json(), { error: "invalid", field: "sources" });
+      assert.equal(onSend.status, 403);
+      assert.deepEqual(await onSend.json(), { error: BOT_SEND_RECORD_ERROR });
     } finally {
       console.info = original;
     }
     const logged = lines.map((line) => JSON.parse(line) as { cardId?: string; type?: string; status?: number; check?: string; field?: string });
     const rejected = logged.filter((item) => item.check === "sources");
-    assert.equal(rejected.length, junk.length + 1);
+    assert.equal(rejected.length, junk.length);
     for (const line of rejected) {
       assert.equal(line.cardId, card.id);
       assert.equal(line.status, 400);
@@ -921,7 +923,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(approved.ok, true);
     if (approved.ok) assert.equal(approved.stage, "wording-approved");
     const duplicateApproval = await post(letter(card.id, "send_approved", { body: `Again\n${link}` }));
-    assert.equal(duplicateApproval.status, 409);
+    assert.equal(duplicateApproval.status, 403);
+    assert.deepEqual(await duplicateApproval.json(), { error: BOT_SEND_RECORD_ERROR });
 
     const cardView = await handleHunterRead(
       new Request(`https://www.unearthself.xyz/api/hunter/read?view=card&id=${card.id}`, {
@@ -949,22 +952,16 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const reapproved = await approveWording({ cardId: card.id, ...approvableCopy(card, link) });
     assert.equal(reapproved.ok, true);
 
-    const sent = await post({
-      eventId: randomUUID(),
-      cardId: card.id,
-      type: "sent",
-      at: new Date().toISOString(),
+    const sent = await recordHumanOutreachSend({
+      redis: redis as unknown as LeadsRedis,
+      company: card,
       touch: 1,
-      experimentId: "exp-1",
-      variantId: "var-a",
-      threadId: "thread-1",
-      fromAddress: "chris@badlandsbootcamp.com",
-      consentBasis: "public-page",
-      emailSource: card.emailSource,
       subject: "Changed in chat",
       body: `Changed in chat.\n${link}`,
+      messageId: "gmail-1",
+      threadId: "thread-1",
     });
-    assert.equal(sent.status, 200);
+    assert.equal(sent.ok, true);
     const sentRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.coco ?? "{}") as {
       edited?: boolean;
       sendApproved?: { body: string };
@@ -991,7 +988,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const follow = await post(letter(card.id, "drafted", { touch: 2, subject: "Follow up", body: "A second note." }));
     assert.equal(follow.status, 200);
     const followApproved = await post(letter(card.id, "send_approved", { touch: 2, body: `A second note.\n${link}` }));
-    assert.equal(followApproved.status, 200);
+    assert.equal(followApproved.status, 403);
+    assert.deepEqual(await followApproved.json(), { error: BOT_SEND_RECORD_ERROR });
     const third = await post(letter(card.id, "drafted", { touch: 3, subject: "Third", body: "Too soon." }));
     assert.equal(third.status, 409);
 
@@ -2242,8 +2240,8 @@ Founding Partner`,
     const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { sendApproved?: unknown };
     assert.equal(after.sendApproved, undefined);
     const posted = await post(letter(card.id, "send_approved", { body: `Hello from Drumheller.\n${link}` }));
-    assert.equal(posted.status, 409);
-    assert.deepEqual(await posted.json(), { error: SEND_DISABLED });
+    assert.equal(posted.status, 403);
+    assert.deepEqual(await posted.json(), { error: BOT_SEND_RECORD_ERROR });
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
     const named = page.indexOf("sendingOffDeskLine(result.error)");
     const generic = page.indexOf('toast.error("Could not approve this letter to send.")');

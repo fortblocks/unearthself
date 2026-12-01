@@ -10,8 +10,10 @@ import {
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   UNSUBSCRIBE_KEY_RING_WINDOW_MS,
   outreachSendFromAddress,
+  BOT_SEND_RECORD_ERROR,
   handleOutreach,
   handleUnsubscribe,
+  recordHumanOutreachSend,
   outreachLockKey,
   readUnsubscribeCardId,
   renderLegalReviewSample,
@@ -25,6 +27,7 @@ import { resetMayTouch, slotWeights } from "./hunter-phase.ts";
 import { LEADS_KEY, emptyBook, saveBook, upsertCompany, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { persistCompanies } from "./leads-hunter.ts";
 import type { Company } from "./lead-score.ts";
+import { HUMAN_SEND_MODE } from "./outreach-send.ts";
 
 const WRITE = "w".repeat(32);
 const PREVIOUS = "p".repeat(32);
@@ -168,19 +171,16 @@ function sentBody(cardId: string, extra: Record<string, unknown> = {}) {
   };
 }
 
-function followBody(cardId: string, touch: number, extra: Record<string, unknown> = {}) {
-  return {
-    eventId: randomUUID(),
-    cardId,
-    type: "followup_sent",
-    at: new Date().toISOString(),
+async function recordSent(redis: ReturnType<typeof memoryRedis>, card: Company, touch = 1, threadId = "thread-1") {
+  return recordHumanOutreachSend({
+    redis: redis as unknown as LeadsRedis,
+    company: card,
     touch,
-    threadId: "thread-1",
-    fromAddress: FROM_ADDRESS,
-    subject: "A short note",
-    body: "Hello again.",
-    ...extra,
-  };
+    subject: touch === 1 ? "A short note" : "A short follow-up",
+    body: touch === 1 ? "Hello from Drumheller." : "Hello again.",
+    messageId: `gmail-${touch}`,
+    threadId,
+  });
 }
 
 async function post(body: unknown, token = WRITE, headers: Record<string, string> = {}) {
@@ -253,7 +253,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       logs.push(args.map(String).join(" "));
     };
     try {
-      const ok = await post(
+      const refused = await post(
         sentBody(card.id, {
           emailSource: card.emailSource,
           subject: "SUBJECT-SECRET",
@@ -261,11 +261,17 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
           note: "NOTE-SECRET",
         }),
       );
+      assert.equal(refused.status, 403);
+      assert.deepEqual(await refused.json(), { error: BOT_SEND_RECORD_ERROR });
+      assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id], undefined);
+      const ok = await post({
+        eventId: randomUUID(),
+        cardId: card.id,
+        type: "bounced",
+        at: new Date().toISOString(),
+        note: "NOTE-SECRET",
+      });
       assert.equal(ok.status, 200);
-      const payload = (await ok.json()) as { ok: boolean; duplicate: boolean; pipeline: string };
-      assert.equal(payload.ok, true);
-      assert.equal(payload.duplicate, false);
-      assert.equal(payload.pipeline, "sent");
     } finally {
       console.info = original;
     }
@@ -275,6 +281,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(text.includes("BODY-SECRET"), false);
     assert.equal(text.includes("NOTE-SECRET"), false);
     assert.equal(text.includes("ada.secret@northwind.example"), false);
+    assert.match(text, /"status":403/);
     assert.match(text, /"status":200/);
   });
 
@@ -294,7 +301,13 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(text.status, 415);
     const bulky = await post(`${"{"}${"x".repeat(9000)}`);
     assert.equal(bulky.status, 413);
-    const unknown = await post({ ...sentBody(card.id), leak: "ECHO-ME-NOT" });
+    const unknown = await post({
+      eventId: randomUUID(),
+      cardId: card.id,
+      type: "bounced",
+      at: new Date().toISOString(),
+      leak: "ECHO-ME-NOT",
+    });
     assert.equal(unknown.status, 400);
     const unknownBody = await unknown.json();
     assert.deepEqual(unknownBody, { error: "invalid", field: "leak" });
@@ -308,7 +321,12 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     await seed(redis, []);
-    const response = await post(sentBody("missing-card"));
+    const response = await post({
+      eventId: randomUUID(),
+      cardId: "missing-card",
+      type: "bounced",
+      at: new Date().toISOString(),
+    });
     assert.equal(response.status, 404);
     assert.deepEqual(await response.json(), { error: "unknown-card" });
   });
@@ -318,7 +336,13 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "card-once" });
     await seed(redis, [card]);
-    const body = sentBody(card.id);
+    const body = {
+      eventId: randomUUID(),
+      cardId: card.id,
+      type: "replied",
+      at: new Date().toISOString(),
+      replyType: "positive",
+    };
     const first = await post(body);
     assert.equal(first.status, 200);
     const second = await post(body);
@@ -326,44 +350,140 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const payload = (await second.json()) as { duplicate: boolean; outreach: { events: unknown[] }; pipeline: string };
     assert.equal(payload.duplicate, true);
     assert.equal(payload.outreach.events.length, 1);
-    assert.equal(payload.pipeline, "sent");
+    assert.equal(payload.pipeline, "replied");
     const reused = await post({
       eventId: body.eventId,
       cardId: card.id,
-      type: "replied",
+      type: "bounced",
       at: body.at,
-      replyType: "positive",
     });
     assert.equal(reused.status, 409);
     assert.equal(((await reused.json()) as { error: string }).error, "event-id");
   });
 
-  test("5. three touches are accepted, and a bad touch, thread, or from address is refused", async () => {
+  test("5. the bearer route rejects send statuses and still accepts the others", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
-    const card = company({ id: "card-touch" });
-    await seed(redis, [card]);
-    const badFrom = await post(sentBody(card.id, { fromAddress: "other@example.com" }));
-    assert.ok(badFrom.status === 400 || badFrom.status === 409);
-    assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id], undefined);
-    const sent = await post(sentBody(card.id));
-    assert.equal(sent.status, 200);
-    const skipped = await post(followBody(card.id, 3));
-    assert.equal(skipped.status, 409);
-    const wrongThread = await post(followBody(card.id, 2, { threadId: "other-thread" }));
-    assert.equal(wrongThread.status, 409);
-    const second = await post(followBody(card.id, 2));
-    assert.equal(second.status, 200);
-    const touchFour = await post(followBody(card.id, 4));
-    assert.equal(touchFour.status, 400);
-    const third = await post(followBody(card.id, 3));
-    assert.equal(third.status, 200);
-    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { touches: number; events: unknown[] };
-    assert.equal(stored.touches, 3);
-    assert.equal(stored.events.length, 3);
+    const blocked = ["sent", "followup_sent", "send_approved", "send_withdrawn"] as const;
+    const cards = blocked.map((type) => company({ id: `block-${type}`, domain: `${type}.example`, email: `ada@${type}.example` }));
+    const kept = company({ id: "block-kept", domain: "kept.example", email: "ada@kept.example" });
+    await seed(redis, [...cards, kept]);
+    await redis.hset(
+      HUNTER_OUTREACH_KEY,
+      kept.id,
+      JSON.stringify({ cardId: kept.id, touches: 0, events: [], queue: { queuedAt: new Date().toISOString(), queuedBy: "chris@unearthself.xyz" } }),
+    );
+    const before = redis.hashes.get(HUNTER_OUTREACH_KEY)?.[kept.id];
+    for (const type of blocked) {
+      const response = await post({
+        ...sentBody(`block-${type}`, { emailSource: `https://${type}.example/contact` }),
+        type,
+        subject: "SUBJECT-SECRET",
+        body: "BODY-SECRET",
+      });
+      assert.equal(response.status, 403, type);
+      assert.deepEqual(await response.json(), { error: BOT_SEND_RECORD_ERROR });
+      assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[`block-${type}`], undefined, type);
+    }
+    const echoed = await post({ ...sentBody(kept.id), leak: "ECHO-ME-NOT", body: "BODY-SECRET" });
+    assert.equal(echoed.status, 403);
+    const echoedBody = await echoed.json();
+    assert.deepEqual(echoedBody, { error: BOT_SEND_RECORD_ERROR });
+    assert.equal(JSON.stringify(echoedBody).includes("ECHO-ME-NOT"), false);
+    assert.equal(JSON.stringify(echoedBody).includes("BODY-SECRET"), false);
+    assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[kept.id], before);
+
+    const others: Array<{ id: string; body: Record<string, unknown> }> = [
+      { id: "other-replied", body: { type: "replied", replyType: "positive" } },
+      { id: "other-opted", body: { type: "opted_out", optOutScope: "person" } },
+      { id: "other-bounced", body: { type: "bounced" } },
+      { id: "other-booked", body: { type: "booked" } },
+      { id: "other-skipped", body: { type: "draft_skipped", touch: 1, reason: "No retreat fit" } },
+    ];
+    const draft = company({ id: "other-draft", domain: "draft.example", email: "ada@draft.example" });
+    await seed(redis, [
+      ...cards,
+      kept,
+      draft,
+      ...others.map((item) => company({ id: item.id, domain: `${item.id}.example`, email: `ada@${item.id}.example` })),
+    ]);
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [kept.id]: before ?? "",
+      [draft.id]: JSON.stringify({
+        cardId: draft.id,
+        touches: 0,
+        events: [],
+        queue: { queuedAt: new Date().toISOString(), queuedBy: "chris@unearthself.xyz" },
+      }),
+    });
+    for (const item of others) {
+      const response = await post({
+        eventId: randomUUID(),
+        cardId: item.id,
+        at: new Date().toISOString(),
+        ...item.body,
+      });
+      assert.equal(response.status, 200, item.id);
+      const payload = (await response.json()) as { ok: boolean; outreach: { events: { type: string }[] } };
+      assert.equal(payload.ok, true, item.id);
+      assert.equal(payload.outreach.events.at(-1)?.type, item.body.type, item.id);
+    }
+    const drafting = await post({ eventId: randomUUID(), cardId: draft.id, type: "drafting", at: new Date().toISOString(), touch: 1 });
+    assert.equal(drafting.status, 200);
+    const drafted = await post({
+      eventId: randomUUID(),
+      cardId: draft.id,
+      type: "drafted",
+      at: new Date().toISOString(),
+      touch: 1,
+      subject: "A short note",
+      body: "Hello from Drumheller.",
+      experimentId: "exp-1",
+      variantId: "var-a",
+    });
+    assert.equal(drafted.status, 200);
+    const draftRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[draft.id] ?? "{}") as {
+      events: { type: string }[];
+      drafts?: { "1"?: { subject?: string } };
+    };
+    assert.equal(draftRecord.events.some((event) => event.type === "drafting"), true);
+    assert.equal(draftRecord.events.some((event) => event.type === "drafted"), true);
+    assert.equal(draftRecord.drafts?.["1"]?.subject, "A short note");
+    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(HUMAN_SEND_MODE, "test-only");
   });
 
-  test("6. a blocked send stores nothing", async () => {
+  test("5b. the human path still records sent and a follow-up", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "human-sent" });
+    await seed(redis, [card]);
+    const sent = await recordSent(redis, card);
+    assert.equal(sent.ok, true);
+    if (!sent.ok) return;
+    assert.equal(sent.record.touches, 1);
+    assert.equal(sent.record.events.at(-1)?.type, "sent");
+    assert.equal(sent.record.events.at(-1)?.messageId, "gmail-1");
+    assert.equal(sent.record.threadId, "thread-1");
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(book?.companies.find((item) => item.id === card.id)?.pipeline, "sent");
+    const bearer = await post(sentBody(card.id));
+    assert.equal(bearer.status, 403);
+    assert.deepEqual(await bearer.json(), { error: BOT_SEND_RECORD_ERROR });
+    const follow = await recordSent(redis, card, 2);
+    assert.equal(follow.ok, true);
+    if (!follow.ok) return;
+    assert.equal(follow.record.touches, 2);
+    assert.equal(follow.record.events.at(-1)?.type, "followup_sent");
+    assert.equal(follow.record.threadId, "thread-1");
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { events: { type: string }[] };
+    assert.deepEqual(
+      stored.events.map((event) => event.type),
+      ["sent", "followup_sent"],
+    );
+  });
+
+  test("6. a blocked human send stores nothing", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const person = company({ id: "card-person", domain: "person.example", email: "ada@person.example" });
@@ -381,8 +501,9 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       JSON.stringify({ domain: "org.example", email: "", reason: "dont-contact", addedOn: "2026-11-01", until: "never" }),
     );
     for (const card of [person, org, flagged]) {
-      const response = await post(sentBody(card.id, { emailSource: card.emailSource }));
-      assert.equal(response.status, 409, card.id);
+      const response = await recordSent(redis, card);
+      assert.equal(response.ok, false, card.id);
+      if (!response.ok) assert.equal(response.error, card.id === "card-flag" ? "no-unsolicited" : "do-not-contact");
       assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id], undefined);
     }
   });
@@ -392,7 +513,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "card-reply" });
     await seed(redis, [card]);
-    assert.equal((await post(sentBody(card.id))).status, 200);
+    assert.equal((await recordSent(redis, card)).ok, true);
     const auto = await post({ eventId: randomUUID(), cardId: card.id, type: "replied", at: new Date().toISOString(), replyType: "auto_reply" });
     assert.equal(auto.status, 200);
     assert.equal(((await auto.json()) as { pipeline: string }).pipeline, "sent");
@@ -463,7 +584,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     await seed(redis, [card]);
     let qualifying = (await (await read("/api/hunter/read?view=qualifying")).json()) as { cards: { id: string }[] };
     assert.ok(qualifying.cards.some((item) => item.id === card.id));
-    assert.equal((await post(sentBody(card.id))).status, 200);
+    assert.equal((await recordSent(redis, card)).ok, true);
     qualifying = (await (await read("/api/hunter/read?view=qualifying")).json()) as { cards: { id: string }[] };
     assert.equal(qualifying.cards.some((item) => item.id === card.id), false);
     let sequence = (await (await read("/api/hunter/read?view=in-sequence")).json()) as { cards: { id: string }[] };
@@ -489,13 +610,15 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const lost = company({ id: "card-lost", pipeline: "lost", pipelineOn: "2026-11-01" });
     const won = company({ id: "card-won", pipeline: "won", pipelineOn: "2026-11-01" });
     await seed(redis, [booked, lost, won]);
-    assert.equal((await post(sentBody(booked.id))).status, 200);
+    assert.equal((await recordSent(redis, booked)).ok, true);
     const booking = await post({ eventId: randomUUID(), cardId: booked.id, type: "booked", at: new Date().toISOString() });
     assert.equal(((await booking.json()) as { pipeline: string }).pipeline, "booked");
     const late = await post(sentBody(booked.id));
-    assert.equal(late.status, 409);
-    const lateBody = (await late.json()) as { error: string };
-    assert.equal(lateBody.error, "touch");
+    assert.equal(late.status, 403);
+    assert.deepEqual(await late.json(), { error: BOT_SEND_RECORD_ERROR });
+    const again = await recordSent(redis, booked);
+    assert.equal(again.ok, false);
+    if (!again.ok) assert.equal(again.error, "touch");
     const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[booked.id] ?? "{}") as { touches: number };
     assert.equal(after.touches, 1);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
@@ -765,7 +888,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(blockedLink.cards.some((item) => item.id === "ready-high"), false);
     assert.ok(blockedLink.skipped["no-unsubscribe-link"] >= 1);
     process.env.HUNTER_WRITE_TOKEN = WRITE;
-    assert.equal((await post(sentBody(sentCard.id, { emailSource: sentCard.emailSource }))).status, 200);
+    assert.equal((await recordSent(redis, sentCard)).ok, true);
     let sequence = (await (await read("/api/hunter/read?view=in-sequence")).json()) as { cards: { id: string; dnc: { blocked: boolean }; unsubscribeUrl: string | null }[] };
     assert.ok(sequence.cards.some((item) => item.id === sentCard.id && item.unsubscribeUrl));
     assert.equal((await post({ eventId: randomUUID(), cardId: sentCard.id, type: "replied", at: new Date().toISOString(), replyType: "neutral" })).status, 200);
@@ -930,7 +1053,12 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(refused.status, 401);
     const fresh = company({ id: "card-current", domain: "current.example", email: "ada@current.example", emailSource: "https://current.example/contact" });
     await seed(redis, [card, fresh]);
-    const allowed = await post(sentBody(fresh.id, { emailSource: fresh.emailSource }));
+    const allowed = await post({
+      eventId: randomUUID(),
+      cardId: fresh.id,
+      type: "bounced",
+      at: new Date().toISOString(),
+    });
     assert.equal(allowed.status, 200);
     const minted = unsubscribeUrl(fresh.id);
     assert.equal(minted, `https://www.unearthself.xyz/u/${unsubscribeToken(fresh.id, WRITE)}`);
