@@ -46,6 +46,7 @@ import {
   COCO_PREDRAFT_BY,
   BADLANDS_BUSINESS_LINE,
   OUTREACH_EMAIL_ADDRESS,
+  OUTREACH_SOLICITATION_LINE,
   OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   setBadlandsFooterChoiceForTests,
@@ -980,6 +981,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.match(sentRecord.sendApproved?.body ?? "", /Don't want these emails\? Unsubscribe here and we won't contact you again\.\nhttps:\/\/www\.unearthself\.xyz\/u\//);
     assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_EMAIL_ADDRESS), true);
     assert.equal(sentRecord.sendApproved?.body.includes(BADLANDS_BUSINESS_LINE), true);
+    assert.equal(sentRecord.sendApproved?.body.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n`), true);
     assert.equal(sentRecord.sendApproved?.body.includes("Phone: +1 403 823 0506"), true);
     assert.equal(sentRecord.sendApproved?.body.includes('href="https://unearthself.xyz"'), true);
     assert.equal(sentRecord.sendApproved?.body.includes("mailto:"), false);

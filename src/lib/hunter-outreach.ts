@@ -350,11 +350,14 @@ export const OUTREACH_FOOTER_SITE_URL = "https://unearthself.xyz";
 /** The postal address already printed in the email, without the site or mailbox that used to share the line. */
 export const OUTREACH_EMAIL_ADDRESS = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
 
+/** Sits after the address and directly above the unsubscribe line. It is not part of the signature block. */
+export const OUTREACH_SOLICITATION_LINE = "This is a business solicitation from Unearth Self.";
+
 /**
  * Choice A. One line replaces the programme line and the RA Hamilton trading-name line.
  * Choice B does not include it.
  */
-export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is an Unearthself business, a trading name of RA Hamilton Limited";
+export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited";
 
 export type BadlandsFooterChoice = "A" | "B";
 
@@ -408,7 +411,7 @@ function effectiveBadlandsChoice(): BadlandsFooterChoice {
 function outreachFooterLines(site: string, choice: BadlandsFooterChoice): string[] {
   const lines = [OUTREACH_SIGNATORY_NAME, OUTREACH_SIGNATORY_TITLE, OUTREACH_PHONE_LINE, site];
   if (choice === "A") lines.push(BADLANDS_BUSINESS_LINE);
-  lines.push(OUTREACH_EMAIL_ADDRESS, UNSUBSCRIBE_NOTICE);
+  lines.push(OUTREACH_EMAIL_ADDRESS, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE);
   return lines;
 }
 
@@ -485,6 +488,8 @@ export function withOutreachFooter(body: string, link: string): string | null {
   if (block.includes("mailto:") || block.includes("http://") || block.includes("chris@badlandsbootcamp.com")) return null;
   if (block.includes(RETIRED_SENDER_LINE)) return null;
   if (!text.startsWith(`${outreachFooterPlainLines(choice).join("\n")}\n`)) return null;
+  if (!html.includes(`${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>`)) return null;
+  if (!text.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n${UNSUBSCRIBE_NOTICE}\n`)) return null;
   if (choice === "A" && !html.includes(`${BADLANDS_BUSINESS_LINE}<br>${OUTREACH_EMAIL_ADDRESS}`)) return null;
   if (choice === "A" && !text.includes(`${OUTREACH_FOOTER_SITE_URL}\n${BADLANDS_BUSINESS_LINE}\n${OUTREACH_EMAIL_ADDRESS}\n`)) return null;
   if (choice !== "A" && next.includes(BADLANDS_BUSINESS_LINE)) return null;
