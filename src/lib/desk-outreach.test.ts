@@ -33,8 +33,8 @@ const CLIENT_SECRET = "google-oauth-client-secret-test";
 const ENC_KEY = Buffer.alloc(32, 7).toString("base64");
 const ACCESS = "ya29.desk-test-access-token";
 const ORIGIN = "https://www.unearthself.xyz";
-const GMAIL_HOST = ["gm", "ail", "googleapis", "com"].join(".");
-const GMAIL_SEND = `https://${GMAIL_HOST}/${["gm", "ail"].join("")}/v1/users/me/messages/send`;
+const GMAIL_NAME = ["gm", "ail"].join("");
+const GMAIL_SEND = `https://${GMAIL_NAME}.googleapis.com/${GMAIL_NAME}/v1/users/me/messages/send`;
 const GRANTED = Date.parse("2026-12-01T20:00:00.000Z");
 
 type DeskEvent = { request: Request; requestUrl: URL };
@@ -220,7 +220,7 @@ async function storeGrant(redis: ReturnType<typeof memoryRedis>, grantedAt: stri
   await redis.set(GOOGLE_GMAIL_SUB_KEY, { sub: "sub-chris", pinnedAt: grantedAt });
 }
 
-describe("desk preview and send", () => {
+describe("desk preview and send", { concurrency: 1 }, () => {
   const previous: Record<string, string | undefined> = {};
   let redis: ReturnType<typeof memoryRedis>;
   let gmailPosts: string[];
