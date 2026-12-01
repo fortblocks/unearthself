@@ -7,7 +7,7 @@
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { archerWebhookConfigured, wakeArcherResearch } from "./archer-wake.ts";
-import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON, noHookLetter } from "./coco-letter.ts";
+import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON, noHookLetter, noHookLetterReference } from "./coco-letter.ts";
 import { noHookSlotFilled } from "./coco-no-hook.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
@@ -223,10 +223,11 @@ function reviewedSourcedLetter(company: Company): { letter: { subject: string; b
 function reviewedNoHookLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
   if (!noHookSlotFilled()) return { letter: null, block: "unsourced" };
   const letter = noHookLetter(company);
-  const checked = voiceCheckedLetter(company, letter);
-  if (checked) return { letter: checked, block: "" };
   if (!letter) return { letter: null, block: "unsourced" };
-  return { letter: null, block: "voiceFailed" };
+  if (!humanizerCheck(letter.subject, letter.body, noHookLetterReference(company)).pass) {
+    return { letter: null, block: "voiceFailed" };
+  }
+  return { letter, block: "" };
 }
 
 /**

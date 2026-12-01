@@ -410,6 +410,7 @@ export function cocoLetter(company: Company, options?: { colour?: boolean }): { 
   return null;
 }
 
+const NO_HOOK_GREETING = "Hi {first_name},";
 const NO_HOOK_COMPANY = "{company}";
 const NO_HOOK_REASON = "{company_reason}";
 
@@ -427,14 +428,46 @@ function plainCompanyReason(raw: string) {
   return cleaned;
 }
 
+function sameCleanedPhrase(left: string, right: string) {
+  const a = cleanLetterReason(left).toLowerCase();
+  const b = cleanLetterReason(right).toLowerCase();
+  return Boolean(a && b && a === b);
+}
+
+/** The why sentence, the job title, and the hook text are not a company-level phrase. */
+function rejectedReasonSource(phrase: string, company: Company) {
+  if (sameCleanedPhrase(phrase, company.why ?? "")) return true;
+  if (sameCleanedPhrase(phrase, company.buyerTitle ?? "")) return true;
+  if (sameCleanedPhrase(phrase, company.hook?.text ?? "")) return true;
+  return false;
+}
+
+/** "software" becomes "a software company". A phrase that already says company keeps that noun. */
+function reasonWithArticle(phrase: string) {
+  let noun = phrase.trim();
+  const leading = noun.match(/^(?:an|a)\s+/i);
+  if (leading) noun = noun.slice(leading[0].length).trim();
+  noun = noun.replace(/\s+company$/i, "").trim();
+  if (!noun || /^company$/i.test(noun)) return "";
+  const article = /^[aeiou]/i.test(noun) ? "an" : "a";
+  return `${article} ${noun} company`;
+}
+
+function companyReasonPhrase(company: Company, raw: string) {
+  const plain = plainCompanyReason(raw);
+  if (!plain || rejectedReasonSource(plain, company)) return "";
+  return reasonWithArticle(plain);
+}
+
 /**
- * Company-level phrase for {company_reason}.
- * apolloIndustry wins. Otherwise the industry label. Never a title, a signal, news, or markup.
+ * Company-level phrase for {company_reason}, including its article.
+ * apolloIndustry wins. Otherwise the industry label.
+ * Never "other", and never the why, the title, the role, or the hook.
  */
 export function noHookCompanyReason(company: Company) {
-  const fromApollo = plainCompanyReason(company.apolloIndustry ?? "");
+  const fromApollo = companyReasonPhrase(company, company.apolloIndustry ?? "");
   if (fromApollo) return fromApollo;
-  return plainCompanyReason(company.industry ?? "");
+  return companyReasonPhrase(company, company.industry ?? "");
 }
 
 function usableCompanyName(company: Company) {
@@ -444,24 +477,54 @@ function usableCompanyName(company: Company) {
 }
 
 /**
- * The no-hook letter, from the slot template.
+ * The company sentence the no-hook letter actually states.
+ * The humanizer still requires that sentence word for word. A place line is not added.
+ */
+export function noHookLetterReference(company: Company): { sourcedFact: string } {
+  const companyName = usableCompanyName(company);
+  if (!companyName) return { sourcedFact: "" };
+  const reason = noHookCompanyReason(company);
+  if (!reason) return { sourcedFact: `the ${companyName} team` };
+  return { sourcedFact: `${companyName} is ${reason}` };
+}
+
+function applyNoHookSlots(body: string, company: Company, reason: string) {
+  const companyName = usableCompanyName(company);
+  if (!companyName) return "";
+  const name = usableFirstName(company.buyerName);
+  const greeting = name ? `Hi ${name},` : "Hello,";
+  let next = body;
+  if (next.startsWith(NO_HOOK_GREETING)) next = greeting + next.slice(NO_HOOK_GREETING.length);
+  else if (next.includes("{first_name}")) {
+    if (!name) return "";
+    next = next.split("{first_name}").join(name);
+  }
+  if (next.includes(NO_HOOK_REASON)) {
+    if (!reason) return "";
+    next = next.split(NO_HOOK_REASON).join(reason);
+  }
+  if (next.includes(NO_HOOK_COMPANY)) next = next.split(NO_HOOK_COMPANY).join(companyName);
+  if (next.includes(NO_HOOK_REASON) || next.includes(NO_HOOK_COMPANY) || next.includes("{first_name}")) return "";
+  if (isCodeLikeFact(next)) return "";
+  return next;
+}
+
+/**
+ * The no-hook letter, from the approved slot.
  * Returns null while the slot is empty, when the company name is unusable, or when the filled letter fails the same checks as a hooked letter.
- * {company} is the card org. {company_reason} is noHookCompanyReason, or the fallback line when that phrase is empty.
+ * {company} is the card org. {company_reason} is noHookCompanyReason.
+ * When that phrase is empty, the fallback body replaces paragraph 2.
  */
 export function noHookLetter(company: Company): { subject: string; body: string } | null {
   const template = noHookTemplate();
   if (!template || isSourcedFact(company)) return null;
   const companyName = usableCompanyName(company);
   if (!companyName) return null;
-  const reason = noHookCompanyReason(company) || noHookFallback() || "";
-  let body = template;
-  if (body.includes(NO_HOOK_REASON)) {
-    if (!reason) return null;
-    body = body.split(NO_HOOK_REASON).join(reason);
-  }
-  if (body.includes(NO_HOOK_COMPANY)) body = body.split(NO_HOOK_COMPANY).join(companyName);
-  if (body.includes(NO_HOOK_REASON) || body.includes(NO_HOOK_COMPANY)) return null;
-  if (isCodeLikeFact(body)) return null;
+  const reason = noHookCompanyReason(company);
+  const source = reason ? template : noHookFallback();
+  if (!source) return null;
+  const body = applyNoHookSlots(source, company, reason);
+  if (!body) return null;
   const letter = { subject: cocoLetterSubject(companyName), body };
   if (!letterPasses(company, letter) || isCodeLikeFact(letter.body)) return null;
   return letter;

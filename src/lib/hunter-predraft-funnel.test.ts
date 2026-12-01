@@ -120,6 +120,7 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
     const sent = company({ id: "sent" });
     const hasDraft = company({ id: "has-draft" });
     const unsourced = company({ id: "unsourced", hook: undefined, signals: [], facts: [], profileHits: [] });
+    const noCompany = company({ id: "no-company", org: "   ", hook: undefined, signals: [], facts: [], profileHits: [] });
     const letterFailed = company({
       id: "letter-failed",
       org: "Affinity Bridge",
@@ -153,6 +154,7 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
       sent,
       hasDraft,
       unsourced,
+      noCompany,
       letterFailed,
       voiceFailed,
       draftable,
@@ -206,8 +208,8 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
     assert.equal(counts.letterFailed, 1);
     assert.equal(counts.voiceFailed, 1);
     assert.equal(counts.unsourced + counts.letterFailed + counts.voiceFailed, research.length);
-    assert.deepEqual(ready.map((card) => card.id), ["draftable", "lookback"]);
-    assert.deepEqual(research.map((card) => card.id).sort(), ["letter-failed", "unsourced", "voice-failed"]);
+    assert.deepEqual(ready.map((card) => card.id), ["draftable", "unsourced", "lookback"]);
+    assert.deepEqual(research.map((card) => card.id).sort(), ["letter-failed", "no-company", "voice-failed"]);
 
     const line = emptyHunterPredraftFunnel(TODAY);
     Object.assign(line, counts);

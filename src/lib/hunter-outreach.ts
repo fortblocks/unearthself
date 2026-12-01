@@ -23,6 +23,7 @@ import {
   isSourcedFact,
   letterSpecifics,
   NEEDS_RESEARCH_REASON,
+  noHookLetterReference,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
@@ -2248,8 +2249,12 @@ export async function storeBackgroundDraft(input: {
     }
     fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
     const drafts = { ...(fresh.drafts ?? {}) };
-    const voice = humanizerCheck(input.subject, ensured.body, letterSpecifics(input.company));
     const noHook = input.noHook === true && noHookSlotFilled();
+    const voice = humanizerCheck(
+      input.subject,
+      ensured.body,
+      noHook ? noHookLetterReference(input.company) : letterSpecifics(input.company),
+    );
     drafts["1"] = {
       subject: input.subject,
       body: ensured.body,

@@ -15,6 +15,7 @@ import {
   isSourcedFact,
   letterSpecifics,
   noHookLetter,
+  noHookLetterReference,
   renderCocoLetter,
   usableFirstName,
 } from "./coco-letter.ts";
@@ -1395,7 +1396,7 @@ Christopher`;
     if (!saved.ok) assert.equal(saved.error, "internal-text");
   });
 
-  test("an unsourced card is skipped", async () => {
+  test("an unsourced card gets the no-hook letter and does not quote the why", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
@@ -1415,22 +1416,27 @@ Christopher`;
     assert.equal(cardHasNothingSourced(card), true);
     await seed(redis, [card]);
     const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
-    assert.deepEqual(result.drafted, []);
-    assert.deepEqual(result.needsResearch, ["no-hook"]);
+    assert.deepEqual(result.drafted, ["no-hook"]);
+    assert.deepEqual(result.needsResearch, []);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook"] ?? "{}") as {
-      drafts?: { "1"?: { body?: string; subject?: string; humanizerPass?: boolean } };
+      drafts?: { "1"?: { body?: string; subject?: string; humanizerPass?: boolean; noHook?: boolean } };
       draftSkipped?: { reason?: string };
     };
-    assert.equal(stored.drafts?.["1"]?.body, undefined);
-    assert.equal(stored.drafts?.["1"]?.subject, undefined);
-    assert.equal(stored.drafts?.["1"]?.humanizerPass, undefined);
-    assert.equal(stored.draftSkipped?.reason, "Needs research");
+    assert.equal(stored.drafts?.["1"]?.noHook, true);
+    assert.equal(stored.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(stored.drafts?.["1"]?.subject, "A different room for the Affinity Bridge team");
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("Hi Ada,"), true);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("Affinity Bridge is an energy company"), true);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes(why), false);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("Research card"), false);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("People Lead"), false);
+    assert.equal(stored.draftSkipped, undefined);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     assert.equal(book?.companies[0]?.why, why);
     assert.notEqual(book?.companies[0]?.cocoDraft, "checked");
   });
 
-  test("a markup-only signal is skipped and never rendered", async () => {
+  test("a markup-only signal is never rendered", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
@@ -1477,12 +1483,17 @@ Christopher`;
     assert.equal(rendered.includes("cmagility={"), false);
     await seed(redis, [card]);
     const result = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
-    assert.deepEqual(result.drafted, []);
-    assert.deepEqual(result.needsResearch, ["markup"]);
+    assert.deepEqual(result.drafted, ["markup"]);
+    assert.deepEqual(result.needsResearch, []);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.markup ?? "{}") as {
       drafts?: { "1"?: { body?: string } };
     };
-    assert.equal(stored.drafts?.["1"]?.body, undefined);
+    const storedBody = stored.drafts?.["1"]?.body ?? "";
+    assert.equal(storedBody.includes("CM Agility is a tech company"), true);
+    assert.equal(storedBody.includes(scrap), false);
+    assert.equal(storedBody.includes("querySelector"), false);
+    assert.equal(storedBody.includes("<div"), false);
+    assert.equal(storedBody.includes("cmagility={"), false);
   });
 
   test("a sourced card still predrafts and the predraft never sets the Copy Humanizer pass", async () => {
@@ -2023,11 +2034,16 @@ Founding Partner`,
     });
     assert.equal(isSourcedFact(descriptionOnly), false);
     assert.equal(cardHasNothingSourced(descriptionOnly), true);
-    assert.equal(approvableLetter(descriptionOnly), null);
+    const bare = approvableLetter(descriptionOnly);
+    assert.ok(bare);
+    assert.equal(bare.body.startsWith("Hello,"), true);
+    assert.equal(bare.body.includes("GAM Tech is a software company"), true);
+    assert.equal(bare.body.includes(snippet), false);
+    assert.equal(bare.body.includes(planted), false);
     assert.equal(cocoLetter(descriptionOnly)?.body.includes(snippet) ?? false, false);
   });
 
-  test("a description-only card is unsourced, skipped, and never wakes Coco", async () => {
+  test("a description-only card gets the no-hook letter and does not quote the description", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
@@ -2088,7 +2104,13 @@ Founding Partner`,
     for (const card of [descriptionOnly, websiteOnly, placeOnly, markupOnly, composedHook, websiteHook]) {
       assert.equal(isSourcedFact(card), false, card.id);
       assert.equal(cardHasNothingSourced(card), !isSourcedFact(card), card.id);
-      assert.equal(approvableLetter(card), null, card.id);
+      const letter = approvableLetter(card);
+      assert.ok(letter, card.id);
+      assert.equal(letter.body.includes("CM Agility is a tech company"), true, card.id);
+      assert.equal(letter.body.includes(description), false, card.id);
+      assert.equal(letter.body.includes(website), false, card.id);
+      assert.equal(letter.body.includes(scrap), false, card.id);
+      assert.equal(letter.body.includes("querySelector"), false, card.id);
     }
     assert.equal(isSourcedFact(sourced), true);
     assert.equal(cardHasNothingSourced(sourced), false);
@@ -2119,15 +2141,17 @@ Founding Partner`,
         return { status: 200 };
       },
     });
-    assert.deepEqual(result.drafted, ["sourced"]);
-    assert.deepEqual(result.needsResearch, ["desc-only"]);
-    assert.equal(wakes, 1);
+    assert.deepEqual(result.drafted, ["desc-only", "sourced"]);
+    assert.deepEqual(result.needsResearch, []);
+    assert.equal(wakes, 2);
     const skipped = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["desc-only"] ?? "{}") as {
-      drafts?: { "1"?: { body?: string } };
+      drafts?: { "1"?: { body?: string; noHook?: boolean } };
       draftSkipped?: { reason?: string };
     };
-    assert.equal(skipped.drafts?.["1"]?.body, undefined);
-    assert.equal(skipped.draftSkipped?.reason, "Needs research");
+    assert.equal(skipped.drafts?.["1"]?.noHook, true);
+    assert.equal((skipped.drafts?.["1"]?.body ?? "").includes("CM Agility is a tech company"), true);
+    assert.equal((skipped.drafts?.["1"]?.body ?? "").includes(description), false);
+    assert.equal(skipped.draftSkipped, undefined);
     const agility = shaped("C-1204", {
       facts: [
         { sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: description },
@@ -2251,22 +2275,95 @@ Founding Partner`,
     return fitNoHookTemplate(core);
   }
 
-  test("the no-hook slot ships empty and an unsourced card still stops", () => {
-    assert.equal(NO_HOOK_TEMPLATE, null);
-    assert.equal(NO_HOOK_FALLBACK, null);
+  test("the approved no-hook letter renders Hi, Hello, and the fallback inside 120 to 180 words", () => {
+    assert.equal(NO_HOOK_TEMPLATE.includes("Hi {first_name},"), true);
+    assert.equal(NO_HOOK_TEMPLATE.includes("I'm writing to you because {company} is {company_reason}."), true);
+    assert.equal(NO_HOOK_FALLBACK.includes("I'm writing to you and the {company} team."), true);
+    assert.equal(NO_HOOK_FALLBACK.includes("{company_reason}"), false);
     assert.equal(OUTREACH_SEND_ENABLED, false);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
-    const card = company({
-      id: "empty-slot",
+    const base = {
       org: "Northwind Example",
       hook: undefined,
       signals: [],
       facts: [],
       profileHits: [],
+      place: "Calgary, Alberta, Canada",
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+    };
+    const named = company({
+      ...base,
+      id: "approved-hi",
+      buyerName: "Ada North",
+      industry: "energy",
+      apolloIndustry: "software",
     });
-    assert.equal(isSourcedFact(card), false);
-    assert.equal(noHookLetter(card), null);
-    assert.equal(approvableLetter(card), null);
+    const unnamed = company({
+      ...base,
+      id: "approved-hello",
+      buyerName: "NN Srinivas",
+      industry: "energy",
+      apolloIndustry: "",
+    });
+    const fallbackCard = company({
+      ...base,
+      id: "approved-fallback",
+      buyerName: "Ada North",
+      industry: "other",
+      apolloIndustry: "other",
+    });
+    const blank = company({
+      ...base,
+      id: "approved-blank",
+      org: "   ",
+      buyerName: "Ada North",
+      industry: "energy",
+    });
+    const titled = company({
+      ...base,
+      id: "approved-title",
+      buyerName: "Ada North",
+      industry: "energy",
+      apolloIndustry: "People Lead",
+    });
+    assert.equal(isSourcedFact(named), false);
+    const hi = noHookLetter(named);
+    const hello = noHookLetter(unnamed);
+    const fallback = noHookLetter(fallbackCard);
+    assert.ok(hi);
+    assert.ok(hello);
+    assert.ok(fallback);
+    assert.equal(hi.subject, "A different room for the Northwind Example team");
+    assert.equal(hi.body.startsWith("Hi Ada,"), true);
+    assert.equal(hi.body.includes("Northwind Example is a software company."), true);
+    assert.equal(hi.body.includes("an energy company"), false);
+    assert.equal(hi.body.includes("People Lead"), false);
+    assert.equal(hi.body.includes("Research card"), false);
+    assert.equal(hi.body.includes("{company}"), false);
+    assert.equal(hi.body.includes("{company_reason}"), false);
+    assert.equal(hi.body.includes("{first_name}"), false);
+    assert.equal(hello.body.startsWith("Hello,"), true);
+    assert.equal(hello.body.includes("Hi "), false);
+    assert.equal(hello.body.includes("Northwind Example is an energy company."), true);
+    assert.equal(hello.body.includes("NN"), false);
+    assert.equal(fallback.body.startsWith("Hi Ada,"), true);
+    assert.equal(fallback.body.includes("I'm writing to you and the Northwind Example team."), true);
+    assert.equal(fallback.body.includes("other"), false);
+    assert.equal(fallback.body.includes("{company}"), false);
+    assert.equal(noHookLetter(blank), null);
+    assert.equal(approvableLetter(blank), null);
+    const fromTitle = noHookLetter(titled);
+    assert.ok(fromTitle);
+    assert.equal(fromTitle.body.includes("Northwind Example is an energy company."), true);
+    assert.equal(fromTitle.body.includes("People Lead"), false);
+    for (const letter of [hi, hello, fallback]) {
+      const words = wordCount(letterForWordCount(letter.body));
+      assert.ok(words >= 120 && words <= 180, `${letter.body.slice(0, 12)} is ${words} words`);
+      assert.equal(humanizerCheck(letter.subject, letter.body, noHookLetterReference(
+        letter === hi ? named : letter === hello ? unnamed : fallbackCard,
+      )).pass, true);
+      assert.equal(approvableLetter(letter === hi ? named : letter === hello ? unnamed : fallbackCard)?.body, letter.body);
+    }
   });
 
   test("a filled slot fills company and company_reason from the card only", () => {
@@ -2309,8 +2406,8 @@ Founding Partner`,
     const apolloLetter = noHookLetter(apollo);
     assert.ok(apolloLetter);
     assert.equal(apolloLetter.body.includes("Org slot: Northwind Example."), true);
-    assert.equal(apolloLetter.body.includes("Reason slot: field software."), true);
-    assert.equal(apolloLetter.body.includes("Reason slot: energy."), false);
+    assert.equal(apolloLetter.body.includes("Reason slot: a field software company."), true);
+    assert.equal(apolloLetter.body.includes("Reason slot: an energy company."), false);
     assert.equal(apolloLetter.body.includes("{company}"), false);
     assert.equal(apolloLetter.body.includes(signal), false);
     assert.equal(apolloLetter.body.includes("People Lead"), false);
@@ -2321,7 +2418,7 @@ Founding Partner`,
     setNoHookSlotForTests({ template: slotTemplate(industry, middle, true), fallback: null });
     const industryLetter = noHookLetter(industry);
     assert.ok(industryLetter);
-    assert.equal(industryLetter.body.includes("Reason slot: energy."), true);
+    assert.equal(industryLetter.body.includes("Reason slot: an energy company."), true);
     assert.equal(industryLetter.body.includes("field software"), false);
     assert.equal(industryLetter.body.includes(signal), false);
     assert.equal(industryLetter.body.includes("People Lead"), false);
@@ -2329,14 +2426,14 @@ Founding Partner`,
     setNoHookSlotForTests({ template: slotTemplate(otherApollo, middle, true), fallback: "the daily work" });
     const otherLetter = noHookLetter(otherApollo);
     assert.ok(otherLetter);
-    assert.equal(otherLetter.body.includes("Reason slot: energy."), true);
+    assert.equal(otherLetter.body.includes("Reason slot: an energy company."), true);
     assert.equal(otherLetter.body.includes("Reason slot: other."), false);
     assert.equal(otherLetter.body.includes("Reason slot: the daily work."), false);
 
     setNoHookSlotForTests({ template: slotTemplate(markup, middle, true), fallback: null });
     const markupLetter = noHookLetter(markup);
     assert.ok(markupLetter);
-    assert.equal(markupLetter.body.includes("Reason slot: field software."), true);
+    assert.equal(markupLetter.body.includes("Reason slot: a field software company."), true);
     assert.equal(markupLetter.body.includes("<span"), false);
     assert.equal(markupLetter.body.includes(signal), false);
     assert.equal(markupLetter.body.includes("People Lead"), false);
@@ -2349,14 +2446,15 @@ Founding Partner`,
     });
     setNoHookSlotForTests({ template: slotTemplate(emptyReason, middle, true), fallback: null });
     assert.equal(noHookLetter(emptyReason), null);
-    setNoHookSlotForTests({ template: slotTemplate(emptyReason, middle, true), fallback: "the daily work" });
+    setNoHookSlotForTests({ template: slotTemplate(emptyReason, middle, true), fallback: NO_HOOK_FALLBACK });
     const fallbackLetter = noHookLetter(emptyReason);
     assert.ok(fallbackLetter);
-    assert.equal(fallbackLetter.body.includes("Reason slot: the daily work."), true);
-    assert.equal(fallbackLetter.body.includes("Reason slot: other."), false);
+    assert.equal(fallbackLetter.body.includes("I'm writing to you and the Northwind Example team."), true);
+    assert.equal(fallbackLetter.body.includes("Reason slot:"), false);
+    assert.equal(fallbackLetter.body.includes("other"), false);
     assert.equal(fallbackLetter.body.includes(signal), false);
     assert.equal(fallbackLetter.body.includes("People Lead"), false);
-    assert.equal(humanizerCheck(fallbackLetter.subject, fallbackLetter.body, letterSpecifics(emptyReason)).pass, true);
+    assert.equal(humanizerCheck(fallbackLetter.subject, fallbackLetter.body, noHookLetterReference(emptyReason)).pass, true);
   });
 
   test("a filled slot still refuses a letter with no company reference or no company name", async () => {
@@ -2460,7 +2558,7 @@ Founding Partner`,
     const letter = noHookLetter(card);
     assert.ok(letter);
     assert.equal(letter.body.includes("Org slot: Northwind Example."), true);
-    assert.equal(letter.body.includes("Reason slot: energy."), true);
+    assert.equal(letter.body.includes("Reason slot: an energy company."), true);
     assert.equal(letter.body.includes(letterSpecifics(card).sourcedFact), true);
     assert.equal(letter.body.includes("People Lead"), false);
     assert.equal(letter.body.includes("leadership offsite"), false);
