@@ -44,6 +44,7 @@ import {
   type WakeFetch,
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
+import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import type { CardHook, Company, DatedSignal, PackMeta, SignalKind } from "./lead-score.ts";
 
@@ -268,6 +269,7 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
     if (loaded.storage !== "redis") return finish(503, { error: "Unavailable", retryable: true });
     const company = loaded.book.companies.find((item) => item.id === cardId);
     if (!company) return finish(404, { error: "unknown-card" });
+    if (isTestCard(company)) return finish(200, { ok: true, skipped: "test-card" });
     if (row.noFact === true) {
       const reason = noFactReason(row.reason);
       if (!reason) return finish(400, { error: "invalid", field: "reason" });

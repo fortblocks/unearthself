@@ -82,6 +82,8 @@ export type Company = {
   scoutBatch: string;
   /** Who filed the card. Missing on older nightly and hand cards. The stored value "scout" is Hunter's nightly run. */
   source?: "scout" | "hunter" | "hand";
+  /** Staff unsubscribe test. The desk, counts, predraft, wakes, and the daily cap leave it out. */
+  isTestCard?: boolean;
   /** City and country as printed on the source page, or the Apollo place. */
   place?: string;
   /** Apollo industry text, or the industry filter that returned the company. Not the short score label. */

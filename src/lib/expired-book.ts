@@ -8,6 +8,7 @@
 import { companyCountry } from "../data/hunter-profile.ts";
 import { hasBuyerContact } from "./hunter-cap.ts";
 import { daysBetween } from "./lead-score.ts";
+import { isTestCard } from "./test-card.ts";
 
 /** Edmonton calendar dates in the window, including today. */
 export const EXPIRED_WINDOW_14 = 14;
@@ -46,6 +47,7 @@ export type ExpiredBookCard = {
   contactSource?: "Apollo" | "Public page";
   apolloPersonId?: string;
   apolloEmailStatus?: string;
+  isTestCard?: boolean;
 };
 
 function emptyRegion(): ExpiredRegionCounts {
@@ -117,13 +119,14 @@ function regionOf(card: ExpiredBookCard): keyof ExpiredRegionCounts {
   return "other";
 }
 
-/** Counts for every expired-unreviewed card. Other reviews are left out. The list is not filtered to a lookback. */
+/** Counts for every expired-unreviewed card. Other reviews are left out. A staff test card is left out. The list is not filtered to a lookback. */
 export function countExpiredBook(
   cards: readonly ExpiredBookCard[],
   today: string,
 ): ExpiredBookCounts {
   const counts = emptyExpiredBookCounts();
   for (const card of cards) {
+    if (isTestCard(card)) continue;
     if (card.review !== "expired-unreviewed") continue;
     counts.expired += 1;
     const contact = verifiedContact(card);

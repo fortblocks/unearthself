@@ -28,6 +28,7 @@
 import { isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
+import { isTestCard } from "./test-card.ts";
 
 export type CocoDraftStatus = "pending" | "drafted" | "checked";
 
@@ -72,6 +73,7 @@ export function leadOnDefaultView(
   company: Company,
   cues: { sent?: boolean; sendApproved?: boolean; needsResearch?: boolean } = {},
 ) {
+  if (isTestCard(company)) return false;
   if (leadKeptInFlight(company, cues)) return true;
   if (cues.needsResearch && cardHasNothingSourced(company)) return false;
   return company.cocoDraft === "checked";
