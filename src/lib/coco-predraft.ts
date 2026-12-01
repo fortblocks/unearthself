@@ -416,6 +416,15 @@ export async function handoffEligibleCard(
   if (!company || !isSourcedFact(company)) return "ineligible";
   const dnc = await loadDoNotContact(redis);
   const records = await readOutreachMap(redis);
+  const prior = records.get(company.id)?.drafts?.["1"];
+  if (prior?.noHook === true && !prior.sent && !prior.editedSubject && !prior.editedBody) {
+    const letter = approvableLetter(company);
+    if (!letter) return "ineligible";
+    const replaced = await replaceUnsentNoHookDraft({ company, subject: letter.subject, body: letter.body });
+    if (!replaced) return "ineligible";
+    await predraftWakeTarget().wake(company.id, options?.fetchImpl);
+    return "coco";
+  }
   if (predraftBlock(company, records, dnc, today) !== "") return "ineligible";
   const letter = approvableLetter(company);
   if (!letter) return "ineligible";

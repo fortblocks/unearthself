@@ -243,15 +243,17 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const result = await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(calls) });
     const archer = calls.filter((call) => call.url === "https://hooks.example/archer").map((call) => call.cardId);
     const coco = calls.filter((call) => call.url === "https://hooks.example/coco").map((call) => call.cardId);
-    assert.deepEqual(archer.sort(), ["fresh", "verified"]);
-    assert.deepEqual(coco, ["sourced"]);
+    assert.deepEqual(archer.sort(), ["verified"]);
+    assert.deepEqual(coco, ["sourced", "fresh"]);
     assert.equal(archer.includes("plain"), false);
     assert.equal(archer.includes("stale"), false);
-    assert.deepEqual(result.drafted, ["sourced"]);
-    assert.deepEqual(result.needsResearch.sort(), ["fresh"]);
+    assert.deepEqual(result.drafted, ["sourced", "fresh"]);
+    assert.deepEqual(result.needsResearch, []);
     assert.equal(readRecord(redis, "verified")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
     assert.equal(typeof readRecord(redis, "verified")?.archerWokenAt, "string");
-    assert.equal(readRecord(redis, "fresh")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
+    assert.equal(readRecord(redis, "fresh")?.drafts?.["1"]?.noHook, true);
+    assert.equal((readRecord(redis, "fresh")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
+    assert.equal(readRecord(redis, "fresh")?.draftSkipped, undefined);
     assert.equal(readRecord(redis, "plain")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
     assert.equal(readRecord(redis, "plain")?.archerWokenAt, undefined);
     assert.equal(readRecord(redis, "stale"), null);
@@ -277,10 +279,10 @@ describe("archer predraft", { concurrency: 1 }, () => {
     process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
     const calls: WakeCall[] = [];
     const result = await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(calls) });
-    assert.deepEqual(
-      calls.map((call) => call.cardId),
-      ["today-card"],
-    );
+    assert.deepEqual(calls, []);
+    assert.deepEqual(result.drafted, ["today-card"]);
+    assert.equal(readRecord(redis, "today-card")?.drafts?.["1"]?.noHook, true);
+    assert.equal((readRecord(redis, "today-card")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
     assert.equal(result.stopped, "cap");
     assert.equal(readRecord(redis, "older-card"), null);
     assert.equal(await redis.get(predraftCounterKey(TODAY)), HUNTER_DAILY_CARD_TARGET);
@@ -306,8 +308,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const signalled = company({ id: "signalled", filedOn: TODAY, org: "Harbor Example" });
     await seed(redis, [hooked, signalled]);
     const marked = await predraftFiledLeads({ today: TODAY, fetchImpl: async () => ({ status: 200 }) });
-    assert.deepEqual(marked.needsResearch.sort(), ["hooked", "signalled"]);
-    assert.equal(readRecord(redis, "hooked")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
+    assert.deepEqual(marked.drafted.sort(), ["hooked", "signalled"]);
+    assert.equal(readRecord(redis, "hooked")?.drafts?.["1"]?.noHook, true);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
@@ -396,7 +398,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const card = company({ id: "notes-only", filedOn: TODAY });
     await seed(redis, [card]);
     await predraftFiledLeads({ today: TODAY, fetchImpl: async () => ({ status: 200 }) });
-    assert.equal(readRecord(redis, "notes-only")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
+    assert.equal(readRecord(redis, "notes-only")?.drafts?.["1"]?.noHook, true);
+    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
@@ -428,10 +431,11 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const stored = book?.companies.find((item) => item.id === "notes-only");
     assert.ok(stored);
     assert.equal(isSourcedFact(stored), false);
-    assert.equal(approvableLetter(stored), null);
+    assert.equal(approvableLetter(stored)?.body.includes("Northwind Example is an energy company"), true);
     assert.equal(stored.facts?.[0]?.snippet, "Northwind Example publishes a short about page for visitors.");
-    assert.equal(readRecord(redis, "notes-only")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
-    assert.equal(readRecord(redis, "notes-only")?.drafts?.["1"]?.body, undefined);
+    assert.equal(readRecord(redis, "notes-only")?.draftSkipped, undefined);
+    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
+    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes(stored.facts?.[0]?.snippet ?? "missing"), false);
     assert.notEqual(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored, { needsResearch: true }), false);
   });
@@ -521,7 +525,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const stored = book?.companies.find((item) => item.id === "meta");
     assert.ok(stored);
     assert.equal(isSourcedFact(stored), false);
-    assert.equal(approvableLetter(stored), null);
+    assert.equal(approvableLetter(stored)?.body.includes("Northwind Example is an energy company"), true);
+    assert.equal(approvableLetter(stored)?.body.includes("They host an offsite"), false);
     assert.equal(stored.hook?.pack?.intakeLine, "IC-07");
     assert.equal(stored.hook?.pack?.segment, "brief:exclude");
     assert.equal(stored.hook?.pack?.clientClaim, "They host an offsite");
@@ -547,15 +552,53 @@ describe("archer predraft", { concurrency: 1 }, () => {
     process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
     const calls: WakeCall[] = [];
     await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(calls) });
-    assert.deepEqual(calls.map((call) => call.cardId).sort(), ["meta", "plain-meta"]);
-    assert.deepEqual(
-      calls.map((call) => call.url),
-      ["https://hooks.example/archer", "https://hooks.example/archer"],
-    );
+    assert.deepEqual(calls, []);
+    assert.equal(readRecord(redis, "meta")?.drafts?.["1"]?.noHook, true);
+    assert.equal(readRecord(redis, "plain-meta")?.drafts?.["1"]?.noHook, true);
   });
 
-  test("a no-fact post is not woken again, stays at Needs research, and a later fact still wakes Coco", async () => {
-    assert.equal(noHookLetter(company({ id: "quiet" })), null);
+  test("an Archer noFact post files the approved no-hook letter and does not send", async () => {
+    assert.equal(OUTREACH_SEND_ENABLED, false);
+    const redis = use(memoryRedis());
+    const quiet = company({ id: "quiet", filedOn: TODAY, buyerName: "Ada North", industry: "energy" });
+    await seed(redis, [quiet]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const posted = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "quiet",
+          noFact: true,
+          reason: "No dated fact on the about page.",
+          checkedOn: "2026-12-01",
+        }),
+      }),
+    );
+    assert.equal(posted.status, 200);
+    const body = (await posted.json()) as { noFact?: boolean; letter?: string };
+    assert.equal(body.noFact, true);
+    assert.equal(body.letter, "letter");
+    const record = readRecord(redis, "quiet");
+    assert.equal(record?.drafts?.["1"]?.noHook, true);
+    assert.equal(record?.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(record?.drafts?.["1"]?.sent, undefined);
+    assert.equal(record?.sendApproved, undefined);
+    assert.equal(record?.touches ?? 0, 0);
+    assert.equal(record?.firstSentAt, undefined);
+    assert.equal((record?.drafts?.["1"]?.body ?? "").includes("Hi Ada,"), true);
+    assert.equal((record?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company."), true);
+    assert.equal((record?.drafts?.["1"]?.subject ?? ""), "A different room for the Northwind Example team");
+    assert.equal(record?.draftSkipped, undefined);
+    assert.equal(record?.researchedNoFact?.reason, "No dated fact on the about page.");
+    const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    const stored = book?.companies.find((item) => item.id === "quiet");
+    assert.notEqual(stored?.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(stored ?? quiet), false);
+  });
+
+  test("a no-fact post is not woken again, and a later fact still wakes Coco", async () => {
+    assert.ok(noHookLetter(company({ id: "quiet" })));
     const redis = use(memoryRedis());
     const quiet = company({ id: "quiet", filedOn: TODAY, hunterScore: 40 });
     const sibling = company({ id: "sibling", filedOn: TODAY, org: "Harbor Example", hunterScore: 90 });
@@ -594,22 +637,21 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(posted.status, 200);
     const body = (await posted.json()) as { noFact?: boolean; letter?: string };
     assert.equal(body.noFact, true);
-    assert.equal(body.letter, "needs-research");
-    assert.equal(readRecord(redis, "quiet")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
+    assert.equal(body.letter, "letter");
+    assert.equal(readRecord(redis, "quiet")?.draftSkipped, undefined);
+    assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.noHook, true);
+    assert.equal(readRecord(redis, "quiet")?.sendApproved, undefined);
+    assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company."), true);
     assert.equal(readRecord(redis, "quiet")?.researchedNoFact?.reason, "No dated fact on the about page.");
     assert.equal(readRecord(redis, "quiet")?.researchedNoFact?.checkedOn, "2026-12-01");
     assert.equal(readRecord(redis, "quiet")?.archerWokenAt, undefined);
-    assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.body, undefined);
     process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
     process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
     process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
     const calls: WakeCall[] = [];
     await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(calls) });
-    assert.deepEqual(
-      calls.map((call) => call.cardId),
-      ["sibling"],
-    );
-    assert.equal(calls[0]?.url, "https://hooks.example/archer");
+    assert.deepEqual(calls, []);
+    assert.equal(readRecord(redis, "sibling")?.drafts?.["1"]?.noHook, true);
     assert.equal(readRecord(redis, "quiet")?.archerWokenAt, undefined);
     const again: WakeCall[] = [];
     await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(again) });
@@ -641,6 +683,9 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(isSourcedFact(stored), true);
     assert.equal(readRecord(redis, "quiet")?.researchedNoFact, undefined);
     assert.equal(readRecord(redis, "quiet")?.draftSkipped, undefined);
+    assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.noHook, undefined);
+    assert.equal(readRecord(redis, "quiet")?.sendApproved, undefined);
+    assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes(HOOK.replace(/\.$/, "")), true);
     assert.equal(stored.cocoDraft, "pending");
     assert.notEqual(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored), false);
