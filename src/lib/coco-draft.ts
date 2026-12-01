@@ -25,7 +25,7 @@
  * sources may still be sent. It is not required.
  */
 
-import { composedFact, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -43,12 +43,9 @@ export const COCO_DRAFT_RETURN = {
 
 const SENT_PIPELINE = new Set(["sent", "replied", "booked", "won"]);
 
-/** A verified hook or a dated signal note. Markup is not a source. A sentence built only from the org, industry, and place is not a source. */
+/** No verified hook and no dated signal with a page URL. A description, a website line, an org/industry/place sentence, and markup are not sources. */
 export function cardHasNothingSourced(company: Company) {
-  const { hookText, signalNote, sourcedFact } = letterSpecifics(company);
-  if (hookText || signalNote) return false;
-  if (!sourcedFact) return true;
-  return sourcedFact === composedFact(company);
+  return !isSourcedFact(company);
 }
 
 export function needsResearchWithNothingSourced(company: Company, skipReason: string) {

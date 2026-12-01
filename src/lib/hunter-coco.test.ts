@@ -12,13 +12,14 @@ import {
   draftMentionsTessAndI,
   greetingNameCheck,
   isCodeLikeFact,
+  isSourcedFact,
   letterSpecifics,
   renderCocoLetter,
   usableFirstName,
 } from "./coco-letter.ts";
 import type { Lead } from "../data/desk.ts";
 import { humanizerCheck } from "./humanizer.ts";
-import { predraftFiledLeads, predraftFollowsHunter } from "./coco-predraft.ts";
+import { approvableLetter, predraftFiledLeads, predraftFollowsHunter } from "./coco-predraft.ts";
 import { cardHasNothingSourced, leadOnDefaultView } from "./coco-draft.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { handleHunterRead } from "./hunter-read.ts";
@@ -1527,8 +1528,11 @@ Christopher`;
           note: scrap,
         },
       ],
-      facts: [{ sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: scrap }],
-      profileHits: [],
+      facts: [
+        { sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: "CM Agility builds field software for crews across Alberta." },
+        { sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: scrap },
+      ],
+      profileHits: [{ id: "site", label: "Website", sourceUrl: "https://cmagility.com/", snippet: "Website: https://cmagility.com" }],
       industry: "tech",
       place: "Calgary, Alberta",
     });
@@ -1546,7 +1550,9 @@ Christopher`;
       signals: [],
     });
     kept.cocoDraft = "checked";
+    assert.equal(isSourcedFact(agility), false);
     assert.equal(cardHasNothingSourced(agility), true);
+    assert.equal(isSourcedFact(kept), true);
     assert.equal(cardHasNothingSourced(kept), false);
     const keptLetter = cocoLetter(kept);
     assert.ok(keptLetter);
@@ -1948,6 +1954,12 @@ Founding Partner`,
   test("the bridge quotes the card and invents nothing else", () => {
     const planted = "Certified penguin sanctuary on Mars";
     const snippet = "GAM Tech builds field software for crews in Edmonton.";
+    const hook = {
+      text: "The about page describes a week away for the whole team.",
+      sourceUrl: "https://gamtech.example/about",
+      sourceDate: "2026-11-01",
+      kind: "offsite",
+    };
     const card = company({
       id: "bridge",
       org: "GAM Tech",
@@ -1957,12 +1969,14 @@ Founding Partner`,
       place: "Edmonton, Alberta",
       city: "Edmonton",
       why: `Research card from Hunter. ${planted}`,
-      hook: undefined,
+      hook,
       signals: [],
       facts: [{ sourceUrl: "https://gamtech.example/about", fetchedOn: "2026-11-01", snippet }],
     });
     const letter = cocoLetter(card);
     assert.ok(letter);
+    assert.equal(isSourcedFact(card), true);
+    assert.equal(letter.body.includes(hook.text), true);
     assert.equal(letter.body.includes(snippet), true);
     assert.equal(letter.body.includes("software"), true);
     assert.equal(letter.body.includes("Edmonton, Alberta"), true);
@@ -1986,6 +2000,172 @@ Founding Partner`,
       "Spring 2027",
     ];
     for (const phrase of banned) assert.equal(letter.body.includes(phrase), false, phrase);
+    const descriptionOnly = company({
+      id: "bridge-bare",
+      org: "GAM Tech",
+      buyerName: "",
+      industry: "other",
+      apolloIndustry: "software",
+      place: "Edmonton, Alberta",
+      city: "Edmonton",
+      why: `Research card from Hunter. ${planted}`,
+      hook: undefined,
+      signals: [],
+      facts: [{ sourceUrl: "https://gamtech.example/about", fetchedOn: "2026-11-01", snippet }],
+    });
+    assert.equal(isSourcedFact(descriptionOnly), false);
+    assert.equal(cardHasNothingSourced(descriptionOnly), true);
+    assert.equal(approvableLetter(descriptionOnly), null);
+    assert.equal(cocoLetter(descriptionOnly)?.body.includes(snippet) ?? false, false);
+  });
+
+  test("a description-only card is unsourced, skipped, and never wakes Coco", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const description = "CM Agility builds field software for crews across Alberta.";
+    const website = "Website: https://cmagility.com";
+    const scrap =
+      '})(window,document);var cmagility={init:function(){return document.querySelector("#app");}}; <div class="hero">CM Agility</div>';
+    const hook = {
+      text: "The about page names a leadership offsite.",
+      sourceUrl: "https://northwind.example/about",
+      sourceDate: "2026-11-01",
+      kind: "offsite",
+    };
+    const shaped = (id: string, extra: Partial<Company> = {}): Company =>
+      company({
+        id,
+        org: "CM Agility",
+        filedOn: today,
+        why: "Research card from Hunter.",
+        hook: undefined,
+        signals: [],
+        facts: [],
+        profileHits: [],
+        industry: "tech",
+        place: "Calgary, Alberta",
+        ...extra,
+      });
+    const descriptionOnly = shaped("desc-only", {
+      facts: [{ sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: description }],
+      profileHits: [{ id: "site", label: "Website", sourceUrl: "https://cmagility.com/", snippet: website }],
+    });
+    const websiteOnly = shaped("web-only", {
+      profileHits: [{ id: "site", label: "Website", sourceUrl: "https://cmagility.com/", snippet: website }],
+    });
+    const placeOnly = shaped("place-only");
+    const markupOnly = shaped("markup-only", {
+      signals: [{ id: "code", kind: "win" as const, date: "2026-11-20", sourceUrl: "https://cmagility.com/", note: scrap }],
+      facts: [{ sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: scrap }],
+    });
+    const composedHook = shaped("composed-hook", {
+      hook: {
+        text: "CM Agility is a tech company in Calgary, Alberta",
+        sourceUrl: "https://cmagility.com/about",
+        sourceDate: "2026-11-01",
+        kind: "place",
+      },
+    });
+    const websiteHook = shaped("website-hook", {
+      hook: { text: website, sourceUrl: "https://cmagility.com/", sourceDate: "2026-11-01", kind: "site" },
+    });
+    const sourced = shaped("sourced", {
+      org: "Northwind Example",
+      industry: "energy",
+      place: "Calgary, Alberta, Canada",
+      hook,
+      facts: [{ sourceUrl: "https://northwind.example/about", fetchedOn: today, snippet: description }],
+    });
+    for (const card of [descriptionOnly, websiteOnly, placeOnly, markupOnly, composedHook, websiteHook]) {
+      assert.equal(isSourcedFact(card), false, card.id);
+      assert.equal(cardHasNothingSourced(card), !isSourcedFact(card), card.id);
+      assert.equal(approvableLetter(card), null, card.id);
+    }
+    assert.equal(isSourcedFact(sourced), true);
+    assert.equal(cardHasNothingSourced(sourced), false);
+    const approved = approvableLetter(sourced);
+    assert.ok(approved);
+    assert.equal(approved.body.includes(hook.text.replace(/\.$/, "")), true);
+    assert.equal(approved.body.includes(description), true);
+    const letterSource = readFileSync(new URL("./coco-letter.ts", import.meta.url), "utf8");
+    const predraftSource = readFileSync(new URL("./coco-predraft.ts", import.meta.url), "utf8");
+    const cleanupSource = readFileSync(new URL("./hunter-outreach.ts", import.meta.url), "utf8");
+    const gateSource = readFileSync(new URL("./coco-draft.ts", import.meta.url), "utf8");
+    assert.equal(letterSource.includes("export function isSourcedFact"), true);
+    assert.ok(predraftSource.split("isSourcedFact(").length - 1 >= 3);
+    assert.equal(cleanupSource.includes("isSourcedFact("), true);
+    assert.equal(gateSource.includes("isSourcedFact("), true);
+    assert.equal(gateSource.includes('return company.cocoDraft === "checked"'), true);
+    sourced.cocoDraft = "checked";
+    descriptionOnly.cocoDraft = "pending";
+    await seed(redis, [descriptionOnly, sourced]);
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    let wakes = 0;
+    const result = await predraftFiledLeads({
+      today,
+      fetchImpl: async () => {
+        wakes += 1;
+        return { status: 200 };
+      },
+    });
+    assert.deepEqual(result.drafted, ["sourced"]);
+    assert.deepEqual(result.needsResearch, ["desc-only"]);
+    assert.equal(wakes, 1);
+    const skipped = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["desc-only"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+      draftSkipped?: { reason?: string };
+    };
+    assert.equal(skipped.drafts?.["1"]?.body, undefined);
+    assert.equal(skipped.draftSkipped?.reason, "Needs research");
+    const agility = shaped("C-1204", {
+      facts: [
+        { sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: description },
+        { sourceUrl: "https://cmagility.com/", fetchedOn: today, snippet: scrap },
+      ],
+      profileHits: [{ id: "site", label: "Website", sourceUrl: "https://cmagility.com/", snippet: website }],
+    });
+    agility.cocoDraft = "pending";
+    const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), agility] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      "C-1204": JSON.stringify({
+        cardId: "C-1204",
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-12-01T18:00:00.000Z", queuedBy: COCO_PREDRAFT_BY },
+        drafts: {
+          "1": {
+            subject: "A different room for the CM Agility team",
+            body: `Hello,\n\n${description}\n\n${scrap}\n\nChristopher`,
+            draftedAt: "2026-12-01T18:00:00.000Z",
+            humanizerPass: true,
+            humanizerNotes: [],
+          },
+        },
+      }),
+    });
+    const cleared = await clearUnsourcedSitePredrafts();
+    assert.deepEqual(cleared.companies, ["CM Agility"]);
+    const agilityRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["C-1204"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string; subject?: string; humanizerPass?: boolean } };
+      draftSkipped?: { reason?: string };
+      events?: unknown[];
+    };
+    assert.equal(agilityRecord.drafts?.["1"]?.body, undefined);
+    assert.equal(agilityRecord.drafts?.["1"]?.subject, undefined);
+    assert.equal(agilityRecord.drafts?.["1"]?.humanizerPass, undefined);
+    assert.equal(agilityRecord.draftSkipped?.reason, "Needs research");
+    const keptRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.sourced ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal((keptRecord.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
+    const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    assert.equal(after?.companies.find((item) => item.id === "C-1204")?.cocoDraft, "pending");
+    assert.equal(after?.companies.find((item) => item.id === "sourced")?.cocoDraft, "checked");
+    assert.equal(after?.companies.find((item) => item.id === "desc-only")?.cocoDraft, "pending");
   });
 
   test("approve to send fails closed while sending is disabled", async () => {
