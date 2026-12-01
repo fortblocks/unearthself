@@ -40,6 +40,8 @@ import {
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   OUTREACH_SOLICITATION_LINE,
   setBadlandsFooterChoiceForTests,
+  SEND_DISABLED,
+  sendingOffDeskLine,
   setOutreachSendEnabledForTests,
   setUnearthFromAddressForTests,
   storeBackgroundDraft,
@@ -2010,14 +2012,23 @@ Founding Partner`,
         return { status: 202 };
       },
     });
-    assert.equal(refused.ok, false);
-    if (!refused.ok) assert.equal(refused.error, "send-disabled");
+    assert.deepEqual(refused, { ok: false, error: SEND_DISABLED });
+    assert.equal(SEND_DISABLED, "send-disabled");
+    assert.equal(sendingOffDeskLine(SEND_DISABLED), "Sending is off. Nothing was sent.");
+    assert.equal(sendingOffDeskLine("sender-identification"), null);
     assert.equal(woke, false);
     const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { sendApproved?: unknown };
     assert.equal(after.sendApproved, undefined);
     const posted = await post(letter(card.id, "send_approved", { body: `Hello from Drumheller.\n${link}` }));
     assert.equal(posted.status, 409);
-    assert.deepEqual(await posted.json(), { error: "send-disabled" });
+    assert.deepEqual(await posted.json(), { error: SEND_DISABLED });
+    const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
+    const named = page.indexOf("sendingOffDeskLine(result.error)");
+    const generic = page.indexOf('toast.error("Could not approve this letter to send.")');
+    assert.ok(named > 0 && generic > named);
+    const block = page.slice(named, generic);
+    assert.equal(block.includes("toast(sendingOff)"), true);
+    assert.equal(block.includes("toast.error"), false);
     setOutreachSendEnabledForTests(true);
     const planted = await approveWording({
       cardId: card.id,
