@@ -30,6 +30,8 @@ import { leadIsArchived } from "@/lib/lead-archive";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { cardSource } from "@/lib/leads-hunter";
 import { isContactReady } from "@/lib/hunter-cap";
+import { countExpiredBook } from "@/lib/expired-book";
+import { ExpiredBookCounts } from "@/lib/expired-book-view";
 import { DEFAULT_LEAD_SORT, deskScoreRank, nextLeadSort, sortLeadRows, type LeadSortKey } from "@/lib/leads-table";
 import {
   bandLabel,
@@ -198,6 +200,8 @@ function LeadsPage() {
 
   const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
 
+  const expiredBook = useMemo(() => (rows ? countExpiredBook(rows, today) : null), [rows, today]);
+
   const needsResearch = useMemo(
     () =>
       visible.filter((company) => {
@@ -280,6 +284,7 @@ function LeadsPage() {
   return (
     <div className="grid gap-10">
       <Section kicker="Leads">
+        {expiredBook ? <ExpiredBookCounts counts={expiredBook} /> : null}
         <div className="grid gap-3 border border-line bg-paper p-4 md:grid-cols-2 xl:grid-cols-5">
           <div>
             <Label htmlFor="lead-search">Search</Label>
