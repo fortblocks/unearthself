@@ -18,6 +18,9 @@ export const UNEARTH_ORIGIN = "https://www.unearthself.xyz";
 
 export const GOOGLE_OAUTH_REDIRECT_PATH = "/api/oauth/google/callback";
 
+/** The only redirect URI this server will send to Google. */
+export const GOOGLE_OAUTH_REDIRECT_URI = `${UNEARTH_ORIGIN}${GOOGLE_OAUTH_REDIRECT_PATH}`;
+
 export const GOOGLE_OAUTH_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.send"] as const;
 
 export const GOOGLE_OAUTH_PENDING_PREFIX = "unearth:google:oauth:pending:";
@@ -64,8 +67,8 @@ export type StoredGmailGrant = {
 };
 
 export type GoogleOauthConfig =
-  | { ok: true; clientId: string; clientSecret: string; key: Buffer }
-  | { ok: false; error: "not configured" };
+  | { ok: true; clientId: string; clientSecret: string; key: Buffer; redirectUri: string }
+  | { ok: false; error: "not configured" | "misconfigured" };
 
 let fetchOverride: typeof fetch | null = null;
 let clockOverride: (() => number) | null = null;
@@ -88,7 +91,19 @@ function nowMs() {
 }
 
 export function googleOauthRedirectUri() {
-  return `${UNEARTH_ORIGIN}${GOOGLE_OAUTH_REDIRECT_PATH}`;
+  return GOOGLE_OAUTH_REDIRECT_URI;
+}
+
+/**
+ * GOOGLE_OAUTH_REDIRECT_URI is optional. Unset means the production callback.
+ * A set value is used only when it is that same URL. Anything else is misconfigured,
+ * and the value is not copied into a redirect or a response.
+ */
+export function readGoogleOauthRedirectUri(): { ok: true; redirectUri: string } | { ok: false; error: "misconfigured" } {
+  const value = process.env.GOOGLE_OAUTH_REDIRECT_URI;
+  if (typeof value !== "string" || value.length === 0) return { ok: true, redirectUri: GOOGLE_OAUTH_REDIRECT_URI };
+  if (value === GOOGLE_OAUTH_REDIRECT_URI) return { ok: true, redirectUri: value };
+  return { ok: false, error: "misconfigured" };
 }
 
 export function googleOauthPendingKey(sessionId: string) {
@@ -119,11 +134,13 @@ function readEncKey() {
 }
 
 export function readGoogleOauthConfig(): GoogleOauthConfig {
+  const redirect = readGoogleOauthRedirectUri();
+  if (!redirect.ok) return redirect;
   const clientId = envString("GOOGLE_OAUTH_CLIENT_ID");
   const clientSecret = envString("GOOGLE_OAUTH_CLIENT_SECRET");
   const key = readEncKey();
   if (!clientId || !clientSecret || !key) return { ok: false, error: "not configured" };
-  return { ok: true, clientId, clientSecret, key };
+  return { ok: true, clientId, clientSecret, key, redirectUri: redirect.redirectUri };
 }
 
 function safeEqual(left: string, right: string) {
@@ -328,7 +345,7 @@ export async function handleGoogleOauthStart() {
     return sessionFailure(error);
   }
   const config = readGoogleOauthConfig();
-  if (!config.ok) return json({ error: "not configured" }, 503);
+  if (!config.ok) return json({ error: config.error }, 503);
   const redis = await getRedisClient();
   if (!redis) return json({ error: "unavailable" }, 503);
 
@@ -340,7 +357,7 @@ export async function handleGoogleOauthStart() {
 
   const params = new URLSearchParams({
     client_id: config.clientId,
-    redirect_uri: googleOauthRedirectUri(),
+    redirect_uri: config.redirectUri,
     response_type: "code",
     scope: GOOGLE_OAUTH_SCOPES.join(" "),
     state,
@@ -375,7 +392,7 @@ async function exchangeCode(
         code,
         client_id: config.clientId,
         client_secret: config.clientSecret,
-        redirect_uri: googleOauthRedirectUri(),
+        redirect_uri: config.redirectUri,
         grant_type: "authorization_code",
         code_verifier: codeVerifier,
       }),
@@ -465,7 +482,7 @@ export async function handleGoogleOauthCallback(request: Request) {
     return sessionFailure(error);
   }
   const config = readGoogleOauthConfig();
-  if (!config.ok) return json({ error: "not configured" }, 503);
+  if (!config.ok) return json({ error: config.error }, 503);
   const redis = await getRedisClient();
   if (!redis) return json({ error: "unavailable" }, 503);
 

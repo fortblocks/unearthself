@@ -27,11 +27,11 @@ const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/
 
 export type ChrisGmailSenderResult =
   | { ok: true; sender: GmailSender }
-  | { ok: false; error: "reconnect" | "not configured" | "unauthorized" };
+  | { ok: false; error: "reconnect" | "not configured" | "misconfigured" | "unauthorized" };
 
 export type DisconnectChrisGmailResult =
   | { ok: true }
-  | { ok: false; error: "not configured" | "unauthorized" | "csrf" | "unavailable" };
+  | { ok: false; error: "not configured" | "misconfigured" | "unauthorized" | "csrf" | "unavailable" };
 
 async function postChrisGmail(accessToken: string, rawRfc822Base64Url: string) {
   if (!rawRfc822Base64Url || rawRfc822Base64Url.length > 1_000_000) throw new Error("Gmail send failed");
@@ -75,7 +75,7 @@ export async function getChrisGmailSender(staffSession: { email: string }): Prom
   }
   if (staffSession.email !== live.email) return { ok: false, error: "unauthorized" };
   const config = readGoogleOauthConfig();
-  if (!config.ok) return { ok: false, error: "not configured" };
+  if (!config.ok) return { ok: false, error: config.error };
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "reconnect" };
   const stored = await redis.get<unknown>(GOOGLE_GMAIL_GRANT_KEY);
@@ -108,7 +108,7 @@ export async function runDisconnectChrisGmail(data: { csrfToken: string }): Prom
     return { ok: false, error: "unavailable" };
   }
   const config = readGoogleOauthConfig();
-  if (!config.ok) return { ok: false, error: "not configured" };
+  if (!config.ok) return { ok: false, error: config.error };
   const csrf = await verifyGoogleCsrf(data.csrfToken);
   if (!csrf.ok) return { ok: false, error: csrf.error === "unauthorized" ? "unauthorized" : "csrf" };
   const redis = await getRedisClient();

@@ -12,6 +12,7 @@ import {
   GOOGLE_CSRF_ORIGIN,
   GOOGLE_GMAIL_GRANT_KEY,
   GOOGLE_GMAIL_SUB_KEY,
+  GOOGLE_OAUTH_REDIRECT_URI,
   GOOGLE_OAUTH_SCOPES,
   decryptAccessToken,
   googleCsrfOriginAllowed,
@@ -200,6 +201,7 @@ function configure() {
   process.env.GOOGLE_OAUTH_CLIENT_ID = CLIENT_ID;
   process.env.GOOGLE_OAUTH_CLIENT_SECRET = CLIENT_SECRET;
   process.env.GOOGLE_TOKEN_ENC_KEY = ENC_KEY;
+  delete process.env.GOOGLE_OAUTH_REDIRECT_URI;
 }
 
 function clearGoogleEnv() {
@@ -268,6 +270,7 @@ beforeEach(() => {
     GOOGLE_OAUTH_CLIENT_ID: process.env.GOOGLE_OAUTH_CLIENT_ID,
     GOOGLE_OAUTH_CLIENT_SECRET: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
     GOOGLE_TOKEN_ENC_KEY: process.env.GOOGLE_TOKEN_ENC_KEY,
+    GOOGLE_OAUTH_REDIRECT_URI: process.env.GOOGLE_OAUTH_REDIRECT_URI,
   };
   configure();
   redis = memoryRedis();
@@ -314,6 +317,46 @@ describe("Google sign-in for Chris's Gmail", () => {
     process.env.GOOGLE_OAUTH_CLIENT_ID = CLIENT_ID;
     process.env.GOOGLE_OAUTH_CLIENT_SECRET = CLIENT_SECRET;
     assert.equal(readGoogleOauthConfig().ok, false);
+  });
+
+  test("a redirect URI is used only when it is the production callback", async () => {
+    const cookie = await staffCookie();
+    process.env.GOOGLE_OAUTH_REDIRECT_URI = GOOGLE_OAUTH_REDIRECT_URI;
+    const allowed = await start(cookie);
+    assert.equal(allowed.location.searchParams.get("redirect_uri"), GOOGLE_OAUTH_REDIRECT_URI);
+    assert.equal(allowed.location.hostname, "accounts.google.com");
+
+    delete process.env.GOOGLE_OAUTH_REDIRECT_URI;
+    const fallback = await start(cookie);
+    assert.equal(fallback.location.searchParams.get("redirect_uri"), GOOGLE_OAUTH_REDIRECT_URI);
+
+    process.env.GOOGLE_OAUTH_REDIRECT_URI = "https://evil.example/api/oauth/google/callback";
+    calls = [];
+    const started = await withStaff(cookie, ORIGIN, () => handleGoogleOauthStart());
+    assert.equal(started.status, 503);
+    assert.equal(started.headers.get("location"), null);
+    const startedText = await started.text();
+    assert.deepEqual(JSON.parse(startedText), { error: "misconfigured" });
+    assert.equal(startedText.includes("evil.example"), false);
+    const callback = await withStaff(cookie, ORIGIN, () =>
+      handleGoogleOauthCallback(new Request("https://www.unearthself.xyz/api/oauth/google/callback?code=x&state=y")),
+    );
+    assert.equal(callback.status, 503);
+    assert.equal(callback.headers.get("location"), null);
+    const callbackText = await callback.text();
+    assert.deepEqual(JSON.parse(callbackText), { error: "misconfigured" });
+    assert.equal(callbackText.includes("evil.example"), false);
+    const sender = await withStaff(cookie, ORIGIN, () => getChrisGmailSender({ email: STAFF_EMAIL }));
+    assert.deepEqual(sender, { ok: false, error: "misconfigured" });
+    const disconnected = await withStaff(cookie, ORIGIN, () => runDisconnectChrisGmail({ csrfToken: "unused" }));
+    assert.deepEqual(disconnected, { ok: false, error: "misconfigured" });
+    assert.equal(calls.length, 0);
+
+    process.env.GOOGLE_OAUTH_REDIRECT_URI = `${GOOGLE_OAUTH_REDIRECT_URI}/`;
+    const trailing = await withStaff(cookie, ORIGIN, () => handleGoogleOauthStart());
+    assert.equal(trailing.status, 503);
+    assert.equal(trailing.headers.get("location"), null);
+    assert.deepEqual(await trailing.json(), { error: "misconfigured" });
   });
 
   test("start is refused without a staff session, including a bearer token", async () => {
