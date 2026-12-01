@@ -12,7 +12,10 @@ import {
   regionWeightForPlace,
   searchRegionCycle,
 } from "../data/hunter-profile.ts";
-import { dailyFileRoom, isDuplicateCard, makeDncEntry } from "./hunter-phase.ts";
+import { dailyFileRoom, isDuplicateCard, makeDncEntry, slotFromQuery } from "./hunter-phase.ts";
+import { edmontonWeekRanges, queueFromQuery, segmentIdFromQuery, tallyOutcomeCards } from "./hunter-read.ts";
+import { selectPredraftCompanies } from "./coco-predraft.ts";
+import { leadOnDesk } from "./lead-card-view.ts";
 import { formatFunnelDrops } from "./hunter-drops.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import type { HunterCard } from "./leads-hunter.ts";
@@ -33,7 +36,15 @@ import {
   draftDropReason,
   fileHunterCards,
   freshHunterState,
+  briefSegmentFromQuery,
+  DEFAULT_BRIEF_DERIVATION,
+  deriveBriefSegment,
+  HUNTER_BRIEF_DERIVATION_KEY,
+  loadBriefDerivation,
+  parseBriefDerivation,
   hunterAccessPoints,
+  lineageQueryForCampaign,
+  lineageQueryForCard,
   hunterMayCall,
   hunterPrompt,
   hunterSlots,
@@ -387,25 +398,302 @@ test("a blank name and title on a known card are filled from the verified page",
   assert.equal(filed.companies[0]?.why, "Scout card. Leave this sentence.");
 });
 
-test("the batch cursor walks Canada first, then the United States, at 70/30", () => {
-  assert.equal(HUNTER_REGION_SPLIT.canada, 70);
-  assert.equal(HUNTER_REGION_SPLIT.us, 30);
+test("the batch cursor walks Canada first, then the United States, at 80/20", () => {
+  assert.deepEqual(HUNTER_REGION_SPLIT, { canada: 80, us: 20 });
   const cycle = searchRegionCycle();
-  assert.equal(cycle[0], "canada");
-  assert.equal(cycle.filter((id) => id === "canada").length, 7);
-  assert.equal(cycle.filter((id) => id === "us").length, 3);
-  assert.ok(cycle.filter((id) => id === "canada").length / cycle.length > 0.5);
+  assert.deepEqual(cycle, ["canada", "canada", "canada", "canada", "us"]);
+  assert.equal(cycle.filter((id) => id === "canada").length, 4);
+  assert.equal(cycle.filter((id) => id === "us").length, 1);
+  assert.equal(cycle.some((id) => id !== "canada" && id !== "us"), false);
   const slots = hunterSlots();
   assert.equal(slots.length, (HUNTER_SIGNALS.length + 1) * cycle.length);
   assert.equal(slots.some((slot) => slot.regionId === "europe" || slot.regionId === "latin-america" || slot.regionId === "anywhere"), false);
-  assert.equal(slots.filter((slot) => slot.source === "public-linkedin" && slot.regionId === "canada").length, 7);
+  assert.equal(slots.filter((slot) => slot.source === "public-linkedin" && slot.regionId === "canada").length, 4);
   assert.equal(slotAt(0).slot.signalId, HUNTER_SIGNALS[0]?.id);
   assert.equal(slotAt(0).slot.regionId, "canada");
   assert.equal(advanceCursor(slots.length - 1), 0);
   const canada = slots.filter((slot) => slot.regionId === "canada").length;
   const us = slots.filter((slot) => slot.regionId === "us").length;
   assert.equal(canada + us, slots.length);
-  assert.equal(canada / slots.length, 0.7);
+  assert.equal(canada / slots.length, 0.8);
+});
+
+test("a campaign lineage query carries a brief tag, and an old card without one still parses", () => {
+  assert.deepEqual(DEFAULT_BRIEF_DERIVATION, { queues: {}, places: {}, signals: {}, campaigns: {} });
+  const cities = lineageQueryForCampaign({ segmentId: "energy", queue: "cities", place: "Calgary, Alberta, Canada", signalIds: ["purpose"] });
+  assert.equal(cities, "campaign:energy|queue:cities");
+  const fromSearch = lineageQueryForCampaign({
+    segmentId: "energy",
+    queue: "us",
+    startedFrom: "q1-fintech",
+    signalIds: ["purpose"],
+    place: "Calgary, Alberta, Canada",
+  });
+  assert.equal(fromSearch, "campaign:energy|queue:us|brief:q1-fintech");
+  assert.equal(briefSegmentFromQuery(fromSearch), "q1-fintech");
+  assert.equal(
+    lineageQueryForCard("campaign:energy|queue:us", { place: "Calgary, Alberta, Canada", profileHits: [{ id: "purpose" }] }, "q1-fintech"),
+    fromSearch,
+  );
+  assert.equal(
+    deriveBriefSegment(
+      { queue: "canada", signalIds: ["custom-signal"], campaignSegmentId: "energy" },
+      { queues: {}, places: {}, signals: { "custom-signal": "q1-fintech" }, campaigns: {} },
+    ),
+    "q1-fintech",
+  );
+  assert.equal(deriveBriefSegment({ startedFrom: "not_a_brief", queue: "cities", place: "Calgary", signalIds: ["purpose"], campaignSegmentId: "tech" }), null);
+  assert.equal(deriveBriefSegment({ startedFrom: "q1-fintech", queue: "cities", signalIds: ["purpose"], campaignSegmentId: "tech" }), "q1-fintech");
+  assert.equal(
+    lineageQueryForCampaign({ segmentId: "energy", queue: "us", startedFrom: "Q1 Fintech", place: "Seattle, WA", signalIds: ["leadership"] }),
+    "campaign:energy|queue:us",
+  );
+  assert.doesNotThrow(() => {
+    briefSegmentFromQuery("campaign:tech|brief:@@@");
+    deriveBriefSegment({ startedFrom: "@@@", queue: "nope" });
+    lineageQueryForCard("campaign:energy|queue:us|brief:@@@", { place: "Seattle, WA" });
+  });
+  assert.equal(deriveBriefSegment({ queue: "canada", place: "Edmonton, Alberta, Canada", signalIds: ["purpose"], campaignSegmentId: "tech" }), null);
+  assert.equal(deriveBriefSegment({ queue: "us", city: "Red Deer", signalIds: ["distributed"] }), null);
+  assert.equal(
+    deriveBriefSegment({ queue: "canada", place: "Toronto, Ontario, Canada", signalIds: ["leadership", "funding", "outdoor"], campaignSegmentId: "tech" }),
+    null,
+  );
+  assert.equal(deriveBriefSegment({ queue: "canada", place: "Toronto, Ontario, Canada", signalIds: ["outdoor", "funding"] }), null);
+  assert.equal(deriveBriefSegment({ queue: "canada", place: "Seattle, WA", signalIds: ["big-tech", "purpose"], campaignSegmentId: "energy" }), null);
+  assert.equal(deriveBriefSegment({ queue: "us", place: "Seattle, WA", signalIds: ["distributed"], campaignSegmentId: "healthcare" }), null);
+  assert.equal(deriveBriefSegment({ queue: "canada", place: "Halifax, NS", signalIds: ["big-tech", "offsite"], campaignSegmentId: "tech" }), null);
+  assert.equal(deriveBriefSegment({ queue: "us", place: "Seattle, WA", signalIds: ["leadership"], campaignSegmentId: "energy" }), null);
+  assert.equal(lineageQueryForCampaign({ segmentId: "energy", queue: "us", place: "Seattle, WA" }), "campaign:energy|queue:us");
+
+  const oldEnergy = "campaign:energy|queue:canada";
+  const oldBare = "campaign:healthcare";
+  const tagged = "campaign:tech|queue:us|brief:distributed";
+  const briefInMiddle = "campaign:professional|brief:purpose|queue:canada";
+  assert.equal(segmentIdFromQuery(oldEnergy), "energy");
+  assert.equal(queueFromQuery(oldEnergy), "canada");
+  assert.equal(briefSegmentFromQuery(oldEnergy), null);
+  assert.equal(segmentIdFromQuery(oldBare), "healthcare");
+  assert.equal(queueFromQuery(oldBare), "");
+  assert.equal(briefSegmentFromQuery(oldBare), null);
+  assert.equal(segmentIdFromQuery("campaign:energy|city:calgary"), "energy");
+  assert.equal(briefSegmentFromQuery("campaign:energy|city:calgary"), null);
+  assert.equal(segmentIdFromQuery(tagged), "tech");
+  assert.equal(queueFromQuery(tagged), "us");
+  assert.equal(briefSegmentFromQuery(tagged), "distributed");
+  assert.equal(segmentIdFromQuery(briefInMiddle), "professional");
+  assert.equal(queueFromQuery(briefInMiddle), "canada");
+  assert.equal(briefSegmentFromQuery(briefInMiddle), "purpose");
+  assert.equal(briefSegmentFromQuery("campaign:tech|queue:canada|brief:funding"), "funding");
+  assert.equal(briefSegmentFromQuery("campaign:tech|queue:canada|brief:Not_Valid"), null);
+  assert.equal(briefSegmentFromQuery("campaign:tech|queue:canada|brief:bad_id"), null);
+  assert.equal(briefSegmentFromQuery("campaign:tech|queue:canada|brief:-fintech"), null);
+  assert.equal(briefSegmentFromQuery("campaign:tech|queue:canada|brief:fintech-"), null);
+  assert.equal(briefSegmentFromQuery(`campaign:tech|queue:us|brief:${"a".repeat(41)}`), null);
+  assert.equal(briefSegmentFromQuery(`campaign:tech|queue:us|brief:${"b".repeat(40)}`), "b".repeat(40));
+  assert.equal(slotFromQuery(oldEnergy), slotFromQuery(`${oldEnergy}|brief:tech`));
+  const slotSearch = "purpose|canada|a public B Corp, sustainability, or purpose statement";
+  assert.equal(lineageQueryForCard(slotSearch, { place: "Calgary", profileHits: [{ id: "purpose" }] }), slotSearch);
+
+  const calgary = lineageQueryForCard("campaign:tech|queue:canada|brief:tech", {
+    place: "Calgary, Alberta, Canada",
+    city: "Calgary",
+    profileHits: [{ id: "purpose" }, { id: "outdoor" }],
+  });
+  assert.equal(calgary, "campaign:tech|queue:canada");
+  const purpose = lineageQueryForCard("campaign:tech|queue:canada", {
+    place: "Toronto, Ontario, Canada",
+    city: "Elsewhere",
+    profileHits: [{ id: "offsite" }, { id: "purpose" }],
+  });
+  assert.equal(purpose, "campaign:tech|queue:canada");
+  const tech = lineageQueryForCard("campaign:tech|queue:us", { place: "Seattle, WA", city: "Elsewhere", profileHits: [{ id: "big-tech" }] });
+  assert.equal(tech, "campaign:tech|queue:us");
+});
+
+test("a card with no segment and a card with an unknown segment are filed, counted, and predrafted", () => {
+  const today = "2026-11-24";
+  const specs = [
+    { domain: "none.example", email: "ada@none.example", org: "None Co", query: "scout|canada" },
+    {
+      domain: "fintech.example",
+      email: "ada@fintech.example",
+      org: "Fintech Co",
+      query: lineageQueryForCampaign({
+        segmentId: "energy",
+        queue: "us",
+        startedFrom: "q1-fintech",
+        place: "Calgary, Alberta, Canada",
+        signalIds: ["purpose"],
+      }),
+    },
+    { domain: "bad.example", email: "ada@bad.example", org: "Bad Co", query: "campaign:energy|queue:canada|brief:Not_Valid" },
+  ];
+  const cards = specs.map((spec) => {
+    const source = `https://${spec.domain}/about`;
+    const text = `
+${spec.org} builds outdoor apparel in Calgary, Canada.
+We run a distributed team and publish a leadership development programme.
+Our people lead is Laura Starchuk, Head of People.
+Write to ${spec.email}.
+Employees: 80. Noted on 2026-11-01: hiring a guide.
+`;
+    const [card] = verifyHunterDrafts(
+      [
+        draft({
+          domain: spec.domain,
+          org: spec.org,
+          place: "Calgary, Canada",
+          industry: "apparel",
+          sizeBand: "80",
+          sourceUrl: source,
+          signals: [{ kind: "hiring", date: "2026-11-01", sourceUrl: source, note: "hiring a guide" }],
+          profileSignals: [
+            { id: "distributed", sourceUrl: source },
+            { id: "leadership", sourceUrl: source },
+          ],
+          buyer: { name: "Laura Starchuk", title: "Head of People", email: spec.email, emailSource: source },
+        }),
+      ],
+      { [source]: text },
+      { regionId: "canada", today },
+    );
+    assert.ok(card);
+    return acceptBuyer({ ...card, query: spec.query });
+  });
+  const filed = fileHunterCards([], cards, { today, floor: 0 });
+  assert.equal(filed.filed, 3);
+  assert.equal(filed.drops["outOfRegion"], undefined);
+  assert.equal(Object.keys(filed.drops).length, 0);
+  for (const company of filed.companies) {
+    assert.equal(company.cocoDraft, "pending");
+    assert.equal(leadOnDesk(company), true);
+  }
+  const none = filed.companies.find((company) => company.org === "None Co");
+  const fintech = filed.companies.find((company) => company.org === "Fintech Co");
+  const invalid = filed.companies.find((company) => company.org === "Bad Co");
+  assert.equal(none?.lineage?.query, "scout|canada");
+  assert.equal(fintech?.lineage?.query, "campaign:energy|queue:us|brief:q1-fintech");
+  assert.equal(invalid?.lineage?.query, "campaign:energy|queue:canada|brief:Not_Valid");
+  const ranges = edmontonWeekRanges(today);
+  const week = tallyOutcomeCards(filed.companies, ranges.weekToDate.start, ranges.weekToDate.end);
+  assert.equal(week.counts.cardsFiled, 3);
+  assert.equal(week.cards.find((card) => card.org === "None Co")?.briefSegment, null);
+  assert.equal(week.cards.find((card) => card.org === "None Co")?.segment, "unassigned");
+  assert.equal(week.cards.find((card) => card.org === "Fintech Co")?.briefSegment, "q1-fintech");
+  assert.equal(week.cards.find((card) => card.org === "Bad Co")?.briefSegment, null);
+  assert.equal(week.byBriefSegment.find((row) => row.id === "q1-fintech")?.cardsFiled, 1);
+  assert.equal(week.byBriefSegment.find((row) => row.id === "unassigned")?.cardsFiled, 2);
+  assert.deepEqual(week.byBriefSegment.map((row) => row.id).sort(), ["q1-fintech", "unassigned"]);
+  const previousWrite = process.env.HUNTER_WRITE_TOKEN;
+  process.env.HUNTER_WRITE_TOKEN = "w".repeat(32);
+  try {
+    const predraft = selectPredraftCompanies(filed.companies, new Map(), [], today);
+    assert.deepEqual(predraft.map((company) => company.org).sort(), ["Bad Co", "Fintech Co", "None Co"]);
+  } finally {
+    if (previousWrite == null) delete process.env.HUNTER_WRITE_TOKEN;
+    else process.env.HUNTER_WRITE_TOKEN = previousWrite;
+  }
+});
+
+test("brief config is read from redis, and a missing or bad map still files and predrafts", async () => {
+  const today = "2026-11-24";
+  const source = "https://brief-config.example/about";
+  const text = `
+Brief Config builds outdoor apparel in Calgary, Canada.
+We run a distributed team and publish a leadership development programme.
+Our people lead is Laura Starchuk, Head of People.
+Write to ada@brief-config.example.
+Employees: 80. Noted on 2026-11-01: hiring a guide.
+`;
+  const [verified] = verifyHunterDrafts(
+    [
+      draft({
+        domain: "brief-config.example",
+        org: "Brief Config",
+        place: "Calgary, Canada",
+        industry: "apparel",
+        sizeBand: "80",
+        sourceUrl: source,
+        signals: [{ kind: "hiring", date: "2026-11-01", sourceUrl: source, note: "hiring a guide" }],
+        profileSignals: [
+          { id: "distributed", sourceUrl: source },
+          { id: "leadership", sourceUrl: source },
+        ],
+        buyer: { name: "Laura Starchuk", title: "Head of People", email: "ada@brief-config.example", emailSource: source },
+      }),
+    ],
+    { [source]: text },
+    { regionId: "canada", today },
+  );
+  assert.ok(verified);
+  const asked: string[] = [];
+  const reader = (value: unknown, fail = false) => ({
+    async get<T>(key: string): Promise<T | null> {
+      asked.push(key);
+      if (fail) throw new Error("redis down");
+      return value as T | null;
+    },
+  });
+  assert.deepEqual(await loadBriefDerivation(null), DEFAULT_BRIEF_DERIVATION);
+  assert.deepEqual(await loadBriefDerivation(reader(null, true)), DEFAULT_BRIEF_DERIVATION);
+  assert.doesNotThrow(() => {
+    parseBriefDerivation("{{{");
+    parseBriefDerivation(4);
+    parseBriefDerivation([]);
+    parseBriefDerivation({ queues: "nope", places: null, signals: [], campaigns: 1 });
+  });
+  assert.deepEqual(parseBriefDerivation("{{{"), DEFAULT_BRIEF_DERIVATION);
+  assert.deepEqual(parseBriefDerivation({ queues: "nope" }), DEFAULT_BRIEF_DERIVATION);
+  const stored = {
+    queues: { cities: "q1-fintech", canada: "NOT VALID" },
+    places: { calgary: "q1-fintech" },
+    signals: { purpose: "q1-fintech" },
+    campaigns: { energy: "q1-fintech" },
+  };
+  const present = await loadBriefDerivation(reader(JSON.stringify(stored)));
+  assert.equal(present.queues.cities, "q1-fintech");
+  assert.equal(present.queues.canada, undefined);
+  assert.equal(present.places.calgary, "q1-fintech");
+  assert.equal(present.signals.purpose, "q1-fintech");
+  assert.equal(present.campaigns.energy, "q1-fintech");
+  assert.equal(asked.every((key) => key === HUNTER_BRIEF_DERIVATION_KEY), true);
+
+  const cases = [
+    { name: "missing", value: null as unknown, brief: null as string | null },
+    { name: "malformed", value: "{{{", brief: null },
+    { name: "present", value: stored, brief: "q1-fintech" },
+  ];
+  const previousWrite = process.env.HUNTER_WRITE_TOKEN;
+  process.env.HUNTER_WRITE_TOKEN = "w".repeat(32);
+  try {
+    for (const spec of cases) {
+      const map = await loadBriefDerivation(reader(spec.value));
+      const query = lineageQueryForCampaign(
+        { segmentId: "energy", queue: "cities", place: "Calgary, Alberta, Canada", signalIds: ["purpose"] },
+        map,
+      );
+      assert.equal(query, spec.brief ? `campaign:energy|queue:cities|brief:${spec.brief}` : "campaign:energy|queue:cities");
+      const domain = `brief-${spec.name}.example`;
+      const filed = fileHunterCards(
+        [],
+        [acceptBuyer({ ...verified, domain, org: spec.name, email: `ada@${domain}`, emailSource: source, query })],
+        { today, floor: 0 },
+      );
+      assert.equal(filed.filed, 1, spec.name);
+      assert.equal(filed.companies[0]?.cocoDraft, "pending");
+      assert.equal(leadOnDesk(filed.companies[0]!), true);
+      const week = tallyOutcomeCards(filed.companies, edmontonWeekRanges(today).weekToDate.start, edmontonWeekRanges(today).weekToDate.end);
+      assert.equal(week.cards[0]?.briefSegment, spec.brief);
+      assert.equal(week.byBriefSegment.find((row) => row.id === (spec.brief ?? "unassigned"))?.cardsFiled, 1);
+      assert.equal(week.byBriefSegment.some((row) => row.id !== (spec.brief ?? "unassigned")), false);
+      const predraft = selectPredraftCompanies(filed.companies, new Map(), [], today);
+      assert.deepEqual(predraft.map((company) => company.org), [spec.name]);
+    }
+  } finally {
+    if (previousWrite == null) delete process.env.HUNTER_WRITE_TOKEN;
+    else process.env.HUNTER_WRITE_TOKEN = previousWrite;
+  }
 });
 
 test("the bots line names new cards and the contact-ready ceiling separately", () => {

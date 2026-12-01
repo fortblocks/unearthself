@@ -311,6 +311,134 @@ test("weekly totals count cards, contact-ready names, and Edmonton run spend", (
   assert.equal(earlier.xaiSpend, 0);
 });
 
+test("read cards report the brief segment and profile hits, with an unassigned brief bucket", () => {
+  const ranges = edmontonWeekRanges("2026-11-24");
+  const cards = [
+    {
+      org: "Purpose Co",
+      domain: "purpose.example",
+      filedOn: "2026-11-24",
+      industry: "tech",
+      review: "approved",
+      pipeline: "replied",
+      profileHits: [
+        { id: "purpose", label: "Purpose", sourceUrl: "https://purpose.example" },
+        { id: "outdoor", label: "Outdoor", sourceUrl: "https://purpose.example" },
+        { id: "not-a-signal", label: "Nope", sourceUrl: "https://purpose.example" },
+        { id: "purpose", label: "Purpose again", sourceUrl: "https://purpose.example/team" },
+      ],
+      lineage: { query: "campaign:tech|queue:canada|brief:purpose" },
+    },
+    {
+      org: "Fintech Co",
+      domain: "fintech.example",
+      filedOn: "2026-11-24",
+      industry: "tech",
+      review: "approved",
+      pipeline: "booked",
+      lineage: { query: "campaign:professional|queue:us|brief:q1-fintech" },
+    },
+    {
+      org: "Bad Brief",
+      domain: "bad-brief.example",
+      filedOn: "2026-11-24",
+      industry: "tech",
+      review: "unreviewed",
+      pipeline: "",
+      lineage: { query: "campaign:tech|queue:canada|brief:Not_Valid" },
+    },
+    {
+      org: "Old Energy",
+      domain: "old-energy.example",
+      filedOn: "2026-11-24",
+      industry: "energy",
+      review: "unreviewed",
+      pipeline: "",
+      lineage: { query: "campaign:energy|queue:canada" },
+    },
+  ] as Company[];
+  const week = tallyOutcomeCards(cards, ranges.weekToDate.start, ranges.weekToDate.end);
+  assert.equal(week.counts.cardsFiled, 4);
+  assert.equal(week.bySegment.find((row) => row.id === "tech")?.cardsFiled, 2);
+  assert.equal(week.bySegment.find((row) => row.id === "professional")?.cardsFiled, 1);
+  assert.equal(week.bySegment.find((row) => row.id === "energy")?.cardsFiled, 1);
+  assert.equal((week.bySegment.find((row) => row.id === "energy")?.label ?? "").length > 0, true);
+  assert.equal(week.cards[0]?.segment, "tech");
+  assert.equal(week.cards[0]?.queue, "canada");
+  assert.equal(week.cards[0]?.briefSegment, "purpose");
+  assert.deepEqual(week.cards[0]?.profileHits, ["purpose", "outdoor"]);
+  assert.equal(week.cards.find((card) => card.org === "Fintech Co")?.briefSegment, "q1-fintech");
+  assert.equal(week.cards.find((card) => card.org === "Bad Brief")?.briefSegment, null);
+  assert.equal(week.cards.find((card) => card.org === "Old Energy")?.briefSegment, null);
+  assert.deepEqual(week.cards.find((card) => card.org === "Old Energy")?.profileHits, []);
+  assert.equal(week.cards.find((card) => card.org === "Old Energy")?.segment, "energy");
+  assert.equal(week.cards.find((card) => card.org === "Old Energy")?.queue, "canada");
+  const purpose = week.byBriefSegment.find((row) => row.id === "purpose");
+  const fintech = week.byBriefSegment.find((row) => row.id === "q1-fintech");
+  const unassigned = week.byBriefSegment.find((row) => row.id === "unassigned");
+  assert.equal(purpose?.cardsFiled, 1);
+  assert.equal(purpose?.label, "purpose");
+  assert.equal(purpose?.replied, 1);
+  assert.equal(fintech?.cardsFiled, 1);
+  assert.equal(fintech?.label, "q1-fintech");
+  assert.equal(fintech?.booked, 1);
+  assert.equal(unassigned?.cardsFiled, 2);
+  assert.equal(unassigned?.label, "Unassigned");
+  assert.deepEqual(week.byBriefSegment.map((row) => row.id).sort(), ["purpose", "q1-fintech", "unassigned"]);
+  assert.equal(week.byBriefSegment.some((row) => row.id === "not-a-signal"), false);
+  assert.equal(week.byBriefSegment.some((row) => row.id === "tech"), false);
+});
+
+test("GET /api/hunter/read puts briefSegment and profileHits on each snapshot card", async () => {
+  const previous = process.env.HUNTER_READ_TOKEN;
+  const redis = memoryRedis();
+  const today = edmontonToday();
+  await redis.set(HUNTER_KEY, { paused: false, callsOn: today, callsToday: 0, filedOn: today, filedToday: 0 });
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [
+      {
+        id: "C-brief",
+        org: "City Outdoor",
+        domain: "city-outdoor.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 40,
+        filedOn: today,
+        pipeline: "",
+        profileHits: [
+          { id: "funding", label: "Funding", sourceUrl: "Apollo" },
+          { id: "distributed", label: "Distributed", sourceUrl: "https://city-outdoor.example" },
+        ],
+        lineage: { method: "apollo-campaign", query: "campaign:tech|queue:cities|brief:ab-drive" },
+      },
+    ],
+  });
+  useRedisClientForTests(redis);
+  process.env.HUNTER_READ_TOKEN = "read-token-test";
+  try {
+    const ok = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read", { headers: { authorization: "Bearer read-token-test" } }),
+    );
+    assert.equal(ok.status, 200);
+    const body = (await ok.json()) as {
+      cards: { org: string; status: string; score: number | null; segment: string; queue: string; briefSegment: string | null; profileHits: string[]; email?: string }[];
+    };
+    assert.equal(body.cards[0]?.org, "City Outdoor");
+    assert.equal(body.cards[0]?.status, "unreviewed");
+    assert.equal(body.cards[0]?.score, 40);
+    assert.equal(body.cards[0]?.segment, "tech");
+    assert.equal(body.cards[0]?.queue, "cities");
+    assert.equal(body.cards[0]?.briefSegment, "ab-drive");
+    assert.deepEqual(body.cards[0]?.profileHits, ["funding", "distributed"]);
+    assert.equal(body.cards[0]?.email, undefined);
+  } finally {
+    useRedisClientForTests(null);
+    if (previous == null) delete process.env.HUNTER_READ_TOKEN;
+    else process.env.HUNTER_READ_TOKEN = previous;
+  }
+});
+
 test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", async () => {
   const previous = process.env.HUNTER_READ_TOKEN;
   const redis = memoryRedis();
@@ -378,9 +506,10 @@ test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", 
       weekToDate: { cardsFiled: number; contactReady: number; apolloEmailLookups: number; xaiSpend: number; reviewed: { unreviewed: number } };
       lastWeek: { cardsFiled: number };
       bySegment: { weekToDate: { id: string }[] };
+      byBriefSegment: { weekToDate: { id: string; label: string; cardsFiled: number }[]; lastWeek: { id: string }[] };
       bySector: { weekToDate: { id: string }[] };
       methods: { method: string; filed: number }[];
-      cards: { segment: string; industry: string; contactReady: boolean; email?: string }[];
+      cards: { segment: string; queue: string; briefSegment: string | null; profileHits: string[]; industry: string; contactReady: boolean; email?: string }[];
     };
     assert.equal(body.today.date, today);
     assert.equal(typeof body.today.cardsFiledToday, "number");
@@ -390,7 +519,8 @@ test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", 
     assert.equal(body.campaign.segmentId, "tech");
     assert.equal(body.campaign.source, "Build");
     assert.equal(body.campaign.seenCount, 2);
-    assert.equal(body.campaign.split.canada, 85);
+    assert.equal(body.campaign.split.canada, 80);
+    assert.equal(body.campaign.split.us, 20);
     assert.equal(body.campaign.splitReason, "Canada tilt approved by Christopher 24 Nov");
     assert.equal(body.campaign.nextPage.cities, 1);
     assert.deepEqual(body.campaign.exhausted, { cities: false, canada: false, us: false });
@@ -401,8 +531,12 @@ test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", 
     assert.equal(body.weekToDate.xaiSpend, 0.2);
     assert.equal(body.lastWeek.cardsFiled, 0);
     assert.equal(body.bySegment.weekToDate[0]?.id, "energy");
+    assert.equal(body.byBriefSegment.weekToDate[0]?.id, "unassigned");
     assert.equal(body.bySector.weekToDate[0]?.id, "energy");
     assert.equal(body.cards[0]?.segment, "energy");
+    assert.equal(body.cards[0]?.queue, "");
+    assert.equal(body.cards[0]?.briefSegment, null);
+    assert.deepEqual(body.cards[0]?.profileHits, []);
     assert.equal(body.cards[0]?.contactReady, true);
     assert.equal(body.cards[0]?.email, undefined);
     assert.equal(body.methods.find((method) => method.method === "apollo-campaign")?.filed, 1);

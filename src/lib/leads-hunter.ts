@@ -1403,6 +1403,220 @@ async function saveCampaign(redis: { set(key: string, value: unknown): Promise<u
   await redis.set(HUNTER_CAMPAIGN_KEY, JSON.stringify(state));
 }
 
+/** Brief tag on a campaign card. Not a campaign segment, and not a new search. */
+const BRIEF_SEGMENT_MAX_LENGTH = 40;
+const BRIEF_SEGMENT_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * A brief id is only a lowercase slug. Anything else is dropped.
+ * This never throws.
+ */
+export function briefSegmentId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
+  if (id.length < 1 || id.length > BRIEF_SEGMENT_MAX_LENGTH) return null;
+  return BRIEF_SEGMENT_SLUG.test(id) ? id : null;
+}
+
+/** Queues, place text, profile signals, and campaign segments that imply a brief when the search was not started from one. */
+export type BriefDerivationMap = {
+  queues: Readonly<Record<string, string>>;
+  places: Readonly<Record<string, string>>;
+  signals: Readonly<Record<string, string>>;
+  campaigns: Readonly<Record<string, string>>;
+};
+
+/** Shipped empty. The month's map is read from HUNTER_BRIEF_DERIVATION_KEY. Nothing here is a brief id. */
+export const DEFAULT_BRIEF_DERIVATION: BriefDerivationMap = {
+  queues: {},
+  places: {},
+  signals: {},
+  campaigns: {},
+};
+
+/** Redis value for the month's brief. Read only. Hunter never writes this key. */
+export const HUNTER_BRIEF_DERIVATION_KEY = "unearth:hunter:brief-derivation";
+
+export function briefSegmentLabel(id: string) {
+  if (id === "unassigned") return "Unassigned";
+  return id;
+}
+
+/** Reads `brief:<id>` from a lineage query. An invalid id, or an old card with no brief part, returns null. */
+export function briefSegmentFromQuery(query: unknown): string | null {
+  if (typeof query !== "string" || !query) return null;
+  try {
+    const raw = /(?:^|\|)brief:([^|]*)/.exec(query)?.[1];
+    return briefSegmentId(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function campaignLineageQuery(segmentId: string, queue: string, brief: string | null) {
+  const id = briefSegmentId(brief);
+  const base = `campaign:${segmentId}|queue:${queue}`;
+  return id ? `${base}|brief:${id}` : base;
+}
+
+function derivationTable(map: BriefDerivationMap | undefined, key: keyof BriefDerivationMap) {
+  const table = map?.[key];
+  return table && typeof table === "object" ? table : {};
+}
+
+function briefFromTable(table: Readonly<Record<string, string>>, key: string) {
+  return briefSegmentId(table[key]);
+}
+
+function briefFromText(value: string | null | undefined, places: Readonly<Record<string, string>>) {
+  const hay = (value ?? "").toLowerCase();
+  if (!hay) return null;
+  for (const [needle, brief] of Object.entries(places)) {
+    const key = needle.trim().toLowerCase();
+    if (!key || !hay.includes(key)) continue;
+    const id = briefSegmentId(brief);
+    if (id) return id;
+  }
+  return null;
+}
+
+function emptyBriefDerivation(): BriefDerivationMap {
+  return { queues: {}, places: {}, signals: {}, campaigns: {} };
+}
+
+function briefTable(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const table: Record<string, string> = {};
+  for (const [key, brief] of Object.entries(value)) {
+    const name = key.trim();
+    const id = briefSegmentId(brief);
+    if (!name || !id) continue;
+    table[name] = id;
+  }
+  return table;
+}
+
+/**
+ * A missing value, a bad JSON string, or a value that is not a map becomes the empty map.
+ * Entries whose values are not slugs are dropped. This never throws.
+ */
+export function parseBriefDerivation(raw: unknown): BriefDerivationMap {
+  try {
+    let value = raw;
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (!text) return emptyBriefDerivation();
+      value = JSON.parse(text);
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return emptyBriefDerivation();
+    const row = value as Record<string, unknown>;
+    return {
+      queues: briefTable(row.queues),
+      places: briefTable(row.places),
+      signals: briefTable(row.signals),
+      campaigns: briefTable(row.campaigns),
+    };
+  } catch {
+    return emptyBriefDerivation();
+  }
+}
+
+/** Reads the month's brief map. A missing client, a missing key, or a failed read is the empty map. This never writes. */
+export async function loadBriefDerivation(
+  redis: { get<T>(key: string): Promise<T | null> } | null | undefined,
+): Promise<BriefDerivationMap> {
+  if (!redis) return emptyBriefDerivation();
+  try {
+    return parseBriefDerivation(await redis.get<unknown>(HUNTER_BRIEF_DERIVATION_KEY));
+  } catch {
+    return emptyBriefDerivation();
+  }
+}
+
+/**
+ * The brief the search was started from wins when it is a valid slug.
+ * Otherwise the map supplies one. The shipped default is empty, so a card with no
+ * started-from brief and no config has no brief part. An invalid id is omitted.
+ * This never throws.
+ */
+export function deriveBriefSegment(
+  input: {
+    startedFrom?: string | null;
+    queue?: string | null;
+    place?: string | null;
+    city?: string | null;
+    signalIds?: readonly string[] | null;
+    campaignSegmentId?: string | null;
+  },
+  derivation: BriefDerivationMap = DEFAULT_BRIEF_DERIVATION,
+): string | null {
+  const started = briefSegmentId(input?.startedFrom);
+  if (started) return started;
+  const fromQueue = briefFromTable(derivationTable(derivation, "queues"), input?.queue ?? "");
+  if (fromQueue) return fromQueue;
+  const places = derivationTable(derivation, "places");
+  const fromPlace = briefFromText(input?.place, places) ?? briefFromText(input?.city, places);
+  if (fromPlace) return fromPlace;
+  const signals = derivationTable(derivation, "signals");
+  for (const signal of input?.signalIds ?? []) {
+    if (typeof signal !== "string") continue;
+    const brief = briefFromTable(signals, signal);
+    if (brief) return brief;
+  }
+  return briefFromTable(derivationTable(derivation, "campaigns"), input?.campaignSegmentId ?? "");
+}
+
+export function lineageQueryForCampaign(
+  input: {
+    segmentId: string;
+    queue: string;
+    startedFrom?: string | null;
+    place?: string | null;
+    city?: string | null;
+    signalIds?: readonly string[] | null;
+  },
+  derivation: BriefDerivationMap = DEFAULT_BRIEF_DERIVATION,
+) {
+  return campaignLineageQuery(
+    input.segmentId,
+    input.queue,
+    deriveBriefSegment(
+      {
+        startedFrom: input.startedFrom,
+        queue: input.queue,
+        place: input.place,
+        city: input.city,
+        signalIds: input.signalIds,
+        campaignSegmentId: input.segmentId,
+      },
+      derivation,
+    ),
+  );
+}
+
+/** Keeps a non-campaign query as it is, including an old card with no brief part. */
+export function lineageQueryForCard(
+  query: string,
+  card: { place?: string; city?: string; profileHits?: { id: string }[] },
+  startedFrom?: string | null,
+  derivation: BriefDerivationMap = DEFAULT_BRIEF_DERIVATION,
+) {
+  const segmentId = /(?:^|\|)campaign:([^|]+)(?:\||$)/.exec(query)?.[1] ?? "";
+  const queue = /(?:^|\|)queue:(cities|canada|us)(?:\||$)/.exec(query)?.[1] ?? "";
+  if (!segmentId || (queue !== "cities" && queue !== "canada" && queue !== "us")) return query;
+  return lineageQueryForCampaign(
+    {
+      segmentId,
+      queue,
+      startedFrom,
+      place: card.place,
+      city: card.city,
+      signalIds: (card.profileHits ?? []).map((hit) => hit.id),
+    },
+    derivation,
+  );
+}
+
 function campaignOutcomes(companies: Company[], segmentId: string): OutcomeRow[] {
   return companies.flatMap((company) => {
     if (company.lineage?.method !== "apollo-campaign") return [];
@@ -1534,6 +1748,8 @@ async function prepareCampaignDrafts(
   const draw = searchDraw(state.drawCursor, state.split);
   const region = draw.region;
   const queue = draw.queue;
+  const briefDerivation = await loadBriefDerivation(redis);
+  const lineageQuery = lineageQueryForCampaign({ segmentId: segment.id, queue }, briefDerivation);
   const queueName = queue === "cities" ? "Edmonton, Calgary, and Red Deer" : queue === "us" ? "the United States" : "Canada";
   let collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
   state = collected.state;
@@ -1553,7 +1769,7 @@ async function prepareCampaignDrafts(
     if ("failure" in searched) {
       const note = runNoteFor([searched.failure]);
       await saveCampaign(redis, { ...state, planNote: note });
-      return { drafts: [], query: `campaign:${segment.id}|queue:${queue}`, regionId: region, note, alarm: "" };
+      return { drafts: [], query: lineageQuery, regionId: region, note, alarm: "" };
     }
     const month = input.today.slice(0, 7);
     if (redis.incrby) {
@@ -1598,7 +1814,7 @@ async function prepareCampaignDrafts(
   const monthCredits = Number(await redis.get<string | number>(apolloCreditKey(input.today.slice(0, 7)))) || 0;
   return {
     drafts: draftsFromRanked(taken, input.today),
-    query: `campaign:${segment.id}|queue:${queue}`,
+    query: lineageQuery,
     regionId: region,
     note,
     alarm: creditAlarm(monthCredits),
@@ -1893,8 +2109,9 @@ export async function runHunterBatch(
       const verified = verifyHunterDrafts(kept, pages, { regionId, today });
       const ready: HunterCard[] = [];
       const mxYes = new Set<string>();
+      const briefDerivation = await loadBriefDerivation(redis);
       for (const card of verified) {
-        const stamped = { ...card, query, exploration: explore };
+        const stamped = { ...card, query: lineageQueryForCard(query, card, null, briefDerivation), exploration: explore };
         if (stamped.email) {
           if (runClock.out()) {
             timedOut = true;

@@ -24,7 +24,7 @@ export const CAMPAIGN_STATE_VERSION = 3;
 export const THREE_CITY_LOCATIONS = ["Edmonton, Alberta, Canada", "Calgary, Alberta, Canada", "Red Deer, Alberta, Canada"] as const;
 export const CAMPAIGN_COMPANIES_PER_PASS = 4;
 /** Campaign draws only. The older slot walker keeps HUNTER_REGION_SPLIT. */
-export const CAMPAIGN_SPLIT = { canada: 85, us: 15 } as const;
+export const CAMPAIGN_SPLIT = { canada: 80, us: 20 } as const;
 export const CANADA_TILT_REASON = "Canada tilt approved by Christopher 24 Nov";
 
 export type CampaignQueue = "cities" | "canada" | "us";
@@ -152,7 +152,7 @@ export function isMonday(iso: string) {
   return weekStartMonday(iso) === iso;
 }
 
-/** 85/15 Canada tilt. A stored 70/30 campaign is moved here on load. Any other stored split is left as it is. */
+/** 80/20 Canada and the United States for a new or switched campaign. */
 export function splitForSegment(_segmentId: string): { split: { canada: number; us: number }; reason: string } {
   return {
     split: { canada: CAMPAIGN_SPLIT.canada, us: CAMPAIGN_SPLIT.us },
@@ -160,9 +160,11 @@ export function splitForSegment(_segmentId: string): { split: { canada: number; 
   };
 }
 
-/** The approved tilt replaces only the old 70/30 default. Hunter can still keep a different split. */
+/** The approved 80/20 replaces the old 70/30 default and the previous 85/15 tilt. Hunter can still keep a different split. */
 export function applyCanadaTilt(state: CampaignState): CampaignState {
-  if (state.split.canada === 70 && state.split.us === 30) {
+  const legacyDefault =
+    (state.split.canada === 70 && state.split.us === 30) || (state.split.canada === 85 && state.split.us === 15);
+  if (legacyDefault) {
     return {
       ...state,
       split: { canada: CAMPAIGN_SPLIT.canada, us: CAMPAIGN_SPLIT.us },
@@ -519,7 +521,7 @@ export type SearchDraw = {
 };
 
 /**
- * 85/15 Canada/United States by default. Canadian draws alternate, city queue first,
+ * 80/20 Canada/United States by default. Canadian draws alternate, city queue first,
  * between Edmonton, Calgary, and Red Deer and a Canada-wide search.
  * No location inside either country is excluded.
  */

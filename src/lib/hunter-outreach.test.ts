@@ -786,12 +786,14 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(snapshot.status, 200);
     const snap = (await snapshot.json()) as { cards: Record<string, unknown>[] };
     assert.deepEqual(Object.keys(snap.cards[0] ?? {}).sort(), [
+      "briefSegment",
       "contactStatus",
       "domain",
       "filedOn",
       "fitBand",
       "org",
       "pipeline",
+      "profileHits",
       "queue",
       "reason",
       "score",

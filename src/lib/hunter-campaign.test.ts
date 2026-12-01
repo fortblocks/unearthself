@@ -7,6 +7,7 @@ import {
   applyHunterSegment,
   apolloProfileSignals,
   CAMPAIGN_PAGES_PER_REGION,
+  CAMPAIGN_SPLIT,
   CANADA_TILT_REASON,
   collectRegion,
   campaignEmployeeRanges,
@@ -63,7 +64,8 @@ test("the first segment is technology, signed, with the default split", () => {
   assert.equal(state.signed, true);
   assert.equal(state.segmentId, "tech");
   assert.equal(signedSegment(state).industries[0], "information technology & services");
-  assert.deepEqual(state.split, { canada: 85, us: 15 });
+  assert.deepEqual(state.split, { canada: 80, us: 20 });
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
   assert.equal(state.splitReason, CANADA_TILT_REASON);
   assert.equal(state.nextPage.cities, 1);
   assert.equal(state.exhausted.cities, false);
@@ -338,6 +340,29 @@ test("Canadian draws alternate the city queue first, and fifteen percent are the
   assert.equal(regionWeightForPlace("Seattle, WA", "us"), 6);
 });
 
+test("the default campaign draw is 80 percent Canada and 20 percent the United States", () => {
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+  const draws = Array.from({ length: 20 }, (_, index) => searchDraw(index));
+  assert.equal(draws.filter((item) => item.region === "canada").length, 16);
+  assert.equal(draws.filter((item) => item.region === "us").length, 4);
+  assert.equal(draws.filter((item) => item.queue === "cities").length, 8);
+  assert.equal(draws.filter((item) => item.queue === "canada").length, 8);
+  assert.equal(draws.some((item) => item.region !== "canada" && item.region !== "us"), false);
+  assert.equal(draws.some((item) => item.locations.some((place) => /europe|mexico|germany/i.test(place))), false);
+  assert.equal(draws[0]?.queue, "cities");
+  assert.equal(draws[4]?.queue, "us");
+  const outside = acceptPage(
+    freshCampaign("2026-11-20"),
+    "canada",
+    [org({ id: "de", domain: "de.example", name: "Berlin Co", country: "Germany", place: "Berlin, Germany" })],
+    "2026-11-20",
+  );
+  assert.equal(outside.added, 0);
+  assert.equal(outside.outOfRegion, 1);
+  assert.equal(phaseOneCountry("Germany", "Berlin", "canada"), false);
+  assert.equal(phaseOneCountry("Canada", "Halifax", "canada"), true);
+});
+
 test("an empty Apollo page exhausts the region, and the weekly cap resets on Monday", () => {
   const empty = acceptPage(freshCampaign("2026-11-20"), "us", [], "2026-11-20");
   assert.equal(empty.exhausted, true);
@@ -396,8 +421,14 @@ test("a stored 70/30 campaign takes the Canada tilt, and the city queue stays se
     exhausted: { canada: false, us: false },
   };
   const loaded = loadCampaignState(stored as unknown, "2026-11-24");
-  assert.deepEqual(loaded.split, { canada: 85, us: 15 });
+  assert.deepEqual(loaded.split, { canada: 80, us: 20 });
   assert.equal(loaded.splitReason, CANADA_TILT_REASON);
+  const previousTilt = loadCampaignState(
+    { ...stored, split: { canada: 85, us: 15 }, splitReason: CANADA_TILT_REASON } as unknown,
+    "2026-11-24",
+  );
+  assert.deepEqual(previousTilt.split, { canada: 80, us: 20 });
+  assert.equal(previousTilt.splitReason, CANADA_TILT_REASON);
   assert.equal(loaded.nextPage.canada, 4);
   assert.equal(loaded.nextPage.cities, 1);
   assert.equal(loaded.pagesPulled.cities, 0);
