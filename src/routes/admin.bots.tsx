@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { FormEvent, useMemo, useState } from "react";
+import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { Chip } from "@/components/desk/Chip";
 import { Section } from "@/components/desk/Section";
@@ -13,7 +14,7 @@ import { partnerFirst, useDesk } from "@/lib/desk-store";
 import { botForLead } from "@/lib/bot-copy";
 import { hunterBotsTodayLine } from "@/lib/hunter-cap";
 import { formatFunnelDrops } from "@/lib/hunter-drops";
-import { getHunterDesk, setHunterPaused } from "@/lib/leads-hunter-api";
+import { createStaffTestCardOnDesk, getHunterDesk, setHunterPaused } from "@/lib/leads-hunter-api";
 
 export const Route = createFileRoute("/admin/bots")({
   loader: () => getHunterDesk(),
@@ -66,10 +67,26 @@ function formatRun(iso: string) {
   }).format(date);
 }
 
+const STAFF_TEST_CARD_ERROR = "Could not create the staff test card.";
+
+function staffTestCardError(error: unknown) {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (message === "Unauthorized") return "Unauthorized";
+  return STAFF_TEST_CARD_ERROR;
+}
+
+function copyableStaffValue(value: string) {
+  if (!value || value.includes("\n")) return "";
+  return value;
+}
+
 function BotsPage() {
   const initialHunter = Route.useLoaderData();
   const [hunter, setHunter] = useState(initialHunter);
   const [savingHunter, setSavingHunter] = useState(false);
+  const [creatingTestCard, setCreatingTestCard] = useState(false);
+  const [testCard, setTestCard] = useState<{ id: string; unsubscribeUrl: string } | null>(null);
+  const [testCardError, setTestCardError] = useState("");
   const search = Route.useSearch();
   const leads = useDesk((s) => s.leads);
   const threads = useDesk((s) => s.threads);
@@ -90,6 +107,32 @@ function BotsPage() {
   const dueFollow = leads.filter(
     (l) => !l.stopped && l.status !== "lost" && l.status !== "won" && l.nudges > 0 && l.nudges < 3,
   ).length;
+  async function createTestCard() {
+    setCreatingTestCard(true);
+    setTestCardError("");
+    try {
+      const result = await createStaffTestCardOnDesk();
+      if (!result.ok) {
+        setTestCard(null);
+        setTestCardError(staffTestCardError(result.error));
+        return;
+      }
+      const id = copyableStaffValue(result.id);
+      const unsubscribeUrl = copyableStaffValue(result.unsubscribeUrl);
+      if (!id || !unsubscribeUrl) {
+        setTestCard(null);
+        setTestCardError(STAFF_TEST_CARD_ERROR);
+        return;
+      }
+      setTestCard({ id, unsubscribeUrl });
+    } catch (error) {
+      setTestCard(null);
+      setTestCardError(staffTestCardError(error));
+    } finally {
+      setCreatingTestCard(false);
+    }
+  }
+
   async function toggleHunter() {
     if (hunter.storage !== "redis") {
       toast("Redis is not connected. Pause cannot be saved.");
@@ -141,7 +184,8 @@ function BotsPage() {
 
       {tab === "roster" ? (
         <ul className="grid gap-3">
-          <li className="grid gap-3 border border-line bg-paper p-4 md:grid-cols-[1fr_auto] md:items-start">
+          <li className="grid gap-4 border border-line bg-paper p-4">
+            <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-start">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-display text-3xl font-black uppercase leading-none">{HUNTER_ROSTER.name}</h2>
@@ -286,7 +330,7 @@ function BotsPage() {
                 <p className="mt-2 text-sm text-shale">Redis is not connected. Pause cannot be saved.</p>
               ) : null}
             </div>
-            <div className="grid gap-2">
+            <div className="grid w-72 gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -295,6 +339,32 @@ function BotsPage() {
               >
                 {hunter.paused ? "Resume" : "Pause"}
               </Button>
+              <Button type="button" variant="outline" disabled={creatingTestCard} onClick={() => void createTestCard()}>
+                Create staff test card
+              </Button>
+              {testCardError ? (
+                <p className="text-sm text-coal" role="alert">
+                  {testCardError}
+                </p>
+              ) : null}
+              {testCard ? (
+                <div className="grid gap-3">
+                  <label className="grid gap-1 text-xs tracking-widest text-sandstone uppercase" htmlFor="staff-test-card-id">
+                    Card
+                    <Input id="staff-test-card-id" readOnly value={testCard.id} onFocus={(event) => event.currentTarget.select()} />
+                  </label>
+                  <label className="grid gap-1 text-xs tracking-widest text-sandstone uppercase" htmlFor="staff-test-card-link">
+                    Unsubscribe
+                    <Input
+                      id="staff-test-card-link"
+                      readOnly
+                      value={testCard.unsubscribeUrl}
+                      onFocus={(event) => event.currentTarget.select()}
+                    />
+                  </label>
+                </div>
+              ) : null}
+            </div>
             </div>
           </li>
           {BOTS.map((b) => (

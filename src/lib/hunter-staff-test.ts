@@ -105,6 +105,62 @@ function cardLink(cardId: string) {
   return { id: cardId, unsubscribeUrl: unsubscribe };
 }
 
+export type StaffTestCardResult =
+  | { status: 200; body: { id: string; unsubscribeUrl: string } }
+  | { status: 503; body: { error: "Unavailable"; retryable: true } };
+
+function unavailable(): StaffTestCardResult {
+  return { status: 503, body: { error: "Unavailable", retryable: true } };
+}
+
+/** File one staff test card for an address that already passed auth and parsing. The same address returns the same card and link. */
+export async function createStaffTestCard(email: string): Promise<StaffTestCardResult> {
+  try {
+    const redis = await getRedisClient();
+    if (!redis) return unavailable();
+    const loaded = await loadBook();
+    if (loaded.storage !== "redis") return unavailable();
+    const id = staffTestCardId(email);
+    const existing = loaded.book.companies.find(
+      (company) => isTestCard(company) && (company.id === id || company.email.trim().toLowerCase() === email),
+    );
+    const cardId = existing?.id ?? id;
+    const body = cardLink(cardId);
+    if (!body) return unavailable();
+    if (!existing) {
+      const today = edmontonToday();
+      await saveBook(upsertCompany(loaded.book, staffTestCard(email, today), today));
+    }
+    console.info(JSON.stringify({ staffTestCard: true, id: cardId, created: !existing }));
+    return { status: 200, body };
+  } catch {
+    return unavailable();
+  }
+}
+
+/** Desk button mailbox. The browser does not send an address. */
+export const DESK_STAFF_TEST_EMAIL = "chris@unearthself.xyz";
+
+const DESK_TEST_CARD_ERROR = "Could not create the staff test card.";
+
+export type DeskStaffTestCardResult = { ok: true; id: string; unsubscribeUrl: string } | { ok: false; error: string };
+
+/** Staff desk action. The address is fixed. The staff session check is the same one the desk uses. */
+export async function createDeskStaffTestCard(): Promise<DeskStaffTestCardResult> {
+  try {
+    const { requireStaffSession } = await import("./staff-session.ts");
+    await requireStaffSession();
+  } catch (error) {
+    if (error instanceof Error && error.message === "Unauthorized") return { ok: false, error: "Unauthorized" };
+    return { ok: false, error: DESK_TEST_CARD_ERROR };
+  }
+  const email = staffTestEmail(DESK_STAFF_TEST_EMAIL);
+  if (!email) return { ok: false, error: DESK_TEST_CARD_ERROR };
+  const result = await createStaffTestCard(email);
+  if (result.status !== 200) return { ok: false, error: DESK_TEST_CARD_ERROR };
+  return { ok: true, id: result.body.id, unsubscribeUrl: result.body.unsubscribeUrl };
+}
+
 /**
  * POST /api/hunter/staff/test-card
  * Body: { "email": "<recipient>" }
@@ -129,25 +185,6 @@ export async function handleStaffTestCard(request: Request) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return json({ error: "invalid", field: "body" }, 400);
   const email = staffTestEmail((payload as Record<string, unknown>).email);
   if (!email) return json({ error: "invalid", field: "email" }, 400);
-  try {
-    const redis = await getRedisClient();
-    if (!redis) return json({ error: "Unavailable", retryable: true }, 503);
-    const loaded = await loadBook();
-    if (loaded.storage !== "redis") return json({ error: "Unavailable", retryable: true }, 503);
-    const id = staffTestCardId(email);
-    const existing = loaded.book.companies.find(
-      (company) => isTestCard(company) && (company.id === id || company.email.trim().toLowerCase() === email),
-    );
-    const cardId = existing?.id ?? id;
-    const body = cardLink(cardId);
-    if (!body) return json({ error: "Unavailable", retryable: true }, 503);
-    if (!existing) {
-      const today = edmontonToday();
-      await saveBook(upsertCompany(loaded.book, staffTestCard(email, today), today));
-    }
-    console.info(JSON.stringify({ staffTestCard: true, id: cardId, created: !existing }));
-    return json(body, 200);
-  } catch {
-    return json({ error: "Unavailable", retryable: true }, 503);
-  }
+  const result = await createStaffTestCard(email);
+  return json(result.body, result.status);
 }
