@@ -1,3 +1,4 @@
+import { noHookFallback, noHookTemplate } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -407,4 +408,61 @@ export function cocoLetter(company: Company, options?: { colour?: boolean }): { 
     }
   }
   return null;
+}
+
+const NO_HOOK_COMPANY = "{company}";
+const NO_HOOK_REASON = "{company_reason}";
+
+/** Tags and entities come off. A code-like scrap and the label "other" are not phrases. */
+function plainCompanyReason(raw: string) {
+  const stripped = raw
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&(?:[a-z]{2,12}|#\d{1,7});/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped || isCodeLikeFact(stripped)) return "";
+  const cleaned = cleanLetterReason(stripped);
+  if (!cleaned || /^other$/i.test(cleaned)) return "";
+  if (isCodeLikeFact(cleaned) || draftLeaksInternal(cleaned) || draftMentionsTessAndI(cleaned) || draftHasPrice(cleaned)) return "";
+  return cleaned;
+}
+
+/**
+ * Company-level phrase for {company_reason}.
+ * apolloIndustry wins. Otherwise the industry label. Never a title, a signal, news, or markup.
+ */
+export function noHookCompanyReason(company: Company) {
+  const fromApollo = plainCompanyReason(company.apolloIndustry ?? "");
+  if (fromApollo) return fromApollo;
+  return plainCompanyReason(company.industry ?? "");
+}
+
+function usableCompanyName(company: Company) {
+  const org = company.org.trim();
+  if (!org || isCodeLikeFact(org)) return "";
+  return org;
+}
+
+/**
+ * The no-hook letter, from the slot template.
+ * Returns null while the slot is empty, when the company name is unusable, or when the filled letter fails the same checks as a hooked letter.
+ * {company} is the card org. {company_reason} is noHookCompanyReason, or the fallback line when that phrase is empty.
+ */
+export function noHookLetter(company: Company): { subject: string; body: string } | null {
+  const template = noHookTemplate();
+  if (!template || isSourcedFact(company)) return null;
+  const companyName = usableCompanyName(company);
+  if (!companyName) return null;
+  const reason = noHookCompanyReason(company) || noHookFallback() || "";
+  let body = template;
+  if (body.includes(NO_HOOK_REASON)) {
+    if (!reason) return null;
+    body = body.split(NO_HOOK_REASON).join(reason);
+  }
+  if (body.includes(NO_HOOK_COMPANY)) body = body.split(NO_HOOK_COMPANY).join(companyName);
+  if (body.includes(NO_HOOK_REASON) || body.includes(NO_HOOK_COMPANY)) return null;
+  if (isCodeLikeFact(body)) return null;
+  const letter = { subject: cocoLetterSubject(companyName), body };
+  if (!letterPasses(company, letter) || isCodeLikeFact(letter.body)) return null;
+  return letter;
 }

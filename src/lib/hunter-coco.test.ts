@@ -14,12 +14,15 @@ import {
   isCodeLikeFact,
   isSourcedFact,
   letterSpecifics,
+  noHookLetter,
   renderCocoLetter,
   usableFirstName,
 } from "./coco-letter.ts";
+import { NO_HOOK_FALLBACK, NO_HOOK_TEMPLATE, setNoHookSlotForTests } from "./coco-no-hook.ts";
 import type { Lead } from "../data/desk.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { approvableLetter, predraftFiledLeads, predraftFollowsHunter } from "./coco-predraft.ts";
+import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { cardHasNothingSourced, leadOnDefaultView } from "./coco-draft.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { handleHunterRead } from "./hunter-read.ts";
@@ -38,6 +41,7 @@ import {
   COCO_PREDRAFT_BY,
   BADLANDS_PROGRAMME_LINE,
   OUTREACH_CONTACT_LINE,
+  OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   OUTREACH_SOLICITATION_LINE,
   setBadlandsFooterChoiceForTests,
@@ -54,7 +58,7 @@ import {
 import { mergeHunterCompanies, spendCounterKey } from "./hunter-phase.ts";
 import { hunterCardWhy } from "./leads-hunter.ts";
 import { LEADS_KEY, emptyBook, saveBook, upsertCompany, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
-import { draftProblems, refreshUnsentDrafts } from "./lead-copy.ts";
+import { draftProblems, letterForWordCount, refreshUnsentDrafts, wordCount } from "./lead-copy.ts";
 import { edmontonToday, ingestWhy, type Company } from "./lead-score.ts";
 
 const WRITE = "w".repeat(32);
@@ -243,6 +247,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     setBadlandsFooterChoiceForTests("A");
     setOutreachSendEnabledForTests(true);
     setUnearthFromAddressForTests(null);
+    setNoHookSlotForTests(null);
     delete process.env.COCO_DRAFT_WEBHOOK_URL;
     delete process.env.COCO_DRAFT_WEBHOOK_KEY;
     delete process.env.COCO_DRAFT_WEBHOOK_HEADER;
@@ -252,6 +257,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     setBadlandsFooterChoiceForTests(null);
     setOutreachSendEnabledForTests(null);
     setUnearthFromAddressForTests(null);
+    setNoHookSlotForTests(null);
     useRedisClientForTests(null);
     for (const [key, value] of Object.entries(previous)) {
       if (value == null) delete process.env[key];
@@ -2229,5 +2235,336 @@ Founding Partner`,
     assert.equal(still.sendApproved, undefined);
     assert.equal(JSON.stringify(redis.hashes).includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
     assert.equal(JSON.stringify(redis.hashes).includes(BADLANDS_PROGRAMME_LINE), false);
+  });
+
+  function fitNoHookTemplate(core: string) {
+    let body = `Hello,\n\nI'm Christopher.\n\n${core}\n\nChristopher`;
+    while (wordCount(letterForWordCount(body)) < 140) body += " calm";
+    const words = wordCount(letterForWordCount(body));
+    assert.ok(words >= 120 && words <= 180, `fixture is ${words} words`);
+    return body;
+  }
+
+  function slotTemplate(card: Company, middle: string, withReference: boolean) {
+    const reference = letterSpecifics(card).sourcedFact;
+    const core = withReference ? `${middle}\n\n${reference}` : middle;
+    return fitNoHookTemplate(core);
+  }
+
+  test("the no-hook slot ships empty and an unsourced card still stops", () => {
+    assert.equal(NO_HOOK_TEMPLATE, null);
+    assert.equal(NO_HOOK_FALLBACK, null);
+    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
+    const card = company({
+      id: "empty-slot",
+      org: "Northwind Example",
+      hook: undefined,
+      signals: [],
+      facts: [],
+      profileHits: [],
+    });
+    assert.equal(isSourcedFact(card), false);
+    assert.equal(noHookLetter(card), null);
+    assert.equal(approvableLetter(card), null);
+  });
+
+  test("a filled slot fills company and company_reason from the card only", () => {
+    const signal = "Opened a new Calgary yard.";
+    const base = {
+      org: "Northwind Example",
+      hook: undefined,
+      signals: [{ id: "news", kind: "win" as const, date: "", sourceUrl: "", note: signal }],
+      facts: [],
+      profileHits: [],
+      place: "Calgary, Alberta, Canada",
+      buyerName: "Ada North",
+    };
+    const apollo = company({
+      ...base,
+      id: "apollo-reason",
+      industry: "energy",
+      apolloIndustry: "field software",
+    });
+    const industry = company({
+      ...base,
+      id: "industry-reason",
+      industry: "energy",
+      apolloIndustry: "",
+    });
+    const otherApollo = company({
+      ...base,
+      id: "other-apollo",
+      industry: "energy",
+      apolloIndustry: "other",
+    });
+    const markup = company({
+      ...base,
+      id: "markup-reason",
+      industry: "energy",
+      apolloIndustry: "<span>field software</span>",
+    });
+    const middle = "Org slot: {company}. Reason slot: {company_reason}.";
+    setNoHookSlotForTests({ template: slotTemplate(apollo, middle, true), fallback: null });
+    const apolloLetter = noHookLetter(apollo);
+    assert.ok(apolloLetter);
+    assert.equal(apolloLetter.body.includes("Org slot: Northwind Example."), true);
+    assert.equal(apolloLetter.body.includes("Reason slot: field software."), true);
+    assert.equal(apolloLetter.body.includes("Reason slot: energy."), false);
+    assert.equal(apolloLetter.body.includes("{company}"), false);
+    assert.equal(apolloLetter.body.includes(signal), false);
+    assert.equal(apolloLetter.body.includes("People Lead"), false);
+    assert.equal(humanizerCheck(apolloLetter.subject, apolloLetter.body, letterSpecifics(apollo)).pass, true);
+    const words = wordCount(letterForWordCount(apolloLetter.body));
+    assert.ok(words >= 120 && words <= 180);
+
+    setNoHookSlotForTests({ template: slotTemplate(industry, middle, true), fallback: null });
+    const industryLetter = noHookLetter(industry);
+    assert.ok(industryLetter);
+    assert.equal(industryLetter.body.includes("Reason slot: energy."), true);
+    assert.equal(industryLetter.body.includes("field software"), false);
+    assert.equal(industryLetter.body.includes(signal), false);
+    assert.equal(industryLetter.body.includes("People Lead"), false);
+
+    setNoHookSlotForTests({ template: slotTemplate(otherApollo, middle, true), fallback: "the daily work" });
+    const otherLetter = noHookLetter(otherApollo);
+    assert.ok(otherLetter);
+    assert.equal(otherLetter.body.includes("Reason slot: energy."), true);
+    assert.equal(otherLetter.body.includes("Reason slot: other."), false);
+    assert.equal(otherLetter.body.includes("Reason slot: the daily work."), false);
+
+    setNoHookSlotForTests({ template: slotTemplate(markup, middle, true), fallback: null });
+    const markupLetter = noHookLetter(markup);
+    assert.ok(markupLetter);
+    assert.equal(markupLetter.body.includes("Reason slot: field software."), true);
+    assert.equal(markupLetter.body.includes("<span"), false);
+    assert.equal(markupLetter.body.includes(signal), false);
+    assert.equal(markupLetter.body.includes("People Lead"), false);
+
+    const emptyReason = company({
+      ...base,
+      id: "empty-reason",
+      industry: "other",
+      apolloIndustry: "",
+    });
+    setNoHookSlotForTests({ template: slotTemplate(emptyReason, middle, true), fallback: null });
+    assert.equal(noHookLetter(emptyReason), null);
+    setNoHookSlotForTests({ template: slotTemplate(emptyReason, middle, true), fallback: "the daily work" });
+    const fallbackLetter = noHookLetter(emptyReason);
+    assert.ok(fallbackLetter);
+    assert.equal(fallbackLetter.body.includes("Reason slot: the daily work."), true);
+    assert.equal(fallbackLetter.body.includes("Reason slot: other."), false);
+    assert.equal(fallbackLetter.body.includes(signal), false);
+    assert.equal(fallbackLetter.body.includes("People Lead"), false);
+    assert.equal(humanizerCheck(fallbackLetter.subject, fallbackLetter.body, letterSpecifics(emptyReason)).pass, true);
+  });
+
+  test("a filled slot still refuses a letter with no company reference or no company name", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const named = company({
+      id: "needs-reference",
+      org: "Northwind Example",
+      filedOn: today,
+      hook: undefined,
+      signals: [],
+      facts: [],
+      profileHits: [],
+      industry: "energy",
+      place: "Calgary, Alberta, Canada",
+    });
+    const middle = "Org slot: {company}. Reason slot: {company_reason}.";
+    const withoutReference = slotTemplate(named, middle, false);
+    assert.ok(wordCount(letterForWordCount(withoutReference)) >= 120);
+    setNoHookSlotForTests({ template: withoutReference, fallback: null });
+    const unchecked = noHookLetter(named);
+    assert.ok(unchecked);
+    const voice = humanizerCheck(unchecked.subject, unchecked.body, letterSpecifics(named));
+    assert.equal(voice.pass, false);
+    assert.equal(voice.notes.some((note) => note.includes("specific reference")), true);
+    assert.equal(approvableLetter(named), null);
+    await seed(redis, [named]);
+    const skipped = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
+    assert.deepEqual(skipped.drafted, []);
+    assert.deepEqual(skipped.needsResearch, ["needs-reference"]);
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["needs-reference"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+      draftSkipped?: { reason?: string };
+    };
+    assert.equal(stored.drafts?.["1"]?.body, undefined);
+    assert.equal(stored.draftSkipped?.reason, "Needs research");
+
+    const nameless = company({
+      id: "no-company",
+      org: "   ",
+      filedOn: today,
+      hook: undefined,
+      signals: [],
+      facts: [],
+      profileHits: [],
+      industry: "energy",
+      place: "Calgary, Alberta, Canada",
+    });
+    setNoHookSlotForTests({ template: slotTemplate(named, middle, true), fallback: null });
+    assert.equal(noHookLetter(nameless), null);
+    await seed(redis, [nameless]);
+    const unnamed = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
+    assert.deepEqual(unnamed.drafted, []);
+    assert.deepEqual(unnamed.needsResearch, ["no-company"]);
+
+    const short = `Hello,\n\nI'm Christopher.\n\nOrg slot: {company}.\n\n${letterSpecifics(named).sourcedFact}\n\nChristopher`;
+    assert.ok(wordCount(letterForWordCount(short)) < 120);
+    setNoHookSlotForTests({ template: short, fallback: null });
+    assert.equal(noHookLetter(named), null);
+    const shortBody = short.replaceAll("{company}", named.org);
+    assert.equal(humanizerCheck(cocoLetterSubject(named.org), shortBody, letterSpecifics(named)).pass, false);
+    assert.equal(draftProblems(shortBody).some((note) => note.includes("120")), true);
+    const shortCard = company({
+      id: "short-card",
+      org: "Northwind Example",
+      filedOn: today,
+      hook: undefined,
+      signals: [],
+      facts: [],
+      profileHits: [],
+      industry: "energy",
+      place: "Calgary, Alberta, Canada",
+    });
+    assert.equal(noHookLetter(shortCard), null);
+    await seed(redis, [shortCard]);
+    const still = await predraftFiledLeads({ today, fetchImpl: async () => ({ status: 200 }) });
+    assert.deepEqual(still.drafted, []);
+    assert.deepEqual(still.needsResearch, ["short-card"]);
+  });
+
+  test("a filled slot drafts a no-hook letter, keeps it, and switches to the hooked letter", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const card = company({
+      id: "no-hook-draft",
+      org: "Northwind Example",
+      filedOn: today,
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      hook: undefined,
+      signals: [],
+      facts: [],
+      profileHits: [],
+      industry: "energy",
+      place: "Calgary, Alberta, Canada",
+    });
+    assert.equal(isSourcedFact(card), false);
+    const middle = "Org slot: {company}. Reason slot: {company_reason}.";
+    setNoHookSlotForTests({ template: slotTemplate(card, middle, true), fallback: null });
+    const letter = noHookLetter(card);
+    assert.ok(letter);
+    assert.equal(letter.body.includes("Org slot: Northwind Example."), true);
+    assert.equal(letter.body.includes("Reason slot: energy."), true);
+    assert.equal(letter.body.includes(letterSpecifics(card).sourcedFact), true);
+    assert.equal(letter.body.includes("People Lead"), false);
+    assert.equal(letter.body.includes("leadership offsite"), false);
+    assert.equal(letter.body.includes("Research card"), false);
+    assert.equal(humanizerCheck(letter.subject, letter.body, letterSpecifics(card)).pass, true);
+    const junk = company({
+      id: "junk-predraft",
+      org: "CM Agility",
+      filedOn: today,
+      review: "skipped",
+      hook: undefined,
+      signals: [],
+      industry: "tech",
+      place: "Calgary, Alberta",
+    });
+    await seed(redis, [card, junk]);
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      "junk-predraft": JSON.stringify({
+        cardId: "junk-predraft",
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-12-01T18:00:00.000Z", queuedBy: COCO_PREDRAFT_BY },
+        drafts: {
+          "1": {
+            subject: "A different room for the CM Agility team",
+            body: "Hello,\n\nCM Agility builds field software.\n\nChristopher",
+            draftedAt: "2026-12-01T18:00:00.000Z",
+            humanizerPass: false,
+            humanizerNotes: [],
+          },
+        },
+      }),
+    });
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    let wakes = 0;
+    const drafted = await predraftFiledLeads({
+      today,
+      fetchImpl: async () => {
+        wakes += 1;
+        return { status: 200 };
+      },
+    });
+    assert.deepEqual(drafted.drafted, ["no-hook-draft"]);
+    assert.deepEqual(drafted.needsResearch, []);
+    assert.equal(wakes, 1);
+    assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
+    const predraftSource = readFileSync(new URL("./coco-predraft.ts", import.meta.url), "utf8");
+    assert.equal(predraftSource.includes("reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET)"), true);
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook-draft"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string; humanizerPass?: boolean; noHook?: boolean; problems?: string[] } };
+    };
+    assert.equal(stored.drafts?.["1"]?.noHook, true);
+    assert.equal(stored.drafts?.["1"]?.humanizerPass, false);
+    assert.equal((stored.drafts?.["1"]?.problems ?? []).some((note) => note.includes("120")), false);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("Org slot: Northwind Example."), true);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes(letterSpecifics(card).sourcedFact), true);
+    const junkRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["junk-predraft"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(junkRecord.drafts?.["1"]?.body, undefined);
+    const kept = await clearUnsourcedSitePredrafts();
+    assert.equal(kept.companies.includes("Northwind Example"), false);
+    const still = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook-draft"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal((still.drafts?.["1"]?.body ?? "").includes("Org slot: Northwind Example."), true);
+    const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    const filed = book?.companies.find((item) => item.id === "no-hook-draft");
+    assert.ok(filed);
+    assert.notEqual(filed.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(card), false);
+    assert.equal(leadOnDefaultView({ ...card, cocoDraft: "checked" }), true);
+    const hook = {
+      text: "The about page names a leadership offsite.",
+      sourceUrl: "https://northwind.example/about",
+      sourceDate: "2026-11-01",
+      kind: "offsite",
+    };
+    const sourced = { ...filed, hook };
+    assert.equal(isSourcedFact(sourced), true);
+    await redis.set(LEADS_KEY, {
+      ...emptyBook(),
+      companies: (book?.companies ?? []).map((item) => (item.id === "no-hook-draft" ? sourced : item)),
+    });
+    const switched = await predraftFiledLeads({
+      today,
+      fetchImpl: async () => {
+        wakes += 1;
+        return { status: 200 };
+      },
+    });
+    assert.deepEqual(switched.drafted, []);
+    const replaced = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook-draft"] ?? "{}") as {
+      drafts?: { "1"?: { body?: string; noHook?: boolean; humanizerPass?: boolean } };
+    };
+    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
+    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(COCO_INTRO), true);
+    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes("Org slot:"), false);
+    assert.equal(replaced.drafts?.["1"]?.noHook, undefined);
+    assert.equal(replaced.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(wakes, 2);
+    const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    assert.notEqual(after?.companies.find((item) => item.id === "no-hook-draft")?.cocoDraft, "checked");
   });
 });

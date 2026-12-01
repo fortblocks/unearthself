@@ -15,6 +15,7 @@ import {
   loadDoNotContact,
 } from "./leads-hunter.ts";
 import { dncBlocks, type DncEntry, type DncReason, type PipelineMark } from "./hunter-phase.ts";
+import { noHookSlotFilled } from "./coco-no-hook.ts";
 import {
   draftLeaksInternal,
   draftMentionsTessAndI,
@@ -180,6 +181,8 @@ type OutreachDraft = {
   /** Section 4 gate. True only when the reject list is clear. */
   humanizerPass?: boolean;
   humanizerNotes?: string[];
+  /** Site predraft used the no-hook slot. Cleared when a sourced fact replaces the letter. */
+  noHook?: boolean;
 };
 
 type OutreachQueue = { queuedAt: string; queuedBy: string };
@@ -2218,6 +2221,8 @@ export async function storeBackgroundDraft(input: {
   company: Company;
   subject: string;
   body: string;
+  /** Marks a no-hook predraft. Ignored while the slot is empty. */
+  noHook?: boolean;
 }): Promise<"ready" | "flagged" | "skipped" | "unavailable"> {
   const redis = await getRedisClient();
   if (!redis) return "unavailable";
@@ -2244,6 +2249,7 @@ export async function storeBackgroundDraft(input: {
     fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
     const drafts = { ...(fresh.drafts ?? {}) };
     const voice = humanizerCheck(input.subject, ensured.body, letterSpecifics(input.company));
+    const noHook = input.noHook === true && noHookSlotFilled();
     drafts["1"] = {
       subject: input.subject,
       body: ensured.body,
@@ -2253,6 +2259,7 @@ export async function storeBackgroundDraft(input: {
       // The site voice check is not Coco's Copy Humanizer. Only a drafted event with checked true is that pass.
       humanizerPass: false,
       humanizerNotes: voice.notes,
+      ...(noHook ? { noHook: true } : {}),
     };
     fresh.drafts = drafts;
     delete fresh.draftRejected;
@@ -2260,6 +2267,50 @@ export async function storeBackgroundDraft(input: {
     return "ready" as const;
   });
   return stored ?? "unavailable";
+}
+
+/**
+ * Replaces an unsent no-hook draft with the hooked letter.
+ * A sent letter, an edited draft, and a card without the no-hook mark are left alone.
+ * Does not set cocoDraft to checked. Coco still posts that.
+ */
+export async function replaceUnsentNoHookDraft(input: {
+  company: Company;
+  subject: string;
+  body: string;
+}): Promise<boolean> {
+  const redis = await getRedisClient();
+  if (!redis) return false;
+  const link = unsubscribeUrl(input.company.id);
+  const check = draftRejectionCheck(input.subject, input.body, input.company.org);
+  if (check || !link) return false;
+  const ensured = ensureUnsubscribeLink(input.body, link);
+  const after = draftRejectionCheck(input.subject, ensured.body, input.company.org);
+  if (after) return false;
+  const now = new Date().toISOString();
+  const stored = await withOutreachLock(redis, input.company.id, async () => {
+    const fresh = await readOutreachRecord(redis, input.company.id);
+    if (!fresh || recordAlreadySent(fresh) || fresh.sendApproved) return false;
+    const draft = fresh.drafts?.["1"];
+    if (draft?.noHook !== true || draft.sent || draft.editedSubject || draft.editedBody) return false;
+    const voice = humanizerCheck(input.subject, ensured.body, letterSpecifics(input.company));
+    const next: OutreachDraft = {
+      ...draft,
+      subject: input.subject,
+      body: ensured.body,
+      draftedAt: now,
+      problems: draftProblems(ensured.body),
+      unsubscribeAppended: ensured.appended ? true : undefined,
+      humanizerPass: false,
+      humanizerNotes: voice.notes,
+    };
+    delete next.noHook;
+    fresh.drafts = { ...(fresh.drafts ?? {}), "1": next };
+    if (fresh.draftSkipped?.reason === NEEDS_RESEARCH_REASON) delete fresh.draftSkipped;
+    await writeOutreachRecord(redis, fresh);
+    return true;
+  });
+  return stored === true;
 }
 
 function draftCopy(draft: OutreachDraft | undefined) {
@@ -2447,8 +2498,15 @@ function unsourcedPredraftCopy(record: OutreachRecord) {
   return Object.values(record.drafts ?? {}).some((draft) => draft && !draft.sent && draftCopy(draft).length > 0);
 }
 
+/** A filed no-hook letter stays only while the slot is set. An empty slot clears it with every other unsourced predraft. */
+function keptNoHookCopy(record: OutreachRecord) {
+  if (!noHookSlotFilled()) return false;
+  return Object.values(record.drafts ?? {}).some((draft) => draft?.noHook === true && !draft.sent && draftCopy(draft).length > 0);
+}
+
 /**
  * Removes stored site predrafts when isSourcedFact is false.
+ * A no-hook draft is kept only while the slot is set. An empty slot clears it too.
  * A verified hook or a dated signal with a page URL counts. A description, a website line,
  * an org/industry/place sentence, and markup do not. Sent mail and a letter Coco posted stay.
  * The card's cocoDraft status is left as it is.
@@ -2468,11 +2526,13 @@ export async function clearUnsourcedSitePredrafts(): Promise<ClearedLeaks> {
     const record = records.get(company.id);
     if (!record || recordAlreadySent(record) || record.sendApproved) continue;
     if (!isSitePredraft(record) || !unsourcedPredraftCopy(record)) continue;
+    if (keptNoHookCopy(record)) continue;
     const did = await withOutreachLock(redis, company.id, async () => {
       const fresh = await readOutreachRecord(redis, company.id);
       if (!fresh || recordAlreadySent(fresh) || fresh.sendApproved) return false;
       if (!isSitePredraft(fresh) || !unsourcedPredraftCopy(fresh)) return false;
       if (isSourcedFact(company)) return false;
+      if (keptNoHookCopy(fresh)) return false;
       const drafts = { ...(fresh.drafts ?? {}) };
       for (const key of ["1", "2", "3"] as const) {
         const draft = drafts[key];
@@ -2486,6 +2546,7 @@ export async function clearUnsourcedSitePredrafts(): Promise<ClearedLeaks> {
         delete next.problems;
         delete next.humanizerPass;
         delete next.humanizerNotes;
+        delete next.noHook;
         drafts[key] = next;
       }
       fresh.drafts = drafts;
