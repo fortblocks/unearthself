@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { predraftFiledLeads, predraftFollowsHunter } from "@/lib/coco-predraft";
+import { emptyHunterPredraftFunnel, logHunterPredraftFunnel } from "@/lib/hunter-predraft-funnel";
 import { clearLeakedDrafts, clearUnsourcedSitePredrafts } from "@/lib/hunter-outreach";
+import { edmontonToday } from "@/lib/lead-score";
 import { runHunterBatch } from "@/lib/leads-hunter";
 
 /**
@@ -16,26 +18,32 @@ export const Route = createFileRoute("/api/cron/leads-hunter")({
         if (!secret || auth !== `Bearer ${secret}`) {
           return Response.json({ error: "Unauthorized" }, { status: 401 });
         }
+        const now = new Date();
+        const funnel = emptyHunterPredraftFunnel(edmontonToday(now));
         try {
-          await clearLeakedDrafts();
-        } catch {
-          console.info(JSON.stringify({ coco: "cleared-leaked-drafts", error: "failed" }));
-        }
-        // Stored site predrafts with no sourced fact, including C-1204. Idempotent, so a later cron writes nothing.
-        try {
-          await clearUnsourcedSitePredrafts();
-        } catch {
-          console.info(JSON.stringify({ coco: "cleared-unsourced-predrafts", error: "failed" }));
-        }
-        const result = await runHunterBatch();
-        if (predraftFollowsHunter(result)) {
           try {
-            await predraftFiledLeads();
+            await clearLeakedDrafts();
           } catch {
-            console.info(JSON.stringify({ coco: "predraft", error: "failed" }));
+            console.info(JSON.stringify({ coco: "cleared-leaked-drafts", error: "failed" }));
           }
+          // Stored site predrafts with no sourced fact, including C-1204. Idempotent, so a later cron writes nothing.
+          try {
+            await clearUnsourcedSitePredrafts();
+          } catch {
+            console.info(JSON.stringify({ coco: "cleared-unsourced-predrafts", error: "failed" }));
+          }
+          const result = await runHunterBatch(now, { hunterGates: funnel });
+          if (predraftFollowsHunter(result)) {
+            try {
+              await predraftFiledLeads({ funnel });
+            } catch {
+              console.info(JSON.stringify({ coco: "predraft", error: "failed" }));
+            }
+          }
+          return Response.json(result, { status: result.ok ? 200 : 500 });
+        } finally {
+          logHunterPredraftFunnel(funnel);
         }
-        return Response.json(result, { status: result.ok ? 200 : 500 });
       },
     },
   },

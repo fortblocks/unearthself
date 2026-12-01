@@ -433,13 +433,17 @@ export async function enrichHunterContacts(input: {
   searches: number;
   reveals: number;
   verifiedEmails: number;
+  /** Searches that returned nobody. */
+  apolloNoPerson: number;
+  /** A decided judgment that is not a clear buyer. The reveal is not spent. */
+  notBuyer: number;
   failures: Record<string, number>;
   note: string;
   failed: boolean;
   timedOut?: boolean;
 }> {
   const companies = input.companies.map((company) => markPublicContact(company, input.today));
-  const empty = { verifiedEmails: 0, failures: {} as Record<string, number> };
+  const empty = { verifiedEmails: 0, apolloNoPerson: 0, notBuyer: 0, failures: {} as Record<string, number> };
   if (!input.apiKey) {
     return { companies, searches: 0, reveals: 0, note: APOLLO_OFF, failed: false, ...empty };
   }
@@ -456,6 +460,8 @@ export async function enrichHunterContacts(input: {
   let searches = 0;
   let reveals = 0;
   let verifiedEmails = 0;
+  let apolloNoPerson = 0;
+  let notBuyer = 0;
   const failures: Record<string, number> = {};
   const countFailure = (reason: string) => {
     const code = apolloFailureCode(reason);
@@ -504,6 +510,7 @@ export async function enrichHunterContacts(input: {
     const chosen = searchClass.empty ? null : pickSearchPerson(searched.body);
     const current = byDomain.get(company.domain) ?? company;
     if (!chosen) {
+      apolloNoPerson += 1;
       byDomain.set(company.domain, { ...current, apolloCheckedOn: input.today });
       continue;
     }
@@ -557,6 +564,7 @@ export async function enrichHunterContacts(input: {
         ),
       );
       if (!clear) {
+        if (decision.ok) notBuyer += 1;
         byDomain.set(company.domain, { ...current, apolloCheckedOn: input.today });
         continue;
       }
@@ -624,6 +632,8 @@ export async function enrichHunterContacts(input: {
     searches,
     reveals,
     verifiedEmails,
+    apolloNoPerson,
+    notBuyer,
     failures,
     note,
     failed,

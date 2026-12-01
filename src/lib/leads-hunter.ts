@@ -1603,7 +1603,22 @@ async function prepareCampaignDrafts(
   };
 }
 
-export async function runHunterBatch(now = new Date(), hooks?: { clock?: () => number }): Promise<
+export async function runHunterBatch(
+  now = new Date(),
+  hooks?: {
+    clock?: () => number;
+    /** Counts for this run. Nothing here is returned to the caller or the cron response. */
+    hunterGates?: {
+      filed: number;
+      apolloSearched: number;
+      apolloNoPerson: number;
+      notBuyer: number;
+      revealed: number;
+      verifiedEmail: number;
+      contactReady: number;
+    };
+  },
+): Promise<
   | { ok: true; skipped: "paused" | "cards" | "busy" | "killed" | "hours"; callsToday: number; filedToday: number }
   | { ok: true; filed: number; contactReady: number; updated: number; callsToday: number; filedToday: number; slot: string }
   | { ok: false; error: string }
@@ -1921,7 +1936,7 @@ export async function runHunterBatch(now = new Date(), hooks?: { clock?: () => n
     }
 
     const apollo = timedOut
-      ? { companies, searches: 0, reveals: 0, verifiedEmails: 0, failures: { timeout: 1 }, note: "Stopped for time.", failed: false, timedOut: true, buyerCalls: 0, buyerDollars: 0 }
+      ? { companies, searches: 0, reveals: 0, verifiedEmails: 0, apolloNoPerson: 0, notBuyer: 0, failures: { timeout: 1 }, note: "Stopped for time.", failed: false, timedOut: true, buyerCalls: 0, buyerDollars: 0 }
       : await enrichUnderApolloCap({
           companies,
           domains: companies.filter((company) => company.filedOn === today).map((company) => company.domain),
@@ -2041,6 +2056,15 @@ export async function runHunterBatch(now = new Date(), hooks?: { clock?: () => n
         failures: apollo.failures,
       },
     });
+    if (hooks?.hunterGates) {
+      hooks.hunterGates.filed = funnel.filed;
+      hooks.hunterGates.apolloSearched = apollo.searches;
+      hooks.hunterGates.apolloNoPerson = apollo.apolloNoPerson;
+      hooks.hunterGates.notBuyer = apollo.notBuyer;
+      hooks.hunterGates.revealed = apollo.reveals;
+      hooks.hunterGates.verifiedEmail = apollo.verifiedEmails;
+      hooks.hunterGates.contactReady = contactReady;
+    }
     if (abandoned && lastError) return { ok: false, error: lastError };
     return {
       ok: true,

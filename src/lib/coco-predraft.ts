@@ -46,37 +46,124 @@ export function predraftCounterKey(today: string) {
   return `unearth:coco:predraft:v1:${today}`;
 }
 
+/** First failing predraftCandidate condition. Empty when the card is still a candidate. */
+export type PredraftGate =
+  | "notToday"
+  | "noScore"
+  | "skipped"
+  | "expired"
+  | "notContactReady"
+  | "notOnDesk"
+  | "needsResearch"
+  | "cocoBlockReasons"
+  | "rejected"
+  | "sent"
+  | "hasDraft";
+
+/** First failing letter condition. Empty when the letter can be filed. */
+export type LetterGate = "unsourced" | "letterFailed" | "voiceFailed";
+
+export type PredraftGateCounts = Record<PredraftGate | LetterGate | "predraftConsidered", number>;
+
+/**
+ * The same checks as predraftCandidate, in the same order, named for the condition that fails.
+ * notContactReady is tested before notOnDesk, matching the short-circuit of that or.
+ * skipped and expired are the two review values of the same check.
+ */
+export function predraftBlock(
+  company: Company,
+  records: ReadonlyMap<string, OutreachRecord>,
+  dnc: DncEntry[],
+  today: string,
+): PredraftGate | "" {
+  if (company.filedOn !== today) return "notToday";
+  if (typeof company.hunterScore !== "number") return "noScore";
+  if (company.review === "skipped") return "skipped";
+  if (company.review === "expired-unreviewed") return "expired";
+  if (!isContactReady(company)) return "notContactReady";
+  if (!leadOnDesk(company)) return "notOnDesk";
+  const record = records.get(company.id) ?? null;
+  if (record?.draftSkipped?.reason === NEEDS_RESEARCH_REASON) return "needsResearch";
+  if (cocoBlockReasons(company, record, dnc, today).length > 0) return "cocoBlockReasons";
+  if (record?.draftRejected?.check) return "rejected";
+  if (record?.firstSentAt || record?.sendApproved || (record?.touches ?? 0) > 0) return "sent";
+  const draft = record?.drafts?.["1"];
+  if (draft?.subject || draft?.body || draft?.editedBody) return "hasDraft";
+  return "";
+}
+
 function predraftCandidate(
   company: Company,
   records: ReadonlyMap<string, OutreachRecord>,
   dnc: DncEntry[],
   today: string,
 ) {
-  if (company.filedOn !== today) return false;
-  if (typeof company.hunterScore !== "number") return false;
-  if (company.review === "skipped" || company.review === "expired-unreviewed") return false;
-  if (!isContactReady(company) || !leadOnDesk(company)) return false;
-  const record = records.get(company.id) ?? null;
-  if (record?.draftSkipped?.reason === NEEDS_RESEARCH_REASON) return false;
-  if (cocoBlockReasons(company, record, dnc, today).length > 0) return false;
-  if (record?.draftRejected?.check) return false;
-  if (record?.firstSentAt || record?.sendApproved || (record?.touches ?? 0) > 0) return false;
-  const draft = record?.drafts?.["1"];
-  if (draft?.subject || draft?.body || draft?.editedBody) return false;
-  return true;
+  return predraftBlock(company, records, dnc, today) === "";
 }
 
 /**
  * A letter the site may file. It needs a real sourced fact and the same voice check Approve wording uses.
  * No hook, no dated signal, and nothing else sourced means skip. A composed sentence is not a source.
  */
-export function approvableLetter(company: Company) {
-  if (cardHasNothingSourced(company)) return null;
+function reviewedLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
+  if (cardHasNothingSourced(company)) return { letter: null, block: "unsourced" };
   const letter = cocoLetter(company);
-  if (!letter) return null;
-  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
-  return letter;
+  if (!letter) return { letter: null, block: "letterFailed" };
+  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return { letter: null, block: "voiceFailed" };
+  return { letter, block: "" };
 }
+
+export function approvableLetter(company: Company) {
+  return reviewedLetter(company).letter;
+}
+
+export function letterBlock(company: Company): LetterGate | "" {
+  return reviewedLetter(company).block;
+}
+
+/** Every card is counted once, at the first gate that stops it. */
+export function countPredraftBook(
+  companies: readonly Company[],
+  records: ReadonlyMap<string, OutreachRecord>,
+  dnc: DncEntry[],
+  today: string,
+): PredraftGateCounts {
+  const counts: PredraftGateCounts = {
+    predraftConsidered: companies.length,
+    notToday: 0,
+    noScore: 0,
+    skipped: 0,
+    expired: 0,
+    notContactReady: 0,
+    notOnDesk: 0,
+    needsResearch: 0,
+    cocoBlockReasons: 0,
+    rejected: 0,
+    sent: 0,
+    hasDraft: 0,
+    unsourced: 0,
+    letterFailed: 0,
+    voiceFailed: 0,
+  };
+  for (const company of companies) {
+    const gate = predraftBlock(company, records, dnc, today);
+    if (gate) {
+      counts[gate] += 1;
+      continue;
+    }
+    const letter = letterBlock(company);
+    if (letter) counts[letter] += 1;
+  }
+  return counts;
+}
+
+/** Counts written by one predraft pass. capped, drafted, and cocoWoken are what this pass did. */
+export type PredraftFunnelCounts = PredraftGateCounts & {
+  day: string;
+  capped: number;
+  drafted: number;
+  cocoWoken: number;
+};
 
 export function selectPredraftCompanies(
   companies: readonly Company[],
@@ -136,6 +223,8 @@ export async function predraftFiledLeads(options?: {
   today?: string;
   fetchImpl?: WakeFetch;
   maxPasses?: number;
+  /** Filled with counts. Omitting it leaves the pass as it was. */
+  funnel?: PredraftFunnelCounts;
 }): Promise<PredraftResult> {
   const empty: PredraftResult = { drafted: [], flagged: [], needsResearch: [], stopped: "" };
   const redis = await getRedisClient();
@@ -157,6 +246,10 @@ export async function predraftFiledLeads(options?: {
   const refreshed = await loadBook();
   const book = refreshed.storage === "redis" ? refreshed.book : loaded.book;
   const freshRecords = await readOutreachMap(redis);
+  if (options?.funnel) {
+    options.funnel.day = today;
+    Object.assign(options.funnel, countPredraftBook(book.companies, freshRecords, dnc, today));
+  }
   const needsResearch: string[] = [];
   for (const company of selectNeedsResearchCompanies(book.companies, freshRecords, dnc, today)) {
     const marked = await markNeedsResearch(company.id);
@@ -164,6 +257,7 @@ export async function predraftFiledLeads(options?: {
   }
   const drafted: string[] = [];
   const flagged: string[] = [];
+  let cocoWoken = 0;
   const passes = Math.max(1, options?.maxPasses ?? COCO_PREDRAFT_MAX_PASSES);
   let stopped: PredraftResult["stopped"] = "";
   let halt = false;
@@ -199,7 +293,17 @@ export async function predraftFiledLeads(options?: {
         continue;
       }
       drafted.push(company.id);
-      await wakeCocoDraft(company.id, options?.fetchImpl);
+      const wake = await wakeCocoDraft(company.id, options?.fetchImpl);
+      if (wake.called && wake.status >= 200 && wake.status < 300) cocoWoken += 1;
+    }
+  }
+  if (options?.funnel) {
+    options.funnel.drafted = drafted.length;
+    options.funnel.cocoWoken = cocoWoken;
+    options.funnel.capped = 0;
+    if (stopped === "cap") {
+      const latest = await readOutreachMap(redis);
+      options.funnel.capped = selectPredraftCompanies(book.companies, latest, dnc, today).length;
     }
   }
   console.info(
