@@ -8,6 +8,7 @@ import { HUNTER_RUNS_KEY } from "./hunter-runs.ts";
 import { spendCounterKey } from "./hunter-phase.ts";
 import { handleHunterSegment } from "./hunter-segment.ts";
 import {
+  contactStatus,
   dateInRange,
   edmontonWeekRanges,
   handleHunterRead,
@@ -487,4 +488,391 @@ test("POST /api/hunter/segment requires the write token, a real segment, and a r
     if (previous == null) delete process.env.HUNTER_WRITE_TOKEN;
     else process.env.HUNTER_WRITE_TOKEN = previous;
   }
+});
+
+const READ_TOKEN = "read-token-test";
+
+type StoredCard = {
+  id: string;
+  org: string;
+  domain: string;
+  source?: string;
+  review?: string;
+  hunterScore?: number;
+  filedOn?: string;
+  scoutBatch?: string;
+  email?: string;
+  buyerName?: string;
+  buyerTitle?: string;
+  emailSource?: string;
+  enrichment?: string;
+  profileHits?: { sourceUrl: string }[];
+};
+
+type SnapshotCard = {
+  org: string;
+  domain: string;
+  status: string;
+  score: number | null;
+  filedOn: string;
+  email?: string;
+  contactStatus?: string;
+};
+
+type SnapshotBody = {
+  paused: boolean;
+  today: { calls: number; cardsFiled: number };
+  month: { spendActual: number };
+  runs: unknown[];
+  cards: SnapshotCard[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+  nextCursor?: string | null;
+  date?: string | null;
+};
+
+function snapshotBook(): StoredCard[] {
+  const companies: StoredCard[] = [];
+  for (let i = 0; i < 205; i++) {
+    const ready = i % 7 === 0;
+    companies.push({
+      id: `card-${i}`,
+      org: `Org ${i}`,
+      domain: `card-${i}.example`,
+      source: "hunter",
+      review: "unreviewed",
+      hunterScore: 10 + (i % 5),
+      filedOn: ready ? "2026-11-02" : "2026-11-01",
+      email: `ada@card-${i}.example`,
+      ...(ready
+        ? {
+            buyerName: "Ada North",
+            buyerTitle: "People lead",
+            emailSource: `https://card-${i}.example/team`,
+            enrichment: "enriched",
+            profileHits: [{ sourceUrl: `https://card-${i}.example/about` }],
+          }
+        : {}),
+    });
+  }
+  companies.push(
+    {
+      id: "scout-batch",
+      org: "Scout Batch",
+      domain: "scout-batch.example",
+      source: "scout",
+      scoutBatch: "2026-11-18",
+      email: "ada@scout-batch.example",
+    },
+    {
+      id: "blank-filed",
+      org: "Blank Filed",
+      domain: "blank-filed.example",
+      source: "hunter",
+      filedOn: "",
+      scoutBatch: "2026-11-18",
+      hunterScore: 4,
+      email: "ada@blank-filed.example",
+    },
+    {
+      id: "hand-scored",
+      org: "Hand Scored",
+      domain: "hand-scored.example",
+      source: "hand",
+      hunterScore: 8,
+      filedOn: "2026-11-18",
+      email: "ada@hand-scored.example",
+    },
+    {
+      id: "hand-skip",
+      org: "Hand Skip",
+      domain: "hand-skip.example",
+      source: "hand",
+      email: "ada@hand-skip.example",
+    },
+  );
+  return companies;
+}
+
+function shownFiledOn(company: StoredCard) {
+  return company.filedOn ?? company.scoutBatch ?? "";
+}
+
+function isListed(company: StoredCard) {
+  return company.source === "hunter" || company.source === "scout" || company.hunterScore != null;
+}
+
+function orderedDomains(companies: StoredCard[], date?: string) {
+  const rows = companies
+    .map((company, index) => ({ company, index }))
+    .filter(({ company }) => isListed(company))
+    .filter(({ company }) => date == null || shownFiledOn(company) === date);
+  const ready = rows.filter(({ company }) => contactStatus(company) === "contact-ready");
+  const rest = rows.filter(({ company }) => contactStatus(company) !== "contact-ready");
+  return [...ready, ...rest].map(({ company }) => company.domain);
+}
+
+function readSnapshot(params: Record<string, string> = {}, token: string | null = READ_TOKEN) {
+  const url = new URL("https://unearthself.example/api/hunter/read");
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  const headers = token == null ? undefined : { authorization: `Bearer ${token}` };
+  return handleHunterRead(new Request(url, { headers }));
+}
+
+async function withBook(run: (companies: StoredCard[]) => Promise<void>) {
+  const previous = process.env.HUNTER_READ_TOKEN;
+  const redis = memoryRedis();
+  const today = edmontonToday();
+  const companies = snapshotBook();
+  await redis.set(HUNTER_KEY, { paused: true, callsOn: today, callsToday: 3, filedOn: today, filedToday: 2 });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+  let writes = 0;
+  const countWrite = () => {
+    writes += 1;
+  };
+  redis.set = async () => {
+    countWrite();
+    return "OK";
+  };
+  redis.del = async () => {
+    countWrite();
+    return 1;
+  };
+  redis.incr = async () => {
+    countWrite();
+    return 1;
+  };
+  redis.decr = async () => {
+    countWrite();
+    return 0;
+  };
+  redis.incrby = async () => {
+    countWrite();
+    return 0;
+  };
+  redis.lpush = async () => {
+    countWrite();
+    return 1;
+  };
+  redis.ltrim = async () => {
+    countWrite();
+    return "OK";
+  };
+  redis.eval = async () => {
+    countWrite();
+    return 0;
+  };
+  useRedisClientForTests(redis);
+  process.env.HUNTER_READ_TOKEN = READ_TOKEN;
+  try {
+    await run(companies);
+    assert.equal(writes, 0);
+  } finally {
+    useRedisClientForTests(null);
+    if (previous == null) delete process.env.HUNTER_READ_TOKEN;
+    else process.env.HUNTER_READ_TOKEN = previous;
+  }
+}
+
+const CARD_KEYS = [
+  "contactStatus",
+  "domain",
+  "filedOn",
+  "fitBand",
+  "org",
+  "pipeline",
+  "queue",
+  "reason",
+  "score",
+  "scoreParts",
+  "segment",
+  "status",
+];
+
+test("GET /api/hunter/read keeps the 40-card snapshot when no page params are sent", async () => {
+  await withBook(async (companies) => {
+    const expected = orderedDomains(companies);
+    assert.ok(expected.length > 200);
+    assert.equal(contactStatus(companies[0]!), "contact-ready");
+    assert.equal(contactStatus(companies[1]!), "no-contact");
+    const plain = await readSnapshot();
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers.get("cache-control"), "no-store");
+    const body = (await plain.json()) as SnapshotBody;
+    assert.deepEqual(Object.keys(body).sort(), ["cards", "month", "paused", "runs", "today"]);
+    assert.equal(body.paused, true);
+    assert.equal(body.today.calls, 3);
+    assert.equal(body.today.cardsFiled, 2);
+    assert.equal(body.cards.length, 40);
+    assert.deepEqual(
+      body.cards.map((card) => card.domain),
+      expected.slice(0, 40),
+    );
+    assert.equal(body.cards[0]?.contactStatus, "contact-ready");
+    assert.deepEqual(Object.keys(body.cards[0] ?? {}).sort(), CARD_KEYS);
+    assert.equal(body.cards[0]?.email, undefined);
+    assert.equal(JSON.stringify(body).includes("ada@"), false);
+    assert.equal(JSON.stringify(body).includes(READ_TOKEN), false);
+    const named = await readSnapshot({ view: "snapshot" });
+    assert.deepEqual(await named.json(), body);
+    const samePage = (await (await readSnapshot({ limit: "40" })).json()) as SnapshotBody;
+    assert.deepEqual(samePage.cards, body.cards);
+    assert.equal(samePage.total, expected.length);
+    assert.equal(samePage.limit, 40);
+    assert.equal(samePage.offset, 0);
+    assert.equal(typeof samePage.nextCursor, "string");
+    assert.equal(samePage.date, null);
+  });
+});
+
+test("cursor and offset pagination read every snapshot card once", async () => {
+  await withBook(async (companies) => {
+    const expected = orderedDomains(companies);
+    const domains: string[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    let total = 0;
+    let finished = false;
+    for (let step = 0; step < 20 && !finished; step++) {
+      const params: Record<string, string> = { limit: "80" };
+      if (cursor) params.cursor = cursor;
+      const response = await readSnapshot(params);
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as SnapshotBody;
+      total = body.total ?? -1;
+      domains.push(...body.cards.map((card) => card.domain));
+      assert.equal(body.cards.some((card) => card.domain === "hand-skip.example"), false);
+      assert.equal(JSON.stringify(body).includes("ada@"), false);
+      if (!body.nextCursor) {
+        finished = true;
+        break;
+      }
+      assert.equal(cursors.has(body.nextCursor), false);
+      cursors.add(body.nextCursor);
+      cursor = body.nextCursor;
+    }
+    assert.equal(finished, true);
+    assert.equal(total, expected.length);
+    assert.equal(new Set(domains).size, domains.length);
+    assert.deepEqual(domains, expected);
+    const byOffset: string[] = [];
+    for (let offset = 0; offset < expected.length + 80; offset += 80) {
+      const response = await readSnapshot({ limit: "80", offset: String(offset) });
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as SnapshotBody;
+      assert.equal(body.offset, offset);
+      assert.equal(body.limit, 80);
+      byOffset.push(...body.cards.map((card) => card.domain));
+      if (!body.nextCursor) break;
+    }
+    assert.deepEqual(byOffset, expected);
+    const capped = (await (await readSnapshot({ limit: "200" })).json()) as SnapshotBody;
+    assert.equal(capped.cards.length, 200);
+    assert.equal(capped.limit, 200);
+    assert.equal(typeof capped.nextCursor, "string");
+    const rest = (await (await readSnapshot({ limit: "200", cursor: capped.nextCursor ?? "" })).json()) as SnapshotBody;
+    assert.deepEqual(
+      [...capped.cards, ...rest.cards].map((card) => card.domain),
+      expected,
+    );
+    assert.equal(rest.nextCursor, null);
+    const past = (await (await readSnapshot({ offset: "10000" })).json()) as SnapshotBody;
+    assert.deepEqual(past.cards, []);
+    assert.equal(past.total, expected.length);
+    assert.equal(past.nextCursor, null);
+  });
+});
+
+test("GET /api/hunter/read?date=YYYY-MM-DD returns that filedOn only", async () => {
+  await withBook(async (companies) => {
+    const day = "2026-11-18";
+    const expected = orderedDomains(companies, day);
+    assert.deepEqual(expected, ["scout-batch.example", "hand-scored.example"]);
+    const page = await readSnapshot({ date: day, limit: "1" });
+    assert.equal(page.status, 200);
+    const first = (await page.json()) as SnapshotBody;
+    assert.equal(first.date, day);
+    assert.equal(first.total, expected.length);
+    assert.equal(first.cards.length, 1);
+    assert.equal(first.cards[0]?.domain, expected[0]);
+    assert.equal(first.cards[0]?.filedOn, day);
+    assert.equal(typeof first.nextCursor, "string");
+    const second = (await (await readSnapshot({ date: day, limit: "1", cursor: first.nextCursor ?? "" })).json()) as SnapshotBody;
+    assert.equal(second.cards[0]?.domain, expected[1]);
+    assert.equal(second.cards[0]?.filedOn, day);
+    assert.equal(second.nextCursor, null);
+    const november = orderedDomains(companies, "2026-11-02");
+    assert.ok(november.length > 10);
+    const walked: string[] = [];
+    let cursor: string | null = null;
+    for (let step = 0; step < 10; step++) {
+      const params: Record<string, string> = { date: "2026-11-02", limit: "10" };
+      if (cursor) params.cursor = cursor;
+      const body = (await (await readSnapshot(params)).json()) as SnapshotBody;
+      assert.equal(body.cards.every((card) => card.filedOn === "2026-11-02"), true);
+      walked.push(...body.cards.map((card) => card.domain));
+      if (!body.nextCursor) break;
+      cursor = body.nextCursor;
+    }
+    assert.equal(new Set(walked).size, walked.length);
+    assert.deepEqual(walked, november);
+    const other = await readSnapshot({ date: "2026-11-01", cursor: first.nextCursor ?? "" });
+    assert.equal(other.status, 400);
+    assert.equal(((await other.json()) as { field: string }).field, "cursor");
+    const empty = (await (await readSnapshot({ date: "2020-01-01" })).json()) as SnapshotBody;
+    assert.deepEqual(empty.cards, []);
+    assert.equal(empty.total, 0);
+    assert.equal(empty.nextCursor, null);
+    for (const date of ["2026-11-31", "2026-02-29", "2026-13-01", "11-18-2026", "2026-11-18T00:00:00"]) {
+      const bad = await readSnapshot({ date });
+      assert.equal(bad.status, 400);
+      assert.equal(((await bad.json()) as { error: string; field: string }).field, "date");
+      assert.equal(bad.headers.get("cache-control"), "no-store");
+    }
+  });
+});
+
+test("snapshot page params keep the read token and reject an oversized page", async () => {
+  await withBook(async () => {
+    const missing = await readSnapshot({ limit: "10", date: "2026-11-01" }, null);
+    assert.equal(missing.status, 401);
+    assert.equal(missing.headers.get("cache-control"), "no-store");
+    const wrong = await readSnapshot({ limit: "200", cursor: "not-a-cursor" }, "wrong-token");
+    assert.equal(wrong.status, 401);
+    const oversizeHidden = await readSnapshot({ limit: "201" }, null);
+    assert.equal(oversizeHidden.status, 401);
+    const posted = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read?limit=10", {
+        method: "POST",
+        headers: { authorization: `Bearer ${READ_TOKEN}` },
+      }),
+    );
+    assert.equal(posted.status, 405);
+    for (const limit of ["201", "0", "00", "-1", "1.5", "nope", ""]) {
+      const bad = await readSnapshot({ limit });
+      assert.equal(bad.status, 400, limit);
+      const payload = (await bad.json()) as { error: string; field: string };
+      assert.equal(payload.error, "invalid");
+      assert.equal(payload.field, "limit");
+      if (limit !== "") assert.equal(JSON.stringify(payload).includes(limit), false);
+    }
+    for (const offset of ["-1", "1.5", "nope", ""]) {
+      const bad = await readSnapshot({ offset });
+      assert.equal(bad.status, 400);
+      assert.equal(((await bad.json()) as { field: string }).field, "offset");
+    }
+    const both = await readSnapshot({ cursor: "abc", offset: "1" });
+    assert.equal(both.status, 400);
+    assert.equal(((await both.json()) as { field: string }).field, "offset");
+    const badCursor = await readSnapshot({ cursor: "not-a-real-cursor" });
+    assert.equal(badCursor.status, 400);
+    assert.equal(((await badCursor.json()) as { field: string }).field, "cursor");
+    assert.equal(badCursor.headers.get("cache-control"), "no-store");
+    const ok = await readSnapshot({ limit: "1" });
+    assert.equal(ok.status, 200);
+    const text = JSON.stringify(await ok.json());
+    assert.equal(text.includes(READ_TOKEN), false);
+    assert.equal(text.includes("ada@"), false);
+  });
 });

@@ -2,6 +2,8 @@
  * Read-only view for the Hunter bot in Grok Bot.
  * GET /api/hunter/read with Authorization: Bearer $HUNTER_READ_TOKEN.
  * The token is not logged. The response has no secrets and writes nothing.
+ * With no limit, cursor, offset, or date, the snapshot stays the first 40 cards in the same shape.
+ * Those params page the same list, up to 200 cards a page, and can keep one filedOn day.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -18,6 +20,75 @@ const NO_STORE = { "cache-control": "no-store" };
 
 /** New routes refuse a token that is missing or shorter than this. The read snapshot does not. */
 export const TOKEN_MIN_LENGTH = 32;
+
+/** First page of the snapshot when the caller passes no page params. */
+const DEFAULT_SNAPSHOT_CARDS = 40;
+
+/** Largest `limit` the snapshot will return in one response. */
+const MAX_SNAPSHOT_CARDS = 200;
+
+class HunterReadParamError extends Error {
+  readonly field: string;
+  constructor(field: string) {
+    super(`invalid ${field}`);
+    this.name = "HunterReadParamError";
+    this.field = field;
+  }
+}
+
+type SnapshotCardsQuery = {
+  paged: boolean;
+  limit: number;
+  offset: number;
+  cursor: string | null;
+  date: string | null;
+};
+
+const UNPAGED_SNAPSHOT: SnapshotCardsQuery = {
+  paged: false,
+  limit: DEFAULT_SNAPSHOT_CARDS,
+  offset: 0,
+  cursor: null,
+  date: null,
+};
+
+function readSnapshotInteger(raw: string, field: string, min: number, max: number) {
+  if (!/^\d{1,16}$/.test(raw)) throw new HunterReadParamError(field);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new HunterReadParamError(field);
+  return value;
+}
+
+function readSnapshotDate(raw: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new HunterReadParamError("date");
+  const year = Number(raw.slice(0, 4));
+  const month = Number(raw.slice(5, 7));
+  const day = Number(raw.slice(8, 10));
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    throw new HunterReadParamError("date");
+  }
+  return raw;
+}
+
+/** Snapshot list params. Absent params keep the original 40-card body. */
+function snapshotCardsQuery(params: URLSearchParams): SnapshotCardsQuery {
+  const hasLimit = params.has("limit");
+  const hasOffset = params.has("offset");
+  const hasCursor = params.has("cursor");
+  const hasDate = params.has("date");
+  if (!hasLimit && !hasOffset && !hasCursor && !hasDate) return UNPAGED_SNAPSHOT;
+  if (hasCursor && hasOffset) throw new HunterReadParamError("offset");
+  const limit = hasLimit ? readSnapshotInteger(params.get("limit") ?? "", "limit", 1, MAX_SNAPSHOT_CARDS) : DEFAULT_SNAPSHOT_CARDS;
+  const offset = hasOffset ? readSnapshotInteger(params.get("offset") ?? "", "offset", 0, Number.MAX_SAFE_INTEGER) : 0;
+  let cursor: string | null = null;
+  if (hasCursor) {
+    cursor = params.get("cursor") ?? "";
+    if (!cursor || cursor.length > 700) throw new HunterReadParamError("cursor");
+  }
+  const date = hasDate ? readSnapshotDate(params.get("date") ?? "") : null;
+  return { paged: true, limit, offset, cursor, date };
+}
 
 const CARD_VIEWS = new Set(["qualifying", "in-sequence", "outreach", "card", "queued"]);
 
@@ -43,21 +114,28 @@ export async function handleHunterRead(request: Request) {
   if (request.method !== "GET") {
     return Response.json({ error: "Method not allowed" }, { status: 405, headers: NO_STORE });
   }
-  let view = "";
+  let url: URL | null = null;
   try {
-    view = new URL(request.url).searchParams.get("view")?.trim() ?? "";
+    url = new URL(request.url);
   } catch {
-    view = "";
+    url = null;
   }
+  const view = url?.searchParams.get("view")?.trim() ?? "";
   if (!view || view === "snapshot" || view === "weekly") {
     const token = process.env.HUNTER_READ_TOKEN ?? "";
     if (!hunterReadAuthorized(request.headers.get("authorization"), token)) {
       return Response.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
     }
     try {
-      const body = view === "weekly" ? await readHunterWeekly() : await readHunterSnapshot();
-      return Response.json(body, { status: 200, headers: NO_STORE });
-    } catch {
+      if (view === "weekly") {
+        return Response.json(await readHunterWeekly(), { status: 200, headers: NO_STORE });
+      }
+      const query = snapshotCardsQuery(url?.searchParams ?? new URLSearchParams());
+      return Response.json(await readHunterSnapshot(new Date(), query), { status: 200, headers: NO_STORE });
+    } catch (error) {
+      if (error instanceof HunterReadParamError) {
+        return Response.json({ error: "invalid", field: error.field }, { status: 400, headers: NO_STORE });
+      }
       return Response.json({ error: "Unavailable", retryable: true }, { status: 503, headers: NO_STORE });
     }
   }
@@ -75,7 +153,7 @@ export async function handleHunterRead(request: Request) {
   }
 }
 
-export async function readHunterSnapshot(now = new Date()) {
+export async function readHunterSnapshot(now = new Date(), query: SnapshotCardsQuery = UNPAGED_SNAPSHOT) {
   const today = edmontonToday(now);
   const state = await loadHunterState();
   const counts = countsForToday(state, today);
@@ -115,20 +193,9 @@ export async function readHunterSnapshot(now = new Date()) {
   }));
   const book = redis ? await loadBook() : null;
   const companies = book?.book.companies ?? [];
-  const cards = companies
-    .filter((company) => company.source === "hunter" || company.source === "scout" || company.hunterScore != null)
-    .sort((a, b) => Number(contactStatus(b) === "contact-ready") - Number(contactStatus(a) === "contact-ready"))
-    .slice(0, 40)
-    .map((company) => ({
-      org: company.org,
-      domain: company.domain,
-      status: company.review ?? "unreviewed",
-      score: company.hunterScore ?? null,
-      filedOn: company.filedOn ?? company.scoutBatch ?? "",
-      pipeline: company.pipeline ?? "",
-      ...readCardFields(company),
-    }));
-  return {
+  const ranked = rankSnapshotCards(companies, query.paged ? query.date : null);
+  const page = sliceSnapshotCards(ranked, query);
+  const body = {
     paused: state.paused,
     today: {
       date: today,
@@ -149,7 +216,89 @@ export async function readHunterSnapshot(now = new Date()) {
       spendTowardCap: capSpend(spend),
     },
     runs,
-    cards,
+    cards: page.cards,
+  };
+  if (!query.paged) return body;
+  return {
+    ...body,
+    total: page.total,
+    limit: page.limit,
+    offset: page.offset,
+    nextCursor: page.nextCursor,
+    date: query.date,
+  };
+}
+
+function shownFiledOn(company: { filedOn?: string; scoutBatch?: string }) {
+  return company.filedOn ?? company.scoutBatch ?? "";
+}
+
+function snapshotCard(company: Company) {
+  return {
+    org: company.org,
+    domain: company.domain,
+    status: company.review ?? "unreviewed",
+    score: company.hunterScore ?? null,
+    filedOn: shownFiledOn(company),
+    pipeline: company.pipeline ?? "",
+    ...readCardFields(company),
+  };
+}
+
+function snapshotCursorKey(row: { index: number; company: Company }) {
+  return JSON.stringify([row.index, row.company.id, row.company.domain]);
+}
+
+function encodeSnapshotCursor(key: string) {
+  return Buffer.from(key, "utf8").toString("base64url");
+}
+
+function decodeSnapshotCursor(cursor: string) {
+  if (!/^[A-Za-z0-9_-]+={0,2}$/.test(cursor)) return null;
+  try {
+    const text = Buffer.from(cursor, "base64url").toString("utf8");
+    if (!text || text.length > 500) return null;
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+/** Contact-ready cards first, then book order. A date keeps cards whose returned filedOn matches. */
+function rankSnapshotCards(companies: Company[], date: string | null) {
+  const ranked = companies
+    .map((company, index) => ({ company, index }))
+    .filter(({ company }) => company.source === "hunter" || company.source === "scout" || company.hunterScore != null);
+  const filtered = date == null ? ranked : ranked.filter(({ company }) => shownFiledOn(company) === date);
+  filtered.sort((a, b) => {
+    const ready = Number(contactStatus(b.company) === "contact-ready") - Number(contactStatus(a.company) === "contact-ready");
+    if (ready !== 0) return ready;
+    return a.index - b.index;
+  });
+  return filtered;
+}
+
+function sliceSnapshotCards(rows: { company: Company; index: number }[], query: SnapshotCardsQuery) {
+  let start = 0;
+  const limit = query.paged ? query.limit : DEFAULT_SNAPSHOT_CARDS;
+  if (query.paged && query.cursor) {
+    const key = decodeSnapshotCursor(query.cursor);
+    if (!key) throw new HunterReadParamError("cursor");
+    const found = rows.findIndex((row) => snapshotCursorKey(row) === key);
+    if (found < 0) throw new HunterReadParamError("cursor");
+    start = found + 1;
+  } else if (query.paged) {
+    start = query.offset;
+  }
+  const slice = rows.slice(start, start + limit);
+  const last = slice.at(-1);
+  const more = start + slice.length < rows.length;
+  return {
+    cards: slice.map(({ company }) => snapshotCard(company)),
+    total: rows.length,
+    limit,
+    offset: start,
+    nextCursor: more && last ? encodeSnapshotCursor(snapshotCursorKey(last)) : null,
   };
 }
 
