@@ -7,6 +7,7 @@
     "nf3": "0.3.17"
   },
   "scripts": {
+    "pretest": "node --experimental-strip-types --test src/lib/outreach-send.test.ts src/lib/mail-send-guard.test.ts",
     "dev": "vite dev",
     "build": "vite build && node scripts/fix-ssr-entry.mjs",
     "preview": "vite preview",

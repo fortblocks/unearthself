@@ -1,0 +1,764 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { cocoLetter } from "./coco-letter.ts";
+import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
+import type { GmailSender } from "./gmail-sender.ts";
+import {
+  HUMAN_SEND_CAP_PREFIX,
+  HUMAN_SEND_DAILY_CAP,
+  HUMAN_SEND_HALT_KEY,
+  HUMAN_SEND_LOG_KEY,
+} from "./hunter-config.ts";
+import { HUNTER_DNC_KEY } from "./hunter-config.ts";
+import {
+  HUNTER_OUTREACH_KEY,
+  OUTREACH_SEND_ENABLED,
+  OUTREACH_SOLICITATION_LINE,
+  composeLetterWithFooter,
+  unsubscribeUrl,
+  withOutreachFooter,
+} from "./hunter-outreach.ts";
+import { dncField, makeDncEntry, reserveCounter, resetMayTouch } from "./hunter-phase.ts";
+import { edmontonToday, type Company } from "./lead-score.ts";
+import { emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
+import { HUMAN_SEND_FROM, buildOutreachRfc822, outreachMessageId } from "./outreach-rfc822.ts";
+import {
+  HUMAN_SEND_ACCOUNT,
+  HUMAN_SEND_MODE,
+  DefiniteSendFailure,
+  humanSendCapKey,
+  humanSendClaimKey,
+  previewOutreach,
+  sendOutreachNow,
+  setHumanSendModeForTests,
+} from "./outreach-send.ts";
+
+const WRITE = "w".repeat(32);
+const root = fileURLToPath(new URL("../..", import.meta.url));
+
+function memoryRedis() {
+  const values = new Map<string, unknown>();
+  const hashes = new Map<string, Record<string, string>>();
+  const lists = new Map<string, string[]>();
+  const deleted: string[] = [];
+  let trimmed = false;
+  const redis = {
+    async get<T>(key: string): Promise<T | null> {
+      return values.has(key) ? (values.get(key) as T) : null;
+    },
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && values.has(key)) return null;
+      values.set(key, value);
+      return "OK";
+    },
+    async del(key: string) {
+      deleted.push(key);
+      values.delete(key);
+      return 1;
+    },
+    async incr(key: string) {
+      const next = Number(values.get(key) ?? 0) + 1;
+      values.set(key, next);
+      return next;
+    },
+    async decr(key: string) {
+      const next = Number(values.get(key) ?? 0) - 1;
+      values.set(key, next);
+      return next;
+    },
+    async incrby(key: string, amount: number) {
+      const next = Number(values.get(key) ?? 0) + amount;
+      values.set(key, next);
+      return next;
+    },
+    async expire() {
+      return 1;
+    },
+    async eval(_script: string, keys: string[], args: string[]) {
+      if (values.get(keys[0] ?? "") === args[0]) {
+        values.delete(keys[0] ?? "");
+        return 1;
+      }
+      return 0;
+    },
+    async hset(key: string, field: string | Record<string, string>, value?: string) {
+      const hash = hashes.get(key) ?? {};
+      if (field && typeof field === "object") {
+        for (const [name, item] of Object.entries(field)) hash[name] = item;
+      } else if (typeof field === "string" && typeof value === "string") {
+        hash[field] = value;
+      }
+      hashes.set(key, hash);
+      return 1;
+    },
+    async hget(key: string, field: string) {
+      return hashes.get(key)?.[field] ?? null;
+    },
+    async hgetall(key: string) {
+      return hashes.get(key) ?? {};
+    },
+    async lpush() {
+      trimmed = true;
+      return 1;
+    },
+    async ltrim() {
+      trimmed = true;
+      return "OK";
+    },
+    async lrange(key: string, start: number, stop: number) {
+      const list = lists.get(key) ?? [];
+      const end = stop < 0 ? list.length + stop : stop;
+      return list.slice(start, end + 1);
+    },
+    async rpush(key: string, value: string) {
+      const list = lists.get(key) ?? [];
+      list.push(String(value));
+      lists.set(key, list);
+      return list.length;
+    },
+    deleted,
+    hashes,
+    values,
+    wasTrimmed() {
+      return trimmed;
+    },
+  };
+  return redis;
+}
+
+function company(partial: Partial<Company> & { id: string }): Company {
+  return {
+    id: partial.id,
+    org: partial.org ?? "Northwind Example",
+    domain: partial.domain ?? "northwind.example",
+    city: partial.city ?? "Calgary",
+    industry: partial.industry ?? "energy",
+    sizeBand: partial.sizeBand ?? "80-800",
+    sourceUrl: partial.sourceUrl ?? "https://northwind.example/about",
+    why: partial.why ?? "The about page names a leadership offsite.",
+    whySources: partial.whySources ?? [{ url: "https://northwind.example/about", label: "About" }],
+    buyerName: partial.buyerName ?? "Ada North",
+    buyerTitle: partial.buyerTitle ?? "People Lead",
+    email: partial.email ?? "ada@northwind.example",
+    emailSource: partial.emailSource ?? "https://northwind.example/contact",
+    timingNote: "",
+    timingScore: partial.timingScore ?? 0,
+    status: partial.status ?? "watch",
+    filedLeadId: "",
+    draftSubject: "",
+    draftBody: "",
+    lastTouch: "",
+    scoutBatch: "",
+    source: "hunter",
+    review: partial.review ?? "approved",
+    hunterScore: partial.hunterScore ?? 70,
+    filedOn: partial.filedOn ?? "2026-11-01",
+    enrichment: partial.enrichment ?? "enriched",
+    contactSource: partial.contactSource ?? "Public page",
+    place: partial.place ?? "Calgary, Alberta, Canada",
+    emailMx: partial.emailMx ?? true,
+    cardFlags: partial.cardFlags ?? [],
+    pipeline: partial.pipeline ?? "",
+    pipelineOn: partial.pipelineOn ?? "",
+    cocoDraft: partial.cocoDraft ?? "checked",
+    hook: partial.hook,
+    signals: partial.signals,
+  };
+}
+
+function passingLetter(card: Company) {
+  const letter = cocoLetter(card);
+  if (!letter) throw new Error(`expected a letter for ${card.id}`);
+  return letter;
+}
+
+async function seed(redis: ReturnType<typeof memoryRedis>, card: Company, body: string, subject: string, touch = 1) {
+  await redis.set("unearth:leads:v1", { ...emptyBook(), companies: [card] });
+  const key = String(touch) as "1" | "2" | "3";
+  await redis.hset(HUNTER_OUTREACH_KEY, {
+    [card.id]: JSON.stringify({
+      cardId: card.id,
+      touches: 0,
+      events: [],
+      drafts: { [key]: { subject, body, experimentId: "exp-1", variantId: "var-a" } },
+    }),
+  });
+}
+
+function sender(overrides: Partial<GmailSender> = {}, behavior?: (raw: string) => Promise<{ id: string; threadId: string }>): GmailSender & { sent: string[] } {
+  const sent: string[] = [];
+  return {
+    accountEmail: HUMAN_SEND_ACCOUNT,
+    googleSub: "google-sub-1",
+    sent,
+    ...overrides,
+    async sendRaw(raw: string) {
+      const text = Buffer.from(raw, "base64url").toString("utf8");
+      sent.push(text);
+      if (behavior) return behavior(text);
+      const thread = /^X-Gmail-Thread-Id:\s*(\S+)/m.exec(text)?.[1];
+      return { id: `m-${sent.length}`, threadId: thread ?? `thread-${sent.length}` };
+    },
+  };
+}
+
+function capture() {
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  return {
+    lines,
+    restore() {
+      console.log = original;
+    },
+  };
+}
+
+function logged(lines: string[], cardId: string) {
+  return lines
+    .map((line) => {
+      try {
+        return JSON.parse(line) as { card?: string; reason?: string; result?: string };
+      } catch {
+        return null;
+      }
+    })
+    .filter((item): item is { card?: string; reason?: string; result?: string } => item?.card === cardId);
+}
+
+function decodePart(raw: string, mime: "text/plain" | "text/html") {
+  const at = raw.indexOf(`Content-Type: ${mime}; charset=UTF-8`);
+  assert.ok(at >= 0, mime);
+  const body = raw.slice(at).split(/\r\n\r\n/)[1]?.split(/\r\n--/)[0] ?? "";
+  return Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
+}
+
+async function sendReady(
+  redis: ReturnType<typeof memoryRedis>,
+  card: Company,
+  mail: GmailSender,
+  touch = 1,
+) {
+  const preview = await previewOutreach(card.id, touch);
+  return {
+    preview,
+    result: await sendOutreachNow({
+      cardId: card.id,
+      touch,
+      contentHash: preview.contentHash,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    }),
+  };
+}
+
+describe("human outreach send", { concurrency: 1 }, () => {
+  const previous: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    previous.HUNTER_WRITE_TOKEN = process.env.HUNTER_WRITE_TOKEN;
+    previous.VERCEL_GIT_COMMIT_SHA = process.env.VERCEL_GIT_COMMIT_SHA;
+    process.env.HUNTER_WRITE_TOKEN = WRITE;
+    process.env.VERCEL_GIT_COMMIT_SHA = "abc123deadbeef";
+    setHumanSendModeForTests("live");
+  });
+
+  afterEach(() => {
+    setHumanSendModeForTests(null);
+    useRedisClientForTests(null);
+    for (const [key, value] of Object.entries(previous)) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test("the human send mode ships off, and the old send flag and card target stay", () => {
+    assert.equal(HUMAN_SEND_MODE, "off");
+    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
+    assert.equal(HUMAN_SEND_DAILY_CAP, 48);
+    assert.equal(resetMayTouch(HUMAN_SEND_LOG_KEY), false);
+    assert.equal(HUMAN_SEND_FROM, "Christopher Mair <chris@badlandsbootcamp.com>");
+  });
+
+  test("the footer is appended while sending is off, and a client footer is ignored", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "footer-card" });
+    const letter = passingLetter(card);
+    const link = unsubscribeUrl(card.id);
+    assert.ok(link);
+    assert.equal(withOutreachFooter(letter.body, link), null);
+    const composed = composeLetterWithFooter(letter.body, link);
+    assert.ok(composed);
+    assert.equal(composed.includes(OUTREACH_SOLICITATION_LINE), true);
+    const dirty = `${letter.body}\n\nDon't want these emails? CLIENT-FOOTER keep this out\n${link}`;
+    await seed(redis, card, dirty, letter.subject);
+    const preview = await previewOutreach(card.id, 1);
+    assert.equal(preview.from, HUMAN_SEND_FROM);
+    assert.equal(preview.text.includes("CLIENT-FOOTER"), false);
+    assert.equal(preview.html.includes("CLIENT-FOOTER"), false);
+    assert.equal(preview.text.includes(OUTREACH_SOLICITATION_LINE), true);
+    assert.equal(preview.html.includes(OUTREACH_SOLICITATION_LINE), true);
+    assert.equal(preview.text.includes(link), true);
+    assert.equal(preview.html.includes(link), true);
+    assert.equal(preview.text.split(OUTREACH_SOLICITATION_LINE).length, 2);
+    const built = buildOutreachRfc822({
+      cardId: card.id,
+      touch: 1,
+      to: preview.to,
+      subject: preview.subject,
+      letter: dirty,
+      unsubscribeUrl: link,
+      footer: "CLIENT-FOOTER please send this instead",
+      from: "evil@example.com",
+    });
+    assert.ok(built);
+    assert.equal(built.from, HUMAN_SEND_FROM);
+    assert.equal(built.text.includes("CLIENT-FOOTER"), false);
+    const raw = Buffer.from(built.rawRfc822Base64Url, "base64url").toString("utf8");
+    assert.equal(raw.includes("From: Christopher Mair <chris@badlandsbootcamp.com>"), true);
+    assert.equal(raw.includes("evil@example.com"), false);
+    assert.match(raw, /Content-Type: multipart\/alternative/);
+    assert.match(raw, new RegExp(`List-Unsubscribe: <${link.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>`));
+    assert.match(raw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
+    assert.equal(decodePart(raw, "text/plain").includes(OUTREACH_SOLICITATION_LINE), true);
+    assert.equal(decodePart(raw, "text/html").includes(OUTREACH_SOLICITATION_LINE), true);
+    assert.equal(decodePart(raw, "text/plain").includes("CLIENT-FOOTER"), false);
+  });
+
+  test("mode off refuses before any other gate and does not send", async () => {
+    setHumanSendModeForTests(null);
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "mode-off" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    await redis.set(HUMAN_SEND_HALT_KEY, "1");
+    const mail = sender();
+    const logs = capture();
+    try {
+      const preview = await previewOutreach(card.id, 1);
+      const result = await sendOutreachNow({
+        cardId: card.id,
+        touch: 1,
+        contentHash: preview.contentHash,
+        sender: mail,
+        actor: "chris@unearthself.xyz",
+      });
+      assert.equal(result.reason, "mode");
+      assert.equal(result.result, "refused");
+      assert.equal(result.ok, false);
+    } finally {
+      logs.restore();
+    }
+    assert.equal(mail.sent.length, 0);
+    assert.equal(HUMAN_SEND_MODE, "off");
+    const row = logged(logs.lines, card.id).at(-1);
+    assert.equal(row?.reason, "mode");
+    assert.equal((row as { VERCEL_GIT_COMMIT_SHA?: string } | undefined)?.VERCEL_GIT_COMMIT_SHA, "abc123deadbeef");
+  });
+
+  test("test-only allows only chris@unearthself.xyz", async () => {
+    setHumanSendModeForTests("test-only");
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const blocked = company({ id: "test-only-no" });
+    const letter = passingLetter(blocked);
+    await seed(redis, blocked, letter.body, letter.subject);
+    const mail = sender();
+    const refused = await sendReady(redis, blocked, mail);
+    assert.equal(refused.result.reason, "test-only");
+    assert.equal(mail.sent.length, 0);
+
+    const allowed = company({ id: "test-only-yes", email: HUMAN_SEND_ACCOUNT });
+    await seed(redis, allowed, passingLetter(allowed).body, passingLetter(allowed).subject);
+    const sent = await sendReady(redis, allowed, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(sent.result.result, "sent");
+    assert.equal(mail.sent.length, 1);
+    assert.equal(HUMAN_SEND_MODE, "off");
+  });
+
+  test("a halt key refuses", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "halted" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    await redis.set(HUMAN_SEND_HALT_KEY, "1");
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "halt");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("cocoDraft must be checked", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "drafted-status", cocoDraft: "drafted" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "coco-draft");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("a letter that fails the humanizer is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "short-letter" });
+    await seed(redis, card, "Hello Ada, this note is far too short to send.", "A note");
+    const mail = sender();
+    const preview = await previewOutreach(card.id, 1);
+    const result = await sendOutreachNow({
+      cardId: card.id,
+      touch: 1,
+      contentHash: preview.contentHash,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(result.reason, "humanizer");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("a card that is not sendable fails the qualifying gate", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "stale-card", cardFlags: ["Stale"] });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "qualifying");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("a domain on the do-not-contact list is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "dnc-domain", email: "other@northwind.example" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const entry = makeDncEntry({ domain: card.domain, reason: "dont-contact", today: edmontonToday() });
+    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "do-not-contact");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("an email on the do-not-contact list is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "dnc-email" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const entry = makeDncEntry({
+      domain: card.domain,
+      email: card.email,
+      reason: "unsubscribe",
+      today: edmontonToday(),
+    });
+    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "do-not-contact");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("a missing unsubscribe link is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "no-link" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    delete process.env.HUNTER_WRITE_TOKEN;
+    const mail = sender();
+    const result = await sendOutreachNow({
+      cardId: card.id,
+      touch: 1,
+      contentHash: "unused",
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(result.reason, "unsubscribe");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("a follow-up needs the first touch, and a sent touch is not sent again", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "touch-card" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject, 2);
+    const early = sender();
+    const before = await sendOutreachNow({
+      cardId: card.id,
+      touch: 2,
+      contentHash: "unused",
+      sender: early,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(before.reason, "needs-first-touch");
+    assert.equal(early.sent.length, 0);
+
+    await seed(redis, card, letter.body, letter.subject, 1);
+    const mail = sender();
+    const first = await sendReady(redis, card, mail, 1);
+    assert.equal(first.result.ok, true, first.result.reason);
+    const again = await sendReady(redis, card, mail, 1);
+    assert.equal(again.result.reason, "already-sent");
+    assert.equal(mail.sent.length, 1);
+  });
+
+  test("a stale content hash is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "hash-card" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const preview = await previewOutreach(card.id, 1);
+    const mail = sender();
+    const result = await sendOutreachNow({
+      cardId: card.id,
+      touch: 1,
+      contentHash: "0".repeat(64),
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(result.reason, "content-hash");
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("the sender account must be the Workspace user", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "wrong-account" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender({ accountEmail: "other@unearthself.xyz", googleSub: "other-sub" });
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "sender-account");
+    assert.equal(mail.sent.length, 0);
+    assert.equal(await redis.get(humanSendClaimKey(card.id, 1)), null);
+  });
+
+  test("an existing claim is not sent again", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "claimed" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    await redis.set(humanSendClaimKey(card.id, 1), "held");
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "idempotency");
+    assert.equal(mail.sent.length, 0);
+    assert.equal(await redis.get(humanSendCapKey(edmontonToday())), null);
+  });
+
+  test("the daily send cap is 48 and a definite failure gives the count back", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const today = edmontonToday();
+    const capKey = `${HUMAN_SEND_CAP_PREFIX}${today}`;
+    await redis.set(capKey, 48);
+    const full = company({ id: "cap-full" });
+    const fullLetter = passingLetter(full);
+    await seed(redis, full, fullLetter.body, fullLetter.subject);
+    const blocked = sender();
+    const refused = await sendReady(redis, full, blocked);
+    assert.equal(refused.result.reason, "cap");
+    assert.equal(blocked.sent.length, 0);
+    assert.equal(await redis.get(capKey), 48);
+    assert.equal(await redis.get(humanSendClaimKey(full.id, 1)), null);
+
+    await redis.set(capKey, 47);
+    const room = company({ id: "cap-room", email: "bea@northwind.example" });
+    await redis.set("unearth:leads:v1", {
+      ...emptyBook(),
+      companies: [full, room],
+    });
+    const roomLetter = passingLetter(room);
+    const existing = JSON.parse(String(await redis.hget(HUNTER_OUTREACH_KEY, full.id)));
+    existing.cardId = room.id;
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [room.id]: JSON.stringify({
+        ...existing,
+        cardId: room.id,
+        drafts: { "1": { subject: roomLetter.subject, body: roomLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    const opened = sender();
+    const sent = await sendReady(redis, room, opened);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(await redis.get(capKey), 48);
+    const next = await sendReady(redis, full, opened);
+    assert.equal(next.result.reason, "cap");
+    assert.equal(opened.sent.length, 1);
+
+    await redis.set(capKey, 0);
+    const failing = sender({}, async () => {
+      throw new DefiniteSendFailure("rejected");
+    });
+    const failed = await sendReady(redis, full, failing);
+    assert.equal(failed.result.result, "failed");
+    assert.equal(failed.result.reason, "failed");
+    assert.equal(await redis.get(capKey), 0);
+    assert.equal(await redis.get(humanSendClaimKey(full.id, 1)), null);
+    const reserved = await reserveCounter(redis, capKey, HUMAN_SEND_DAILY_CAP);
+    assert.equal(reserved.allowed, true);
+    assert.equal(reserved.used, 1);
+    await redis.decr(capKey);
+  });
+
+  test("a timeout or an unknown send error is not retried and keeps the cap", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "unknown-send" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    let calls = 0;
+    const mail = sender({}, async () => {
+      calls += 1;
+      if (calls === 1) {
+        const error = new Error("timed out waiting for the mailbox");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      throw new Error("socket hang up");
+    });
+    const first = await sendReady(redis, card, mail);
+    assert.equal(first.result.result, "unknown");
+    assert.equal(first.result.reason, "timeout");
+    assert.equal(calls, 1);
+    assert.equal(await redis.get(humanSendCapKey(edmontonToday())), 1);
+    const second = await sendReady(redis, card, mail);
+    assert.equal(second.result.reason, "idempotency");
+    assert.equal(calls, 1);
+
+    await redis.del(humanSendClaimKey(card.id, 1));
+    const other = company({ id: "unknown-other", email: "cy@northwind.example" });
+    const book = await redis.get<{ companies: Company[] }>("unearth:leads:v1");
+    await redis.set("unearth:leads:v1", { ...emptyBook(), companies: [...(book?.companies ?? []), other] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [other.id]: JSON.stringify({
+        cardId: other.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: letter.subject, body: letter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    calls = 1;
+    const unknown = await sendReady(redis, other, mail);
+    assert.equal(unknown.result.result, "unknown");
+    assert.equal(unknown.result.reason, "unknown");
+    assert.equal(calls, 2);
+    const retry = await sendReady(redis, other, mail);
+    assert.equal(retry.result.reason, "idempotency");
+    assert.equal(calls, 2);
+  });
+
+  test("a live send records the Gmail ids, and a follow-up stays on that thread", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "thread-card" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const logs = capture();
+    let first: Awaited<ReturnType<typeof sendReady>> | null = null;
+    try {
+      first = await sendReady(redis, card, mail);
+      assert.equal(first.result.ok, true, `${first.result.reason} ${first.result.result}`);
+      assert.equal(first.result.id, "m-1");
+      assert.equal(first.result.threadId, "thread-1");
+      const row = logged(logs.lines, card.id).at(-1) as {
+        result?: string;
+        gmailId?: string;
+        threadId?: string;
+        googleEmail?: string;
+        googleSub?: string;
+        cap?: number;
+        gates?: { cap?: boolean };
+        VERCEL_GIT_COMMIT_SHA?: string;
+      };
+      assert.equal(row?.result, "sent");
+      assert.equal(row?.gmailId, "m-1");
+      assert.equal(row?.threadId, "thread-1");
+      assert.equal(row?.googleEmail, HUMAN_SEND_ACCOUNT);
+      assert.equal(row?.googleSub, "google-sub-1");
+      assert.equal(row?.cap, 1);
+      assert.equal(row?.gates?.cap, true);
+      assert.equal(row?.VERCEL_GIT_COMMIT_SHA, "abc123deadbeef");
+    } finally {
+      logs.restore();
+    }
+    assert.equal(mail.sent.length, 1);
+    assert.equal(mail.sent[0]?.includes("In-Reply-To:"), false);
+    const stored = JSON.parse(String(await redis.hget(HUNTER_OUTREACH_KEY, card.id))) as {
+      touches: number;
+      threadId: string;
+      events: { type: string; messageId?: string; threadId?: string }[];
+      drafts?: Record<string, { subject?: string; body?: string }>;
+    };
+    assert.equal(stored.touches, 1);
+    assert.equal(stored.threadId, "thread-1");
+    assert.equal(stored.events.at(-1)?.type, "sent");
+    assert.equal(stored.events.at(-1)?.messageId, "m-1");
+    stored.drafts = {
+      ...(stored.drafts ?? {}),
+      "2": { subject: letter.subject, body: letter.body },
+    };
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(stored) });
+    const follow = await sendReady(redis, card, mail, 2);
+    assert.equal(follow.result.ok, true, follow.result.reason);
+    assert.equal(follow.result.threadId, "thread-1");
+    const raw = mail.sent[1] ?? "";
+    assert.match(raw, new RegExp(`In-Reply-To: ${outreachMessageId(card.id, 1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(raw, new RegExp(`References: ${outreachMessageId(card.id, 1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(raw, /X-Gmail-Thread-Id: thread-1/);
+    const after = JSON.parse(String(await redis.hget(HUNTER_OUTREACH_KEY, card.id))) as {
+      touches: number;
+      threadId: string;
+      events: { type: string }[];
+    };
+    assert.equal(after.touches, 2);
+    assert.equal(after.threadId, "thread-1");
+    assert.equal(after.events.at(-1)?.type, "followup_sent");
+    assert.equal(redis.wasTrimmed(), false);
+    assert.equal(redis.deleted.includes(HUMAN_SEND_LOG_KEY), false);
+    const log = await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1);
+    assert.ok(log.length >= 2);
+  });
+
+  test("sendRaw is only called from the send chokepoint", () => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        if (name === "node_modules" || name === "dist") continue;
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else if ((name.endsWith(".ts") || name.endsWith(".tsx")) && !name.endsWith(".test.ts") && !name.endsWith(".test.tsx")) files.push(path);
+      }
+    };
+    walk(join(root, "src"));
+    const needle = `.send${"Raw"}(`;
+    const callers = files.filter((path) => readFileSync(path, "utf8").includes(needle));
+    assert.deepEqual(
+      callers.map((path) => relative(root, path)),
+      ["src/lib/outreach-send.ts"],
+    );
+    const sendSource = readFileSync(join(root, "src/lib/outreach-send.ts"), "utf8");
+    assert.equal(sendSource.includes("ltrim"), false);
+    assert.equal(sendSource.includes("reserveCounter"), true);
+    assert.equal(sendSource.includes("rpush"), true);
+  });
+});
