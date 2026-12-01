@@ -414,11 +414,20 @@ export function unsubscribePlain(link: string, choice: BadlandsFooterChoice = BA
 
 export type OutreachFooterError = "send-disabled" | "sender-identification";
 
+/** Named result when sending is off. Approve wording and send_approved return this and store nothing. */
+export const SEND_DISABLED = "send-disabled" as const;
+
 /** Why a send must stop. The wording can be complete while OUTREACH_SEND_ENABLED is still false. */
 export function outreachFooterError(body: string): OutreachFooterError | null {
   if (body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return "sender-identification";
-  if (!outreachSendEnabled()) return "send-disabled";
+  if (!outreachSendEnabled()) return SEND_DISABLED;
   return null;
+}
+
+/** Desk line for SEND_DISABLED. The letter is not stored, so the line does not say the wording was approved. */
+export function sendingOffDeskLine(error: string): string | null {
+  if (error !== SEND_DISABLED) return null;
+  return "Sending is off. Nothing was sent.";
 }
 
 /** The footer stored on a send. Returns null while sending is disabled, or when the body contains the placeholder. */

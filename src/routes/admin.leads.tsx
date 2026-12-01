@@ -17,7 +17,7 @@ import {
   emptyCoco,
   LeadCardActions,
 } from "@/lib/lead-card-view";
-import type { CocoJoin } from "@/lib/hunter-outreach";
+import { sendingOffDeskLine, type CocoJoin } from "@/lib/hunter-outreach";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -958,6 +958,11 @@ function CompanyPanel({
               return;
             }
             if (!result.ok) {
+              const sendingOff = sendingOffDeskLine(result.error);
+              if (sendingOff) {
+                toast(sendingOff);
+                return;
+              }
               toast.error("Could not approve this letter to send.");
               return;
             }
