@@ -34,8 +34,21 @@ import {
   issueChrisGmailCsrf,
   previewDeskOutreach,
   sendDeskOutreach,
+  sendDeskOutreachAll,
   type ChrisGmailDeskStatus,
 } from "@/lib/desk-gmail";
+import {
+  LeadBulkBar,
+  LeadBulkCheckbox,
+  LeadBulkResult,
+  bulkSelectionState,
+  bulkSendChoice,
+  bulkSendableIds,
+  bulkToAddress,
+  selectedSendableIds,
+  toggleBulkSelectAll,
+  type BulkCard,
+} from "@/lib/desk-bulk-select";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { cardSource } from "@/lib/card-source";
 import { isContactReady } from "@/lib/hunter-cap";
@@ -132,6 +145,9 @@ function LeadsPage() {
   const [showWaiting, setShowWaiting] = useState(false);
   const [openId, setOpenId] = useState("");
   const [cocoById, setCocoById] = useState<Record<string, CocoJoin>>(loaded.coco ?? {});
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [bulkSending, setBulkSending] = useState(false);
+  const [bulkLines, setBulkLines] = useState<Record<string, { line: string; result: string; reason: string }>>({});
   const rowsRef = useRef<Company[]>([]);
   rowsRef.current = rows ?? [];
   const today = edmontonToday();
@@ -291,9 +307,40 @@ function LeadsPage() {
     localStorage.setItem(MORNING_LOCAL_KEY, String(count));
   }
 
+  async function sendSelected(ids: string[]) {
+    setBulkSending(true);
+    try {
+      const issued = await issueChrisGmailCsrf();
+      if (!issued.ok) {
+        toast.error(issued.error === "unauthorized" ? "Unauthorized" : "Could not send these letters.");
+        return;
+      }
+      const result = await sendDeskOutreachAll({ data: { cardIds: ids, csrfToken: issued.token } });
+      const lines: Record<string, { line: string; result: string; reason: string }> = {};
+      for (const item of result.results) lines[item.cardId] = { line: item.line, result: item.result, reason: item.reason };
+      setBulkLines((current) => ({ ...current, ...lines }));
+      if (result.notice) toast(result.notice);
+      if (result.stopReason === "reconnect") setGoogleConnected(false);
+      if (storage === "redis") {
+        const fresh = await getLeadsBook();
+        if (fresh.storage === "redis") {
+          setRows(fresh.book.companies);
+          useDesk.setState({ companies: fresh.book.companies });
+          setMorning(fresh.book.morning);
+          setMorningCount(fresh.book.morningCount);
+          setCocoById(fresh.coco ?? {});
+        }
+      }
+    } catch {
+      toast.error("Could not send these letters.");
+    } finally {
+      setBulkSending(false);
+    }
+  }
+
   return (
     <div className="grid gap-10">
-      <ChrisGmailStatus compact />
+      <ChrisGmailStatus compact onStatus={(status) => setGoogleConnected(status.state === "connected")} />
       <Section kicker="Leads">
         {expiredBook ? <ExpiredBookCounts counts={expiredBook} /> : null}
         <div className="grid gap-3 border border-line bg-paper p-4 md:grid-cols-2 xl:grid-cols-5">
@@ -442,6 +489,12 @@ function LeadsPage() {
             onCoco={(id, card) => setCocoById((current) => ({ ...current, [id]: card }))}
             onToggle={setOpenId}
             onMutate={mutate}
+            bulk={{
+              googleConnected,
+              sending: bulkSending,
+              results: bulkLines,
+              onSend: sendSelected,
+            }}
           />
         )}
       </Section>
@@ -480,6 +533,21 @@ function SortHeader({
   );
 }
 
+type BulkLine = { line: string; result: string; reason: string };
+
+function bulkCard(company: Company, coco: CocoJoin | undefined): BulkCard {
+  return {
+    id: company.id,
+    org: company.org,
+    email: company.email,
+    buyerName: company.buyerName,
+    cocoDraft: company.cocoDraft,
+    touch: coco?.touch ?? null,
+    subject: coco?.subject ?? "",
+    body: coco?.body ?? "",
+  };
+}
+
 function CompanyList({
   rows,
   openId,
@@ -489,6 +557,7 @@ function CompanyList({
   onCoco,
   onToggle,
   onMutate,
+  bulk,
 }: {
   rows: Array<{ company: Company; score: ReturnType<typeof scoreCompany> }>;
   openId: string;
@@ -498,8 +567,17 @@ function CompanyList({
   onCoco: (id: string, card: CocoJoin) => void;
   onToggle: (id: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
+  bulk?: {
+    googleConnected: boolean;
+    sending: boolean;
+    results: Record<string, BulkLine>;
+    onSend: (ids: string[]) => Promise<void>;
+  };
 }) {
   const [sort, setSort] = useState(DEFAULT_LEAD_SORT);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [confirming, setConfirming] = useState(false);
+  const sendingRef = useRef(false);
   const ordered = useMemo(() => {
     const sorted = sortLeadRows(rows, sort);
     return {
@@ -507,28 +585,87 @@ function CompanyList({
       research: sorted.filter(({ company }) => !isContactReady(company)),
     };
   }, [rows, sort]);
+  const cards = useMemo(
+    () => [...ordered.ready, ...ordered.research].map((row) => bulkCard(row.company, cocoById[row.company.id])),
+    [ordered, cocoById],
+  );
+  const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
+  const chosen = selectedSendableIds(sendableIds, selected);
+  const selection = bulkSelectionState(sendableIds.length, chosen.length);
+  const confirmItems = cards
+    .filter((card) => chosen.includes(card.id))
+    .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
+  function toggleOne(id: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const rowProps = {
+    openId,
+    threads,
+    today,
+    cocoById,
+    onCoco,
+    onToggle,
+    onMutate,
+    bulk,
+    selected,
+    onSelect: toggleOne,
+  };
   return (
-    <ul className="divide-y divide-line border-y border-line">
-      <li className="flex items-center gap-4 py-2 text-xs tracking-widest uppercase">
-        <span className="size-2.5 shrink-0" />
-        <SortHeader label="Company" column="company" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="min-w-0 flex-1" />
-        <SortHeader label="Place" column="place" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="hidden w-28 shrink-0 sm:block" />
-        <SortHeader label="Size" column="size" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="hidden w-24 shrink-0 sm:block" />
-        <SortHeader label="Score" column="score" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="w-14 shrink-0" align="right" />
-      </li>
-      {ordered.ready.length > 0 ? (
-        <li className="py-2 text-xs tracking-widest text-[#7A5B2B] uppercase">Contact-ready</li>
+    <div>
+      {bulk ? (
+        <LeadBulkBar
+          sendableCount={sendableIds.length}
+          selectedCount={chosen.length}
+          selection={selection}
+          googleConnected={bulk.googleConnected}
+          sending={bulk.sending}
+          confirming={confirming}
+          confirmItems={confirmItems}
+          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
+          onOpenConfirm={() => {
+            if (chosen.length > 0 && bulk.googleConnected) setConfirming(true);
+          }}
+          onConfirm={() => {
+            if (sendingRef.current || bulk.sending || confirmItems.length === 0) return;
+            sendingRef.current = true;
+            const ids = confirmItems.map((item) => item.id);
+            setConfirming(false);
+            setSelected(new Set());
+            void bulk.onSend(ids).finally(() => {
+              sendingRef.current = false;
+            });
+          }}
+          onCancel={() => setConfirming(false)}
+        />
       ) : null}
-      {ordered.ready.map((row) => (
-        <CompanyRow key={row.company.id} row={row} openId={openId} threads={threads} today={today} cocoById={cocoById} onCoco={onCoco} onToggle={onToggle} onMutate={onMutate} />
-      ))}
-      {ordered.research.length > 0 ? (
-        <li className="py-2 text-xs tracking-widest text-[#7A5B2B] uppercase">Research cards, no contact yet</li>
-      ) : null}
-      {ordered.research.map((row) => (
-        <CompanyRow key={row.company.id} row={row} openId={openId} threads={threads} today={today} cocoById={cocoById} onCoco={onCoco} onToggle={onToggle} onMutate={onMutate} />
-      ))}
-    </ul>
+      <ul className="divide-y divide-line border-y border-line">
+        <li className="flex items-center gap-4 py-2 text-xs tracking-widest uppercase">
+          {bulk ? <span className="size-4 shrink-0" /> : null}
+          <span className="size-2.5 shrink-0" />
+          <SortHeader label="Company" column="company" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="min-w-0 flex-1" />
+          <SortHeader label="Place" column="place" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="hidden w-28 shrink-0 sm:block" />
+          <SortHeader label="Size" column="size" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="hidden w-24 shrink-0 sm:block" />
+          <SortHeader label="Score" column="score" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="w-14 shrink-0" align="right" />
+        </li>
+        {ordered.ready.length > 0 ? (
+          <li className="py-2 text-xs tracking-widest text-[#7A5B2B] uppercase">Contact-ready</li>
+        ) : null}
+        {ordered.ready.map((row) => (
+          <CompanyRow key={row.company.id} row={row} {...rowProps} />
+        ))}
+        {ordered.research.length > 0 ? (
+          <li className="py-2 text-xs tracking-widest text-[#7A5B2B] uppercase">Research cards, no contact yet</li>
+        ) : null}
+        {ordered.research.map((row) => (
+          <CompanyRow key={row.company.id} row={row} {...rowProps} />
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -541,6 +678,9 @@ function CompanyRow({
   onCoco,
   onToggle,
   onMutate,
+  bulk,
+  selected,
+  onSelect,
 }: {
   row: { company: Company; score: ReturnType<typeof scoreCompany> };
   openId: string;
@@ -550,20 +690,42 @@ function CompanyRow({
   onCoco: (id: string, card: CocoJoin) => void;
   onToggle: (id: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
+  bulk?: {
+    googleConnected: boolean;
+    sending: boolean;
+    results: Record<string, BulkLine>;
+    onSend: (ids: string[]) => Promise<void>;
+  };
+  selected?: Set<string>;
+  onSelect?: (id: string) => void;
 }) {
   const { company, score } = row;
   const open = openId === company.id;
   const sendable = leadOnDesk(company, cocoById[company.id]?.blocked ?? []);
+  const card = bulkCard(company, cocoById[company.id]);
+  const choice = bulkSendChoice(card);
+  const bulkLine = bulk?.results[company.id];
   const rank = deskScoreRank({ company, score });
   const place = company.place?.trim() || company.city;
   return (
     <li>
-      <button
-        type="button"
-        className="flex w-full items-center gap-4 py-3 text-left"
-        aria-expanded={open}
-        onClick={() => onToggle(open ? "" : company.id)}
-      >
+      <div className="flex items-center gap-4 py-3">
+        {bulk && onSelect ? (
+          <LeadBulkCheckbox
+            id={company.id}
+            org={company.org}
+            sendable={choice.sendable}
+            reason={choice.reason}
+            checked={Boolean(selected?.has(company.id))}
+            onToggle={() => onSelect(company.id)}
+          />
+        ) : null}
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-4 text-left"
+          aria-expanded={open}
+          onClick={() => onToggle(open ? "" : company.id)}
+        >
         <span
           className={`size-2.5 shrink-0 rounded-full ${sendable ? "bg-ember" : "bg-line"}`}
           aria-label={sendable ? "Ready" : "Not ready"}
@@ -591,13 +753,18 @@ function CompanyRow({
               Cannot send yet. {reason}
             </span>
           ))}
+          {bulk && !choice.sendable ? (
+            <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">{choice.reason}</span>
+          ) : null}
+          {bulkLine ? <LeadBulkResult line={bulkLine.line} result={bulkLine.result} reason={bulkLine.reason} /> : null}
         </span>
         <span className="hidden w-28 shrink-0 text-sm text-shale sm:block">{place}</span>
         <span className="hidden w-24 shrink-0 text-sm text-shale sm:block">
           {company.sizeBand === "unknown" ? "not stated" : company.sizeBand}
         </span>
         <span className="w-14 shrink-0 text-right text-sm tabular-nums">{rank.value}</span>
-      </button>
+        </button>
+      </div>
       {open ? (
         <CompanyPanel
           company={company}

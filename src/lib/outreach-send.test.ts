@@ -32,6 +32,7 @@ import {
   humanSendCapKey,
   humanSendClaimKey,
   previewOutreach,
+  sendOutreachCurrent,
   sendOutreachNow,
   setHumanSendModeForTests,
 } from "./outreach-send.ts";
@@ -876,5 +877,52 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(sendSource.includes("ltrim"), false);
     assert.equal(sendSource.includes("reserveCounter"), true);
     assert.equal(sendSource.includes("rpush"), true);
+    const current = sendSource.slice(
+      sendSource.indexOf("export async function sendOutreachCurrent"),
+      sendSource.indexOf("export async function sendOutreachNow"),
+    );
+    assert.match(current, /previewOutreach\(/);
+    assert.match(current, /return sendOutreachNow\(/);
+    assert.equal(current.includes("sendRaw("), false);
+  });
+
+  test("sendOutreachCurrent sends the fresh preview and records that hash", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "current-preview" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const before = await previewOutreach(card.id, 1);
+    const mail = sender();
+    const logs = capture();
+    const result = await sendOutreachCurrent({
+      cardId: card.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    const duplicate = await sendOutreachCurrent({
+      cardId: card.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    logs.restore();
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.id, "m-1");
+    assert.equal(mail.sent.length, 1);
+    assert.equal(duplicate.reason, "already-sent");
+    assert.equal(duplicate.ok, false);
+    const sentLog = logs.lines
+      .map((line) => {
+        try {
+          return JSON.parse(line) as { card?: string; result?: string; contentHash?: string };
+        } catch {
+          return null;
+        }
+      })
+      .find((item) => item?.card === card.id && item.result === "sent");
+    assert.equal(sentLog?.contentHash, before.contentHash);
+    assert.match(mail.sent[0] ?? "", /Unsubscribe/);
   });
 });
