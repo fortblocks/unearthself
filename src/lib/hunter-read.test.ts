@@ -810,12 +810,14 @@ async function withBook(run: (companies: StoredCard[]) => Promise<void>) {
 }
 
 const CARD_KEYS = [
+  "briefSegment",
   "contactStatus",
   "domain",
   "filedOn",
   "fitBand",
   "org",
   "pipeline",
+  "profileHits",
   "queue",
   "reason",
   "score",
@@ -845,8 +847,12 @@ test("GET /api/hunter/read keeps the 40-card snapshot when no page params are se
     );
     assert.equal(body.cards[0]?.contactStatus, "contact-ready");
     assert.deepEqual(Object.keys(body.cards[0] ?? {}).sort(), CARD_KEYS);
+    const personal = ["buyerEmail", "buyerName", "buyerTitle", "email", "emailSource"];
+    const leaked = body.cards.flatMap((card) => personal.filter((key) => Object.hasOwn(card, key)));
+    assert.deepEqual(leaked, []);
     assert.equal(body.cards[0]?.email, undefined);
     assert.equal(JSON.stringify(body).includes("ada@"), false);
+    assert.equal(JSON.stringify(body).includes("Ada North"), false);
     assert.equal(JSON.stringify(body).includes(READ_TOKEN), false);
     const named = await readSnapshot({ view: "snapshot" });
     assert.deepEqual(await named.json(), body);
