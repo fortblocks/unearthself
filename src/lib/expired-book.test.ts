@@ -655,3 +655,24 @@ test("GET /api/hunter/read expiredBook is the whole book and counts only", async
     else process.env.HUNTER_READ_TOKEN = previous;
   }
 });
+
+test("a staff test card is left out of every expired book count", () => {
+  const live = verifiedApollo({ filedOn: TODAY });
+  const testCard = verifiedApollo({
+    filedOn: TODAY,
+    archivedOn: TODAY,
+    email: "staff-test@example.com",
+    isTestCard: true,
+  });
+  const counts = countExpiredBook([live, testCard], TODAY);
+  assert.deepEqual(counts, countExpiredBook([live], TODAY));
+  assert.equal(counts.expired, 1);
+  assert.equal(counts.verifiedEmail, 1);
+  assert.equal(counts.archived, 0);
+  assert.equal(countExpiredBook([testCard], TODAY).expired, 0);
+  const counted = countExpiredBook([{ ...testCard, isTestCard: false }], TODAY);
+  assert.equal(counted.expired, 1);
+  assert.equal(counted.verifiedEmail, 1);
+  assert.equal(counted.archived, 1);
+  assert.equal(counted.region.ca, 1);
+});

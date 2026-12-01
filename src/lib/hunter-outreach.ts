@@ -36,6 +36,7 @@ import {
   scoreCompany,
   type Company,
 } from "./lead-score.ts";
+import { isTestCard } from "./test-card.ts";
 
 export const HUNTER_OUTREACH_KEY = "unearth:hunter:outreach:v1";
 export const FROM_ADDRESS = "chris@badlandsbootcamp.com";
@@ -2184,8 +2185,19 @@ async function logWakeFailure(cardId: string, status: number, reason: "not-confi
   await noteCocoWakeFailure();
 }
 
-/** Wakes Coco with the card id only. The header name comes from COCO_DRAFT_WEBHOOK_HEADER. A missing setting makes no call. The card waits at pending. */
+async function staffTestCardBlocksWake(cardId: string) {
+  try {
+    const loaded = await loadBook();
+    const company = loaded.book.companies.find((item) => item.id === cardId);
+    return Boolean(company && isTestCard(company));
+  } catch {
+    return false;
+  }
+}
+
+/** Wakes Coco with the card id only. The header name comes from COCO_DRAFT_WEBHOOK_HEADER. A missing setting makes no call. The card waits at pending. A staff test card is not woken. */
 export async function wakeCocoDraft(cardId: string, fetchImpl?: WakeFetch) {
+  if (await staffTestCardBlocksWake(cardId)) return { called: false, status: 0 };
   try {
     await setCocoDraftStatus(cardId, "pending");
   } catch {

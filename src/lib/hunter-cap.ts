@@ -7,6 +7,7 @@
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import type { Company, EnrichmentState } from "./lead-score.ts";
+import { isTestCard } from "./test-card.ts";
 
 const ROLE_NAMES = new Set([
   "hr",
@@ -150,16 +151,19 @@ export function isContactReady(company: {
   return false;
 }
 
-/** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. */
+/** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. A staff test card does not count toward the daily cap. */
 export function contactReadyFiledToday(companies: Company[], today: string) {
-  return companies.filter((company) => company.filedOn === today && isContactReady(company)).length;
+  return companies.filter((company) => !isTestCard(company) && company.filedOn === today && isContactReady(company)).length;
 }
 
 export function countContactReadyGain(before: Company[], after: Company[]) {
-  const prior = new Map(before.map((company) => [company.domain, isContactReady(company)]));
+  const prior = new Map(
+    before.filter((company) => !isTestCard(company)).map((company) => [company.domain, isContactReady(company)]),
+  );
   const seen = new Set<string>();
   let gain = 0;
   for (const company of after) {
+    if (isTestCard(company)) continue;
     if (!company.domain || seen.has(company.domain)) continue;
     seen.add(company.domain);
     if (isContactReady(company) && !prior.get(company.domain)) gain += 1;

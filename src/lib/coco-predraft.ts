@@ -36,6 +36,7 @@ import {
   type DncEntry,
 } from "./hunter-phase.ts";
 import { leadOnDesk } from "./lead-card-view.ts";
+import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
 import { daysBetween, edmontonToday, type Company } from "./lead-score.ts";
@@ -259,8 +260,9 @@ export function countPredraftBook(
   dnc: DncEntry[],
   today: string,
 ): PredraftGateCounts {
+  const rows = companies.filter((company) => !isTestCard(company));
   const counts: PredraftGateCounts = {
-    predraftConsidered: companies.length,
+    predraftConsidered: rows.length,
     outsideLookback: 0,
     checked: 0,
     noScore: 0,
@@ -278,7 +280,7 @@ export function countPredraftBook(
     letterFailed: 0,
     voiceFailed: 0,
   };
-  for (const company of companies) {
+  for (const company of rows) {
     const gate = predraftBlock(company, records, dnc, today);
     if (gate) {
       counts[gate] += 1;
@@ -307,6 +309,7 @@ export function selectPredraftCompanies(
   return uniqueById(
     companies
       .filter((company) => {
+        if (isTestCard(company)) return false;
         if (!predraftCandidate(company, records, dnc, today) || !approvableLetter(company)) return false;
         if (isSourcedFact(company)) return true;
         return noHookSlotFilled();
@@ -325,6 +328,7 @@ export function selectNeedsResearchCompanies(
   return uniqueById(
     companies
       .filter((company) => {
+        if (isTestCard(company)) return false;
         if (!predraftCandidate(company, records, dnc, today)) return false;
         if (isSourcedFact(company)) return !approvableLetter(company);
         if (noHookSlotFilled() && approvableLetter(company)) return false;
@@ -341,6 +345,7 @@ function archerCandidate(
   today: string,
   retryMarked: boolean,
 ) {
+  if (isTestCard(company)) return false;
   if (!needsArcherResearch(company)) return false;
   const record = records.get(company.id) ?? null;
   if (record?.archerWokenAt || record?.researchedNoFact) return false;
@@ -413,7 +418,7 @@ export async function handoffEligibleCard(
   const loaded = await loadBook();
   if (loaded.storage !== "redis") return "unavailable";
   const company = loaded.book.companies.find((item) => item.id === cardId);
-  if (!company || !isSourcedFact(company)) return "ineligible";
+  if (!company || isTestCard(company) || !isSourcedFact(company)) return "ineligible";
   const dnc = await loadDoNotContact(redis);
   const records = await readOutreachMap(redis);
   const prior = records.get(company.id)?.drafts?.["1"];
@@ -455,6 +460,7 @@ async function promoteNoHookDrafts(
 ) {
   let woken = 0;
   for (const company of companies) {
+    if (isTestCard(company)) continue;
     if (!isSourcedFact(company)) continue;
     const draft = records.get(company.id)?.drafts?.["1"];
     if (draft?.noHook !== true || draft.sent) continue;
@@ -530,6 +536,8 @@ export async function predraftFiledLeads(options?: {
     if (waiting.length === 0) break;
     for (const company of waiting) {
       if (handled.has(company.id)) continue;
+      // Staff test cards stay out of the Coco wake. Archer has its own pass below.
+      if (isTestCard(company)) continue;
       const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
       if (!reserved.allowed) {
         stopped = "cap";
@@ -573,6 +581,7 @@ export async function predraftFiledLeads(options?: {
     const afterDrafts = await readOutreachMap(redis);
     const retryMarked = archerWebhookConfigured();
     for (const company of selectArcherCompanies(book.companies, afterDrafts, dnc, today, retryMarked)) {
+      if (isTestCard(company)) continue;
       if (!retryMarked) {
         const marked = await markNeedsResearch(company.id);
         if (marked) needsResearch.push(company.id);

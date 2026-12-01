@@ -16,6 +16,7 @@ import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
+import { isTestCard } from "./test-card.ts";
 
 export const SKIP_REASONS = [
   ["wrong-size", "Wrong size"],
@@ -73,6 +74,7 @@ export function storedJudgmentHides(company: { buyerJudgment?: unknown }) {
  * A send block from the outreach join does not remove the card. The card shows the reason instead.
  */
 export function leadOnDesk(company: Company, _blocked: readonly string[] = []) {
+  if (isTestCard(company)) return false;
   return leadInPhaseOne(company) && hasPublishedEmail(company) && emailableLead(company) && !storedJudgmentHides(company);
 }
 

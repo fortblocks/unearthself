@@ -6,6 +6,8 @@
  */
 
 import type { WakeFetch } from "./hunter-outreach.ts";
+import { loadBook } from "./leads-book.ts";
+import { isTestCard } from "./test-card.ts";
 
 export const ARCHER_WAKE_ENV = {
   url: "ARCHER_RESEARCH_WEBHOOK_URL",
@@ -28,8 +30,19 @@ export function archerWebhookConfigured() {
   return archerWebhookReady() !== null;
 }
 
-/** Wakes Archer with the card id only. A missing setting makes no call. */
+async function staffTestCard(cardId: string) {
+  try {
+    const loaded = await loadBook();
+    const company = loaded.book.companies.find((item) => item.id === cardId);
+    return Boolean(company && isTestCard(company));
+  } catch {
+    return false;
+  }
+}
+
+/** Wakes Archer with the card id only. A missing setting makes no call. A staff test card is not woken. */
 export async function wakeArcherResearch(cardId: string, fetchImpl?: WakeFetch) {
+  if (await staffTestCard(cardId)) return { called: false, status: 0 };
   const ready = archerWebhookReady();
   if (!ready) return { called: false, status: 0 };
   const call = fetchImpl ?? fetch;

@@ -5,6 +5,7 @@
  */
 
 import { daysBetween, normalizeDomain, type CardHook } from "./lead-score.ts";
+import { isTestCard } from "./test-card.ts";
 import { readXaiUsage, XAI_USD_TICKS } from "./xai-search.ts";
 import {
   HUNTER_ALARM_TIMEOUT_MS,
@@ -1049,6 +1050,7 @@ export type MethodStats = {
 
 export function methodStats(
   rows: {
+    isTestCard?: boolean;
     lineage?: { method?: string } | null;
     review?: ReviewState;
     pipeline?: PipelineMark;
@@ -1057,8 +1059,9 @@ export function methodStats(
   spentDollars: number | null,
   sampleFloor = HUNTER_SAMPLE_FLOOR,
 ): MethodStats[] {
+  const live = rows.filter((row) => !isTestCard(row));
   return findingMethods().map((method) => {
-    const mine = rows.filter((row) => {
+    const mine = live.filter((row) => {
       const recorded = row.lineage?.method ?? (row.source === "hunter" || row.source === "scout" ? HUNTER_METHOD_ID : "");
       return recorded === method.id;
     });

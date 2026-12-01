@@ -53,6 +53,7 @@ import {
   type CompanyStatus,
   type ScoreBreak,
 } from "@/lib/lead-score";
+import { isTestCard } from "@/lib/test-card";
 
 type DeskState = {
   lookingAs: Partner;
@@ -677,14 +678,15 @@ export function openPipeline(leads: Lead[]) {
 }
 
 export function companyStats(companies: Company[]) {
-  const scored = companies.map((c) => ({ c, s: scoreCompany(c) }));
+  const listed = companies.filter((company) => !isTestCard(company));
+  const scored = listed.map((c) => ({ c, s: scoreCompany(c) }));
   return {
-    list: companies.length,
+    list: listed.length,
     sendable: scored.filter(({ c, s }) => isSendable(c, s)).length,
-    sequence: companies.filter((c) => c.status === "sequence").length,
-    stopped: companies.filter((c) => c.status === "stopped").length,
+    sequence: listed.filter((c) => c.status === "sequence").length,
+    stopped: listed.filter((c) => c.status === "stopped").length,
     pursue: scored.filter(({ s }) => s.band === "pursue").length,
-    filed: companies.filter((c) => c.status === "filed").length,
+    filed: listed.filter((c) => c.status === "filed").length,
   };
 }
 

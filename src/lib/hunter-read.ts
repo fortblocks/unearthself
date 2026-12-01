@@ -17,6 +17,7 @@ import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, 
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
 import { briefSegmentFromQuery, briefSegmentLabel, loadHunterState } from "./leads-hunter.ts";
 import { countExpiredBook } from "./expired-book.ts";
+import { isTestCard } from "./test-card.ts";
 
 export { briefSegmentFromQuery };
 
@@ -273,6 +274,7 @@ function decodeSnapshotCursor(cursor: string) {
 function rankSnapshotCards(companies: Company[], date: string | null) {
   const ranked = companies
     .map((company, index) => ({ company, index }))
+    .filter(({ company }) => !isTestCard(company))
     .filter(({ company }) => company.source === "hunter" || company.source === "scout" || company.hunterScore != null);
   const filtered = date == null ? ranked : ranked.filter(({ company }) => shownFiledOn(company) === date);
   filtered.sort((a, b) => {
@@ -434,7 +436,7 @@ function readCardFields(company: Company) {
 
 /** Company rows dated today. Not the contact-ready counter. */
 function bookCardsOnDay(companies: Company[], today: string) {
-  return companies.filter((company) => company.filedOn === today || company.scoutBatch === today).length;
+  return companies.filter((company) => !isTestCard(company) && (company.filedOn === today || company.scoutBatch === today)).length;
 }
 
 function emptyCounts(): OutcomeCounts {
@@ -490,6 +492,7 @@ export function tallyOutcomeCards(cards: Company[], start: string, end: string) 
     pipeline: string;
   }[] = [];
   for (const card of cards) {
+    if (isTestCard(card)) continue;
     const filed = card.filedOn ?? "";
     const batch = card.scoutBatch ?? "";
     const on = /^\d{4}-\d{2}-\d{2}$/.test(filed) ? filed : /^\d{4}-\d{2}-\d{2}$/.test(batch) ? batch : "";
