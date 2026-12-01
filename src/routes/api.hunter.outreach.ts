@@ -25,6 +25,8 @@ import { handleOutreach } from "@/lib/hunter-outreach";
  * }
  * checked true means the Copy Humanizer pass is done and the card becomes checked.
  * Omit checked, or send false, and the card becomes drafted.
+ * Bots draft only. sent, followup_sent, send_approved, and send_withdrawn are refused.
+ * Chris sends from /admin.
  */
 export const Route = createFileRoute("/api/hunter/outreach")({
   server: {

@@ -143,7 +143,7 @@ De-duplication: a company already on the book by domain is updated, not filed tw
 - **Friday Digest.** Planned Friday commercial snapshot for Norah.
 - **Scribe.** Proposes a patch to these files after a partner meeting. A person merges.
 
-In the code, the first four write drafts from fixed templates in `bot-copy.ts` when a person clicks, and Send writes the thread and opens a mail draft, because Gmail is not connected. Morning Brief, Friday Digest, and Scribe have no scheduled job behind them. The page state for those seven is saved in the browser. Hunter's pause, last run, and daily counts are in Upstash. The live company list is `/admin/leads`. There is no separate tab for the nightly run.
+In the code, the first four write drafts from fixed templates in `bot-copy.ts` when a person clicks. Bots draft only. Chris sends from /admin. Morning Brief, Friday Digest, and Scribe have no scheduled job behind them. The page state for those seven is saved in the browser. Hunter's pause, last run, and daily counts are in Upstash. The live company list is `/admin/leads`. There is no separate tab for the nightly run.
 
 ### Hunter on the roster
 
@@ -379,6 +379,7 @@ Settings Chris has not set, with the defaults in code:
 
 ## Changelog
 
+- 1st December 2026. Bots draft only. A bearer write of sent, followup_sent, send_approved, or send_withdrawn is refused. Chris records a send from /admin.
 - 19th November 2026. Phase one hardening, per Chris. 48 is a ceiling. Working hours, the kill switch, the atomic lock, the do-not-contact list, response checks, alarms, the funnel, CASL and MX notes, card lineage, desk outcomes, and the fixture dry run are described above. The Hunter score is stored again. The Partner column stays off. No booking-link service. Monthly strategy stays self-executing, with Rex overseeing. Not deployed. The same day, after review: every fetched page is checked, permanent do-not-contact entries do not expire, the desk saves one card at a time, a run saves after each pass and keeps a pause, xAI ticks are read at the published rate, and alarms from the last 24 hours are kept for Rex. `HUNTER_ALARM_WEBHOOK_URL` is unset.
 
 - 18th November 2026. Spec opened from Chris's call. Not built.

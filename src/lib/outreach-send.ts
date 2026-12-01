@@ -1,6 +1,7 @@
 /**
- * The only path that sends an outreach letter.
- * Bots still record events through POST /api/hunter/outreach. They do not send.
+ * The only path that sends an outreach letter and records that send.
+ * Bots draft only through POST /api/hunter/outreach. They do not record a send.
+ * Chris sends from /admin.
  * HUMAN_SEND_MODE is test-only. Only chris@unearthself.xyz can receive.
  * Switching to live is a separate change. OUTREACH_SEND_ENABLED stays off and is not this switch.
  * Chris's Google sign-in (the GmailSender) is added in a later change. This file never calls a mail host.

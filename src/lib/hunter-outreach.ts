@@ -4,6 +4,7 @@
  * Unsubscribe links are signed with a key derived from HUNTER_WRITE_TOKEN.
  * HUNTER_UNSUBSCRIBE_KEY_RING verifies links signed by a previous token for 60 days after that token was retired.
  * HUNTER_WRITE_TOKEN_PREVIOUS is not a verification key.
+ * A bearer token can draft. It cannot record a send. Chris records a send from /admin.
  */
 
 import { createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -66,6 +67,12 @@ const EVENT_TYPES = [
   "send_withdrawn",
 ] as const;
 type EventType = (typeof EVENT_TYPES)[number];
+
+/** Statuses a bearer token must not record. Chris's dashboard send records these. */
+export const BOT_CANNOT_RECORD_SEND = ["sent", "followup_sent", "send_approved", "send_withdrawn"] as const;
+
+/** Body of the 403 a bot gets when it posts one of those statuses. */
+export const BOT_SEND_RECORD_ERROR = "Sends are recorded only by Chris's dashboard send.";
 
 const REPLY_TYPES = ["positive", "neutral", "negative", "auto_reply", "referral"] as const;
 type ReplyType = (typeof REPLY_TYPES)[number];
@@ -1598,6 +1605,9 @@ export async function handleOutreach(request: Request) {
       eventId = logSafe(row.eventId);
       cardId = logSafe(row.cardId);
       type = logSafe(row.type);
+      if (typeof row.type === "string" && (BOT_CANNOT_RECORD_SEND as readonly string[]).includes(row.type)) {
+        return finish(403, { error: BOT_SEND_RECORD_ERROR });
+      }
     }
     const parsed = parseEvent(payload, Date.now());
     if (!parsed.ok) {
