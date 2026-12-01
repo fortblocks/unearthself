@@ -5,8 +5,7 @@
  */
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
-import { cardHasNothingSourced } from "./coco-draft.ts";
-import { cocoLetter, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
@@ -46,6 +45,10 @@ export function predraftCounterKey(today: string) {
   return `unearth:coco:predraft:v1:${today}`;
 }
 
+/**
+ * Shared eligibility for a site predraft and for Needs research.
+ * Drafting and the wake also require isSourcedFact. Needs research keeps every other candidate.
+ */
 function predraftCandidate(
   company: Company,
   records: ReadonlyMap<string, OutreachRecord>,
@@ -66,16 +69,22 @@ function predraftCandidate(
   return true;
 }
 
-/**
- * A letter the site may file. It needs a real sourced fact and the same voice check Approve wording uses.
- * No hook, no dated signal, and nothing else sourced means skip. A composed sentence is not a source.
- */
-export function approvableLetter(company: Company) {
-  if (cardHasNothingSourced(company)) return null;
-  const letter = cocoLetter(company);
+function voiceCheckedLetter(company: Company, letter: { subject: string; body: string } | null) {
   if (!letter) return null;
   if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
   return letter;
+}
+
+/**
+ * A letter the site may file. It uses the same sourced-fact rule as cleanup and the wake.
+ * A description, a website line, markup, or an org/industry/place sentence is not enough.
+ * Colour from a description is kept only when the voice check still passes.
+ */
+export function approvableLetter(company: Company) {
+  if (!isSourcedFact(company)) return null;
+  const coloured = voiceCheckedLetter(company, cocoLetter(company));
+  if (coloured) return coloured;
+  return voiceCheckedLetter(company, cocoLetter(company, { colour: false }));
 }
 
 export function selectPredraftCompanies(
@@ -85,7 +94,7 @@ export function selectPredraftCompanies(
   today: string,
 ) {
   return companies
-    .filter((company) => predraftCandidate(company, records, dnc, today) && approvableLetter(company))
+    .filter((company) => predraftCandidate(company, records, dnc, today) && isSourcedFact(company) && approvableLetter(company))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -199,6 +208,7 @@ export async function predraftFiledLeads(options?: {
         continue;
       }
       drafted.push(company.id);
+      if (!isSourcedFact(company)) continue;
       await wakeCocoDraft(company.id, options?.fetchImpl);
     }
   }
