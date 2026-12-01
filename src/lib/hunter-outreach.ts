@@ -469,9 +469,11 @@ export function sendingOffDeskLine(error: string): string | null {
   return "Sending is off. Nothing was sent.";
 }
 
-/** The footer stored on a send. Returns null while sending is disabled, or when the body contains the placeholder. */
-export function withOutreachFooter(body: string, link: string): string | null {
-  if (outreachFooterError(body)) return null;
+/**
+ * The letter plus the HTML footer and the plain-text footer.
+ * Does not read OUTREACH_SEND_ENABLED. Approve-to-send still goes through withOutreachFooter.
+ */
+export function composeLetterWithFooter(body: string, link: string): string | null {
   const choice = effectiveBadlandsChoice();
   const letter = letterWithoutUnsubscribe(body, link);
   const html = unsubscribeHtml(link, choice);
@@ -494,6 +496,12 @@ export function withOutreachFooter(body: string, link: string): string | null {
   if (choice === "A" && !text.includes(`${OUTREACH_FOOTER_SITE_URL}\n${BADLANDS_BUSINESS_LINE}\n${OUTREACH_EMAIL_ADDRESS}\n`)) return null;
   if (choice !== "A" && next.includes(BADLANDS_BUSINESS_LINE)) return null;
   return next;
+}
+
+/** The footer stored on a send. Returns null while sending is disabled, or when the body contains the placeholder. */
+export function withOutreachFooter(body: string, link: string): string | null {
+  if (outreachFooterError(body)) return null;
+  return composeLetterWithFooter(body, link);
 }
 
 /** Muted card preview. Plain text for choice A, with no HTML anchor. */
@@ -583,6 +591,33 @@ export function letterWithoutUnsubscribe(body: string, link: string | null) {
   next = next.split(previousPlain).join("");
   const retired = next.indexOf(RETIRED_SENDER_LINE);
   if (retired >= 0) next = next.slice(0, retired);
+  return next.replace(/[ \t]+$/g, "").replace(/\n{3,}/g, "\n\n").replace(/\s+$/g, "");
+}
+
+const CLIENT_FOOTER_MARKERS = [
+  OUTREACH_SIGNATORY_NAME,
+  OUTREACH_SOLICITATION_LINE,
+  UNSUBSCRIBE_NOTICE,
+  "Don't want these emails?",
+  RETIRED_SENDER_LINE,
+];
+
+/**
+ * The stored letter with any footer removed.
+ * letterWithoutUnsubscribe drops a canonical footer. A client-written opt-out that still
+ * carries a footer marker is cut at that marker. The server footer is appended afterwards.
+ */
+export function letterBodyForSend(body: string, link: string | null) {
+  let next = letterWithoutUnsubscribe(body, link);
+  const markers = [...CLIENT_FOOTER_MARKERS];
+  if (link) markers.push(link);
+  let cut = -1;
+  for (const marker of markers) {
+    if (!marker) continue;
+    const at = next.indexOf(marker);
+    if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+  }
+  if (cut >= 0) next = next.slice(0, cut);
   return next.replace(/[ \t]+$/g, "").replace(/\n{3,}/g, "\n\n").replace(/\s+$/g, "");
 }
 
@@ -805,7 +840,7 @@ export async function readOutreachMap(redis: LeadsRedis): Promise<Map<string, Ou
   return map;
 }
 
-async function readOutreachRecord(redis: LeadsRedis, cardId: string): Promise<OutreachRecord | null> {
+export async function readOutreachRecord(redis: LeadsRedis, cardId: string): Promise<OutreachRecord | null> {
   if (!redis.hget) {
     const map = await readOutreachMap(redis);
     return map.get(cardId) ?? null;
@@ -1365,6 +1400,65 @@ async function applyEvent(
   return { ok: true, duplicate: false, record, lift: true };
 }
 
+const SEND_SLUG = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Records a human send that already left Chris's mailbox.
+ * sent for touch 1, followup_sent after that. The Gmail id and thread id are stored on the event.
+ */
+export async function recordHumanOutreachSend(input: {
+  redis: LeadsRedis;
+  company: Company;
+  touch: number;
+  subject: string;
+  body: string;
+  messageId: string;
+  threadId: string;
+}): Promise<{ ok: true; record: OutreachRecord } | { ok: false; error: string }> {
+  const dnc = await loadDoNotContact(input.redis);
+  const outcome = await withOutreachLock(input.redis, input.company.id, async () => {
+    const existing = await readOutreachRecord(input.redis, input.company.id);
+    const record = existing ?? { cardId: input.company.id, touches: 0, events: [] };
+    const key = touchKey(input.touch);
+    const draft = record.drafts?.[key];
+    const experimentId =
+      draft?.experimentId && SEND_SLUG.test(draft.experimentId) && draft.experimentId.length <= 64
+        ? draft.experimentId
+        : "human-send";
+    const variantId =
+      draft?.variantId && SEND_SLUG.test(draft.variantId) && draft.variantId.length <= 64 ? draft.variantId : "desk";
+    const event: ParsedEvent = {
+      eventId: randomUUID(),
+      cardId: input.company.id,
+      type: input.touch === 1 ? "sent" : "followup_sent",
+      at: new Date().toISOString(),
+      touch: input.touch,
+      threadId: input.threadId,
+      messageId: input.messageId,
+      fromAddress: FROM_ADDRESS,
+      subject: input.subject,
+      body: input.body,
+    };
+    if (input.touch === 1) {
+      event.experimentId = experimentId;
+      event.variantId = variantId;
+      event.consentBasis = input.company.contactSource === "Apollo" ? "apollo-decision-5" : "public-page";
+      event.emailSource = input.company.emailSource;
+    }
+    return applyEvent(input.redis, input.company, existing, event, dnc);
+  });
+  if (!outcome) return { ok: false, error: "lock" };
+  if (!outcome.ok) return { ok: false, error: outcome.error };
+  if (outcome.lift) {
+    try {
+      await persistLift(input.company.id, outcome.record);
+    } catch {
+      console.error("[outreach] pipeline lift was not saved");
+    }
+  }
+  return { ok: true, record: outcome.record };
+}
+
 async function applyCocoEvent(
   redis: LeadsRedis,
   company: Company,
@@ -1870,6 +1964,10 @@ const BLOCK_COPY: Record<string, string> = {
   "no-unsubscribe-link": "The unsubscribe link is not available.",
 };
 
+export function cocoBlockCopy(rule: string) {
+  return BLOCK_COPY[rule] ?? rule;
+}
+
 /** Block copy that means the card cannot be emailed. Do-not-contact and a bounce are only known after the outreach join. */
 export const SEND_IMPOSSIBLE_COPY = [
   "do-not-contact",
@@ -2010,7 +2108,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   };
 }
 
-function qualifyingFailures(company: Company, record: OutreachRecord | null, dnc: DncEntry[], today: string): SkipRule[] {
+export function qualifyingFailures(company: Company, record: OutreachRecord | null, dnc: DncEntry[], today: string): SkipRule[] {
   const failed: SkipRule[] = [];
   if (!isContactReady(company)) failed.push("contact-ready");
   if (company.review !== "approved") failed.push("review");

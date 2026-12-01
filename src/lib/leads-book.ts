@@ -139,6 +139,8 @@ export type LeadsRedis = {
   lpush: (key: string, value: unknown) => Promise<unknown>;
   ltrim: (key: string, start: number, stop: number) => Promise<unknown>;
   lrange: (key: string, start: number, stop: number) => Promise<unknown[]>;
+  /** Append-only send log. Callers pass one string. */
+  rpush?: (key: string, value: string) => Promise<unknown>;
 };
 
 let testRedis: LeadsRedis | null = null;

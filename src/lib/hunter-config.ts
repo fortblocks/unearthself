@@ -126,6 +126,24 @@ export const HUNTER_ALARM_KEY = "unearth:hunter:alarms:v1";
 /** A run writes this when it starts and removes it when it finishes. A kill leaves it behind. */
 export const HUNTER_RUN_OPEN_KEY = "unearth:hunter:run-open:v1";
 
+/**
+ * Human sends in one America/Edmonton day.
+ * 48 matches the contact-ready card ceiling. A send reserves this with reserveCounter.
+ */
+export const HUMAN_SEND_DAILY_CAP = HUNTER_DAILY_CARD_TARGET;
+
+/** Append-only send log. Writers use RPUSH. Nothing in the app trims or deletes this list. */
+export const HUMAN_SEND_LOG_KEY = "unearth:hunter:send-log:v1";
+
+/** When this key is set to anything other than an explicit off, human sends stop. */
+export const HUMAN_SEND_HALT_KEY = "unearth:hunter:send-halt:v1";
+
+/** Idempotency claim. One key per card and touch, taken with SET NX. */
+export const HUMAN_SEND_CLAIM_PREFIX = "unearth:hunter:send-idem:v1:";
+
+/** Daily send counter. The suffix is the America/Edmonton date. */
+export const HUMAN_SEND_CAP_PREFIX = "unearth:hunter:send:v1:";
+
 /** Alarm delivery order. Webhook URLs stay unset until deploy. */
 export const HUNTER_ALARM_PRIMARY = "Rex";
 export const HUNTER_ALARM_COPIES = ["Bo", "Derek"] as const;
@@ -135,7 +153,8 @@ export const HUNTER_MONTHLY_DOLLAR_CAP_DEFAULT = 60;
 
 /**
  * Keys a book reset is allowed to replace.
- * The do-not-contact list and the outreach hash (unearth:hunter:outreach:v1) are not among them.
+ * The do-not-contact list, the outreach hash (unearth:hunter:outreach:v1),
+ * and the human send log (unearth:hunter:send-log:v1) are not among them.
  */
 export const HUNTER_RESET_KEYS = ["unearth:leads:v1", "unearth:hunter:v1"] as const;
 
