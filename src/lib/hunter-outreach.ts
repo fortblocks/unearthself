@@ -22,12 +22,13 @@ import {
   greetingNameCheck,
   isSourcedFact,
   letterSpecifics,
+  letterVoiceReference,
   NEEDS_RESEARCH_REASON,
   noHookLetterReference,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
-import { humanizerCheck } from "./humanizer.ts";
+import { humanizerCheck, type LetterReference } from "./humanizer.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
   edmontonToday,
@@ -1886,6 +1887,8 @@ export type CocoJoin = {
   letterHook?: string;
   /** Clean signal note. The letter has to contain this, or the hook, when it is set. */
   letterSignal?: string;
+  /** Set for a no-hook letter. The desk checks this sentence instead of a hook. */
+  voiceReference?: LetterReference;
 };
 
 function shownDraftSources(draft: OutreachDraft | undefined): DraftSource[] {
@@ -1920,7 +1923,9 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const shownSubject = subject;
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
-  const voice = humanizerCheck(shownSubject, body, specifics);
+  const reference = letterVoiceReference(company, draft);
+  const voice = humanizerCheck(shownSubject, body, reference);
+  const voiceReference = "hookText" in reference ? undefined : reference;
   const letterCheck = hasDraft ? draftRejectionCheck(shownSubject, body, company.org) : null;
   const greetingNote = body.startsWith("Hello,") ? "No usable first name. The greeting is Hello." : "";
   const wordingNote = !hasDraft
@@ -1967,6 +1972,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     greetingNote,
     letterHook: specifics.hookText,
     letterSignal: specifics.signalNote,
+    voiceReference,
   };
 }
 
@@ -2698,7 +2704,11 @@ export async function saveCocoDraftEdit(input: {
     const drafts = { ...(record.drafts ?? {}) };
     const loaded = await loadBook();
     const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
-    const voice = humanizerCheck(input.subject, ensured.body, company ? letterSpecifics(company) : undefined);
+    const voice = humanizerCheck(
+      input.subject,
+      ensured.body,
+      company ? letterVoiceReference(company, draft) : undefined,
+    );
     drafts[key] = {
       ...draft,
       editedSubject: input.subject,
@@ -2737,7 +2747,10 @@ export async function approveWording(input: {
   const rejected = draftRejectionCheck(input.subject, input.body, company.org);
   if (rejected) return { ok: false, error: rejected };
   if (greetingNameCheck(input.body)) return { ok: false, error: "greeting-name" };
-  const voice = humanizerCheck(input.subject, input.body, letterSpecifics(company));
+  const existing = await readOutreachRecord(redis, company.id);
+  const readyTouch = nextTouchNumber(existing);
+  const readyDraft = readyTouch != null ? existing?.drafts?.[touchKey(readyTouch)] : undefined;
+  const voice = humanizerCheck(input.subject, input.body, letterVoiceReference(company, readyDraft));
   if (!voice.pass) return { ok: false, error: "humanizer", reasons: voice.notes };
   const dnc = await loadDoNotContact(redis);
   let outcome: ApplyResult | null = null;

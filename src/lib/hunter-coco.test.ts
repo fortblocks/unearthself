@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { draftFor } from "./bot-copy.ts";
 import {
@@ -14,6 +16,7 @@ import {
   isCodeLikeFact,
   isSourcedFact,
   letterSpecifics,
+  letterVoiceReference,
   noHookLetter,
   noHookLetterReference,
   renderCocoLetter,
@@ -59,6 +62,7 @@ import {
 import { mergeHunterCompanies, spendCounterKey } from "./hunter-phase.ts";
 import { hunterCardWhy } from "./leads-hunter.ts";
 import { LEADS_KEY, emptyBook, saveBook, upsertCompany, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
+import { LeadCardActions } from "./lead-card-view.ts";
 import { draftProblems, letterForWordCount, refreshUnsentDrafts, wordCount } from "./lead-copy.ts";
 import { edmontonToday, ingestWhy, type Company } from "./lead-score.ts";
 
@@ -2664,5 +2668,177 @@ Founding Partner`,
     assert.equal(wakes, 2);
     const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
     assert.notEqual(after?.companies.find((item) => item.id === "no-hook-draft")?.cocoDraft, "checked");
+  });
+
+  test("a correct no-hook letter passes approve, the desk edit, and Coco's drafted card", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({
+      id: "no-hook-approve",
+      hook: undefined,
+      signals: [],
+      facts: [],
+      buyerName: "Ada North",
+      industry: "energy",
+      review: "unreviewed",
+    });
+    assert.equal(isSourcedFact(card), false);
+    assert.equal("hookText" in letterVoiceReference(card), false);
+    const draft = noHookLetter(card);
+    assert.ok(draft);
+    await seed(redis, [card]);
+    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    const posted = await post(letter(card.id, "drafted", { subject: draft.subject, body: draft.body }));
+    assert.equal(posted.status, 200);
+    const view = await readCocoCard(card.id);
+    assert.ok(view);
+    assert.equal(view.humanizerPass, true);
+    assert.equal(view.canApproveWording, true);
+    assert.equal(view.voiceReference?.sourcedFact, "Northwind Example is an energy company");
+    const html = renderToStaticMarkup(
+      createElement(LeadCardActions, { cardId: card.id, coco: view, subject: view.subject, body: view.body }),
+    );
+    assert.equal(html.includes('data-humanizer="fail"'), false);
+    assert.equal(html.includes(">Approve to send<"), true);
+    const edited = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: view.subject, body: view.body });
+    assert.equal(edited.ok, true);
+    const saved = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+      drafts?: { "1"?: { humanizerPass?: boolean } };
+      touches?: number;
+      firstSentAt?: string;
+    };
+    assert.equal(saved.drafts?.["1"]?.humanizerPass, true);
+    const approved = await approveWording({ cardId: card.id, subject: view.subject, body: view.body });
+    assert.equal(approved.ok, true);
+    const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+      touches?: number;
+      firstSentAt?: string;
+      sendApproved?: { subject?: string };
+    };
+    assert.equal(after.touches ?? 0, 0);
+    assert.equal(after.firstSentAt, undefined);
+    assert.equal(typeof after.sendApproved?.subject, "string");
+    const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    assert.notEqual(book?.companies.find((item) => item.id === card.id)?.cocoDraft, "checked");
+  });
+
+  test("a hooked letter with its hook removed still fails the humanizer", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({
+      id: "hook-kept",
+      buyerName: "Ada North",
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      hook: {
+        text: "The about page names a leadership offsite.",
+        sourceUrl: "https://northwind.example/about",
+        sourceDate: "2026-11-01",
+        kind: "offsite",
+      },
+    });
+    assert.equal(isSourcedFact(card), true);
+    const reference = letterVoiceReference(card);
+    const hookText = "hookText" in reference ? reference.hookText : "";
+    assert.equal(hookText, "The about page names a leadership offsite");
+    const draft = cocoLetter(card);
+    assert.ok(draft);
+    assert.equal(draft.body.includes(hookText), true);
+    const stripped = draft.body.replace(hookText, "Teams do their best work when they can talk.");
+    assert.equal(stripped.includes(hookText), false);
+    await seed(redis, [card]);
+    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    const posted = await post(letter(card.id, "drafted", { subject: draft.subject, body: stripped }));
+    assert.equal(posted.status, 200);
+    const view = await readCocoCard(card.id);
+    assert.equal(view?.humanizerPass, false);
+    assert.equal(view?.canApproveWording, false);
+    assert.equal(view?.voiceReference, undefined);
+    assert.equal((view?.humanizerNotes ?? []).some((note) => note.includes("specific reference")), true);
+    const link = unsubscribeUrl(card.id);
+    assert.ok(link);
+    const refused = await approveWording({ cardId: card.id, subject: draft.subject, body: `${stripped}\n\n${unsubscribeBlock(link)}` });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.error, "humanizer");
+    const edited = await saveCocoDraftEdit({
+      cardId: card.id,
+      touch: 1,
+      subject: draft.subject,
+      body: `${stripped}\n\n${unsubscribeBlock(link)}`,
+    });
+    assert.equal(edited.ok, true);
+    const saved = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+      drafts?: { "1"?: { humanizerPass?: boolean } };
+    };
+    assert.equal(saved.drafts?.["1"]?.humanizerPass, false);
+    const intact = await approveWording({
+      cardId: card.id,
+      subject: draft.subject,
+      body: `${draft.body}\n\n${unsubscribeBlock(link)}`,
+    });
+    assert.equal(intact.ok, true);
+  });
+
+  test("an empty no-hook slot keeps the hooked humanizer check", async () => {
+    setNoHookSlotForTests({ template: null, fallback: null });
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const unsourced = company({
+      id: "slot-empty",
+      hook: undefined,
+      signals: [],
+      facts: [],
+      buyerName: "Ada North",
+      industry: "energy",
+    });
+    const filled = noHookLetter(company({ ...unsourced, id: "slot-filled-preview" }));
+    assert.equal(filled, null);
+    const body = NO_HOOK_TEMPLATE.replace("Hi {first_name},", "Hi Ada,").replaceAll("{company}", unsourced.org).replaceAll(
+      "{company_reason}",
+      "an energy company",
+    );
+    const emptyReference = letterVoiceReference(unsourced);
+    assert.equal("hookText" in emptyReference ? emptyReference.hookText : "missing", "");
+    assert.equal(emptyReference.sourcedFact.includes("in "), true);
+    await seed(redis, [unsourced]);
+    assert.equal((await approveAndQueueForCoco({ cardId: unsourced.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    const posted = await post(letter(unsourced.id, "drafted", { subject: cocoLetterSubject(unsourced.org), body }));
+    assert.equal(posted.status, 200);
+    const view = await readCocoCard(unsourced.id);
+    assert.equal(view?.humanizerPass, false);
+    assert.equal(view?.canApproveWording, false);
+    assert.equal(view?.voiceReference, undefined);
+    const link = unsubscribeUrl(unsourced.id);
+    assert.ok(link);
+    const refused = await approveWording({
+      cardId: unsourced.id,
+      subject: cocoLetterSubject(unsourced.org),
+      body: `${body}\n\n${unsubscribeBlock(link)}`,
+    });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.error, "humanizer");
+    const hooked = company({
+      id: "slot-empty-hook",
+      buyerName: "Ada North",
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      hook: {
+        text: "The about page names a leadership offsite.",
+        sourceUrl: "https://northwind.example/about",
+        sourceDate: "2026-11-01",
+        kind: "offsite",
+      },
+    });
+    const hookedLetter = cocoLetter(hooked);
+    assert.ok(hookedLetter);
+    await seed(redis, [hooked]);
+    assert.equal(await storeBackgroundDraft({ company: hooked, subject: hookedLetter.subject, body: hookedLetter.body }), "ready");
+    const approved = await approveWording({
+      cardId: hooked.id,
+      subject: hookedLetter.subject,
+      body: `${hookedLetter.body}\n\n${unsubscribeBlock(unsubscribeUrl(hooked.id) ?? "")}`,
+    });
+    assert.equal(approved.ok, true);
+    assert.equal(isSourcedFact(hooked), true);
+    const hookedReference = letterVoiceReference(hooked);
+    assert.equal("hookText" in hookedReference ? hookedReference.hookText : "", "The about page names a leadership offsite");
   });
 });

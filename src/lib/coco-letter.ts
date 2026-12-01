@@ -1,4 +1,4 @@
-import { noHookFallback, noHookTemplate } from "./coco-no-hook.ts";
+import { noHookFallback, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -486,6 +486,16 @@ export function noHookLetterReference(company: Company): { sourcedFact: string }
   const reason = noHookCompanyReason(company);
   if (!reason) return { sourcedFact: `the ${companyName} team` };
   return { sourcedFact: `${companyName} is ${reason}` };
+}
+
+/**
+ * The reference passed to humanizerCheck.
+ * A stored no-hook draft uses the company sentence. So does an unsourced card while the slot is filled.
+ * A hooked card is checked against its own hook or signal. An empty slot leaves that check as it is.
+ */
+export function letterVoiceReference(company: Company, draft?: { noHook?: boolean } | null) {
+  if (draft?.noHook === true || (!isSourcedFact(company) && noHookSlotFilled())) return noHookLetterReference(company);
+  return letterSpecifics(company);
 }
 
 function applyNoHookSlots(body: string, company: Company, reason: string) {
