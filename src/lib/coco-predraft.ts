@@ -5,12 +5,14 @@
  */
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
+import { cardHasNothingSourced } from "./coco-draft.ts";
 import { cocoLetter, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
   COCO_PREDRAFT_BY,
   clearLeakedDrafts,
+  clearUnsourcedSitePredrafts,
   cocoBlockReasons,
   markNeedsResearch,
   readOutreachMap,
@@ -64,8 +66,12 @@ function predraftCandidate(
   return true;
 }
 
-/** A letter Coco may file. It has to pass the same voice check Approve wording uses. */
+/**
+ * A letter the site may file. It needs a real sourced fact and the same voice check Approve wording uses.
+ * No hook, no dated signal, and nothing else sourced means skip. A composed sentence is not a source.
+ */
 export function approvableLetter(company: Company) {
+  if (cardHasNothingSourced(company)) return null;
   const letter = cocoLetter(company);
   if (!letter) return null;
   if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
@@ -136,6 +142,7 @@ export async function predraftFiledLeads(options?: {
   if (!redis) return empty;
   const today = options?.today ?? edmontonToday();
   await clearLeakedDrafts();
+  await clearUnsourcedSitePredrafts();
   let spent: number | null = null;
   try {
     spent = await spentDollars(redis, today.slice(0, 7));

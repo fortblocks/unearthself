@@ -55,20 +55,71 @@ export function cleanLetterReason(text: string) {
   return text.replace(/\u2014/g, ",").replace(/\s+/g, " ").trim().replace(/[.!?]+$/g, "");
 }
 
+const SOURCE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Scraped page code is not a fact. HTML, JS, CSS, and code-like scraps never go in a letter.
+ * Ordinary prose, including a sentence with one pair of parentheses, is not code.
+ */
+const CODE_LIKE: RegExp[] = [
+  /<\/?[a-z!][^>\n]{0,200}>/i,
+  /<\/?[a-z!][\w:-]*/i,
+  /&(?:[a-z]{2,12}|#\d{1,7});/i,
+  /=>/,
+  /\bfunction\s*(?:[A-Za-z_$][\w$]*\s*)?\(/i,
+  /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=/,
+  /\b(?:document|window)\s*\.\s*[A-Za-z_$]/,
+  /\b(?:querySelector|addEventListener|getElementById)\b/,
+  /<\?/,
+  /\{[{%]|%\}/,
+  /\b(?:class|style)\s*=/i,
+  /[.#][\w-]*\s*\{/,
+  /(?:^|[;{}\s])[\w-]+\s*:\s*(?:#[0-9a-f]{3,8}|\d+(?:px|em|rem|%|vh|vw)?)\s*;/i,
+];
+
+export function isCodeLikeFact(text: string) {
+  const raw = text.trim();
+  if (!raw) return false;
+  if (CODE_LIKE.some((pattern) => pattern.test(raw))) return true;
+  if ((raw.match(/[{}]/g)?.length ?? 0) >= 2) return true;
+  return /[{};]\s*[{};]/.test(raw);
+}
+
 /**
  * The only company-specific lines a letter may use.
- * A verified hook has text, a source URL, and a source date. Otherwise the latest signal note.
- * With neither, the letter may quote a description, a website line, the industry, or the place.
+ * A verified hook has text, an http source URL, and a YYYY-MM-DD source date.
+ * Otherwise the latest dated signal, which also needs an http source URL.
+ * Markup and code never count. With neither, the letter may quote a description, a website line, the industry, or the place.
  * The card's why field is never a reason.
  */
 export function letterSpecifics(company: Company): { hookText: string; signalNote: string; sourcedFact: string } {
-  const hook = company.hook;
-  const rawHook = hook?.text?.trim() && hook.sourceUrl?.trim() && hook.sourceDate?.trim() ? hook.text : "";
-  const rawSignal = [...(company.signals ?? [])].reverse().find((item) => item.note?.trim())?.note ?? "";
-  const hookText = usableQuote(rawHook, company);
-  const signalNote = usableQuote(rawSignal, company);
+  const hookText = usableQuote(verifiedHookText(company), company);
+  const signalNote = usableQuote(datedSignalNote(company), company);
   const sourcedFact = hookText || signalNote || descriptionQuote(company) || composedFact(company);
   return { hookText, signalNote, sourcedFact };
+}
+
+function verifiedHookText(company: Company) {
+  const hook = company.hook;
+  const text = hook?.text?.trim() ?? "";
+  const url = hook?.sourceUrl?.trim() ?? "";
+  const date = hook?.sourceDate?.trim() ?? "";
+  if (!text || !SOURCE_DATE.test(date) || !/^https?:\/\//i.test(url)) return "";
+  return text;
+}
+
+/** The latest signal that has a note, a real date, and a page URL. An undated note is not a source. */
+function datedSignalNote(company: Company) {
+  const signals = company.signals ?? [];
+  for (let index = signals.length - 1; index >= 0; index -= 1) {
+    const item = signals[index];
+    const note = item?.note?.trim() ?? "";
+    const date = item?.date?.trim() ?? "";
+    const url = item?.sourceUrl?.trim() ?? "";
+    if (!note || !SOURCE_DATE.test(date) || !/^https?:\/\//i.test(url)) continue;
+    return note;
+  }
+  return "";
 }
 
 /**
@@ -127,10 +178,11 @@ export function draftLeaksInternal(text: string, org?: string) {
   return INTERNAL_LEAK.some((pattern) => pattern.test(shielded));
 }
 
-/** The sourced line as its own paragraph. A missing closing stop is added back. */
+/** The sourced line as its own paragraph. A missing closing stop is added back. Markup is not a line. */
 export function letterParagraph(text: string) {
+  if (isCodeLikeFact(text)) return "";
   const cleaned = cleanLetterReason(text);
-  if (!cleaned) return "";
+  if (!cleaned || isCodeLikeFact(cleaned)) return "";
   return /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
 }
 
@@ -140,11 +192,12 @@ export function letterParagraph(text: string) {
  */
 export function renderCocoLetter(input: { org: string; greeting: string; hookParagraph: string }) {
   const subject = cocoLetterSubject(input.org);
+  const hookParagraph = isCodeLikeFact(input.hookParagraph) ? "" : input.hookParagraph;
   const body = `${input.greeting}
 
 ${COCO_INTRO}
 
-${input.hookParagraph}
+${hookParagraph}
 
 Your team would be out in the coulees, among the hoodoos, instead of sitting in a meeting room. It's a much easier place to have a proper conversation.
 
@@ -158,8 +211,9 @@ Founding Partner`;
 }
 
 function usableQuote(text: string, company: Pick<Company, "org" | "why">) {
+  if (isCodeLikeFact(text)) return "";
   const cleaned = cleanLetterReason(text);
-  if (cleaned.length < 8) return "";
+  if (cleaned.length < 8 || isCodeLikeFact(cleaned)) return "";
   if (draftLeaksInternal(cleaned, company.org) || draftMentionsTessAndI(cleaned) || draftHasPrice(cleaned)) return "";
   if (isWhyText(cleaned, company.why ?? "")) return "";
   return cleaned;
@@ -188,6 +242,7 @@ function industryFact(company: Pick<Company, "org" | "why" | "industry" | "apoll
   const printed = cleanLetterReason(company.apolloIndustry ?? "");
   if (
     printed.length >= 3 &&
+    !isCodeLikeFact(printed) &&
     !draftLeaksInternal(printed, company.org) &&
     !draftMentionsTessAndI(printed) &&
     !draftHasPrice(printed) &&
@@ -195,14 +250,14 @@ function industryFact(company: Pick<Company, "org" | "why" | "industry" | "apoll
   ) {
     return printed;
   }
-  if (!company.industry || company.industry === "other") return "";
+  if (!company.industry || company.industry === "other" || isCodeLikeFact(company.industry)) return "";
   return company.industry;
 }
 
 function locationFact(company: Pick<Company, "place" | "city">) {
   const place = company.place?.trim() ?? "";
-  if (place) return place;
-  if (!company.city || company.city === "Elsewhere") return "";
+  if (place && !isCodeLikeFact(place)) return place;
+  if (!company.city || company.city === "Elsewhere" || isCodeLikeFact(company.city)) return "";
   return company.city;
 }
 
@@ -213,9 +268,13 @@ export function composedFact(company: Company) {
   const org = company.org.trim();
   if (!org || (!industry && !location)) return "";
   const article = industry && /^[aeiou]/i.test(industry) ? "an" : "a";
-  if (industry && location) return `${org} is ${article} ${industry} company in ${location}`;
-  if (industry) return `${org} is ${article} ${industry} company`;
-  return `${org} is based in ${location}`;
+  const sentence =
+    industry && location
+      ? `${org} is ${article} ${industry} company in ${location}`
+      : industry
+        ? `${org} is ${article} ${industry} company`
+        : `${org} is based in ${location}`;
+  return isCodeLikeFact(sentence) || isCodeLikeFact(org) ? "" : sentence;
 }
 
 function alreadyBridged(text: string) {
@@ -247,10 +306,13 @@ export function companyBridge(company: Company, quoted: string) {
 }
 
 function paragraphWithBridge(quoted: string, bridge: string) {
+  if (isCodeLikeFact(quoted)) return "";
   const fact = letterParagraph(quoted);
+  if (!fact || isCodeLikeFact(fact)) return "";
   const extra = bridge.trim();
-  if (!extra || alreadyBridged(fact)) return fact;
-  return `${fact} ${extra}`;
+  if (!extra || isCodeLikeFact(extra) || alreadyBridged(fact)) return fact;
+  const paragraph = `${fact} ${extra}`;
+  return isCodeLikeFact(paragraph) ? "" : paragraph;
 }
 
 function letterPasses(company: Company, letter: { subject: string; body: string }) {
@@ -269,17 +331,15 @@ function letterPasses(company: Company, letter: { subject: string; body: string 
  */
 export function cocoLetter(company: Company): { subject: string; body: string } | null {
   const { sourcedFact } = letterSpecifics(company);
-  if (!sourcedFact) return null;
+  if (!sourcedFact || isCodeLikeFact(sourcedFact)) return null;
   const name = usableFirstName(company.buyerName);
   const greeting = name ? `Hi ${name},` : "Hello,";
   const bridges = [companyBridge(company, sourcedFact), "It matters to us too, and it's why I'm writing.", ""];
   for (const bridge of bridges) {
-    const letter = renderCocoLetter({
-      org: company.org,
-      greeting,
-      hookParagraph: paragraphWithBridge(sourcedFact, bridge),
-    });
-    if (letterPasses(company, letter)) return letter;
+    const hookParagraph = paragraphWithBridge(sourcedFact, bridge);
+    if (!hookParagraph || isCodeLikeFact(hookParagraph)) continue;
+    const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
+    if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;
   }
   return null;
 }

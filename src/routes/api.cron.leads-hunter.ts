@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { predraftFiledLeads, predraftFollowsHunter } from "@/lib/coco-predraft";
-import { clearLeakedDrafts } from "@/lib/hunter-outreach";
+import { clearLeakedDrafts, clearUnsourcedSitePredrafts } from "@/lib/hunter-outreach";
 import { runHunterBatch } from "@/lib/leads-hunter";
 
 /**
@@ -20,6 +20,12 @@ export const Route = createFileRoute("/api/cron/leads-hunter")({
           await clearLeakedDrafts();
         } catch {
           console.info(JSON.stringify({ coco: "cleared-leaked-drafts", error: "failed" }));
+        }
+        // Stored site predrafts with no sourced fact, including C-1204. Idempotent, so a later cron writes nothing.
+        try {
+          await clearUnsourcedSitePredrafts();
+        } catch {
+          console.info(JSON.stringify({ coco: "cleared-unsourced-predrafts", error: "failed" }));
         }
         const result = await runHunterBatch();
         if (predraftFollowsHunter(result)) {

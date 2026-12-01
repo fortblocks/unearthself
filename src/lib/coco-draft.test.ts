@@ -218,6 +218,16 @@ describe("coco draft gate", () => {
     assert.equal(advanceCocoDraft("checked", "drafted"), "drafted");
   });
 
+  test("the checked gate is unchanged", () => {
+    const source = readFileSync(new URL("./coco-draft.ts", import.meta.url), "utf8");
+    assert.equal(source.includes('return company.cocoDraft === "checked"'), true);
+    assert.equal(leadOnDefaultView(card({ id: "checked", cocoDraft: "checked", filedOn: TODAY })), true);
+    assert.equal(leadOnDefaultView(card({ id: "drafted", cocoDraft: "drafted", filedOn: TODAY })), false);
+    assert.equal(leadOnDefaultView(card({ id: "pending", cocoDraft: "pending", filedOn: TODAY })), false);
+    assert.equal(advanceCocoDraft("checked", "pending"), "checked");
+    assert.equal(advanceCocoDraft("drafted", "pending"), "drafted");
+  });
+
   test("the staff action permanently removes no-draft cards and leaves the rest", async () => {
     const companies = [
       card({ id: "today", org: "EdgeConneX", filedOn: TODAY, cocoDraft: "pending" }),
