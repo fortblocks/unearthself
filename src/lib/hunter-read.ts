@@ -16,6 +16,7 @@ import { HUNTER_DAY_RUN_WINDOW, newCardsFiledOnDay, readHunterRuns, type HunterR
 import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, spendEstimateKey, spendTicksKey } from "./hunter-phase.ts";
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
 import { briefSegmentFromQuery, briefSegmentLabel, loadHunterState } from "./leads-hunter.ts";
+import { countExpiredBook } from "./expired-book.ts";
 
 export { briefSegmentFromQuery };
 
@@ -220,6 +221,7 @@ export async function readHunterSnapshot(now = new Date(), query: SnapshotCardsQ
     },
     runs,
     cards: page.cards,
+    expiredBook: countExpiredBook(companies, today),
   };
   if (!query.paged) return body;
   return {

@@ -836,7 +836,7 @@ test("GET /api/hunter/read keeps the 40-card snapshot when no page params are se
     assert.equal(plain.status, 200);
     assert.equal(plain.headers.get("cache-control"), "no-store");
     const body = (await plain.json()) as SnapshotBody;
-    assert.deepEqual(Object.keys(body).sort(), ["cards", "month", "paused", "runs", "today"]);
+    assert.deepEqual(Object.keys(body).sort(), ["cards", "expiredBook", "month", "paused", "runs", "today"]);
     assert.equal(body.paused, true);
     assert.equal(body.today.calls, 3);
     assert.equal(body.today.cardsFiled, 2);
