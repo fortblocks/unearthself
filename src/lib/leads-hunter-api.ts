@@ -8,6 +8,7 @@ import {
   withdrawWording as withdrawCardWording,
 } from "@/lib/hunter-outreach";
 import type { DncReason } from "@/lib/hunter-phase";
+import { createStaffTestCardOnDesk } from "@/lib/hunter-staff-desk";
 import { requireStaffSession } from "@/lib/staff-session";
 
 export const getHunterDesk = createServerFn({ method: "GET" }).handler(async () => {
@@ -79,3 +80,5 @@ export const getCocoCard = createServerFn({ method: "POST" })
     await requireStaffSession();
     return readCocoCard(data.cardId);
   });
+
+export { createStaffTestCardOnDesk };
