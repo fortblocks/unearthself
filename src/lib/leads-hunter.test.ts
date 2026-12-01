@@ -22,6 +22,7 @@ import {
   assignEnrichment,
   contactReadyFiledToday,
   hasBuyerContact,
+  hunterBotsTodayLine,
   hunterStop,
   isContactReady,
 } from "./hunter-cap.ts";
@@ -405,6 +406,11 @@ test("the batch cursor walks Canada first, then the United States, at 70/30", ()
   const us = slots.filter((slot) => slot.regionId === "us").length;
   assert.equal(canada + us, slots.length);
   assert.equal(canada / slots.length, 0.7);
+});
+
+test("the bots line names new cards and the contact-ready ceiling separately", () => {
+  assert.equal(hunterBotsTodayLine(3, 12, 48), "New cards today: 3. Contact-ready: 12 of 48.");
+  assert.equal(hunterBotsTodayLine(0, 48, 48), "New cards today: 0. Contact-ready: 48 of 48.");
 });
 
 test("the daily stop is the contact-ready ceiling, and calls do not stop the day", () => {

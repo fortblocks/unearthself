@@ -20,16 +20,27 @@ const ROLE_NAMES = new Set([
 
 export type HunterDayCounts = {
   filedOn: string;
+  /** Contact-ready gains for filedOn. Not new card rows. The stored name stays filedToday. */
   filedToday: number;
   callsOn: string;
   callsToday: number;
 };
 
+/**
+ * Counters for this Edmonton day from stored hunter state.
+ * filedToday is contact-ready gains from applyHunterWork, not new card rows.
+ * The stored field name stays filedToday.
+ */
 export function countsForToday(state: HunterDayCounts, today: string) {
   return {
     filedToday: state.filedOn === today ? state.filedToday : 0,
     callsToday: state.callsOn === today ? state.callsToday : 0,
   };
+}
+
+/** Copy for /admin/bots. New cards are new rows. Contact-ready is the day counter, against the ceiling. */
+export function hunterBotsTodayLine(newCards: number, contactReady: number, ceiling: number) {
+  return `New cards today: ${newCards}. Contact-ready: ${contactReady} of ${ceiling}.`;
 }
 
 /** The day stops when the contact-ready ceiling is filed. Model calls do not stop it. */

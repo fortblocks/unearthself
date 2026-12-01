@@ -45,7 +45,7 @@ import {
   countsForToday,
   hunterStop,
 } from "./hunter-cap.ts";
-import { appendHunterRun, clearRunStarted, hunterRunEntry, logHunterRunLine, markRunStarted, readHunterRuns, readUnfinishedRun, type HunterRunOutcome } from "./hunter-runs.ts";
+import { appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterRunOutcome } from "./hunter-runs.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import {
   asLeadCompany,
@@ -164,7 +164,9 @@ export type HunterState = {
   paused: boolean;
   lastRunAt: string;
   lastRunResult: string;
+  /** Edmonton date the contact-ready counter belongs to. */
   filedOn: string;
+  /** Contact-ready gains for filedOn. Not new card rows. The stored name stays filedToday. */
   filedToday: number;
   callsOn: string;
   callsToday: number;
@@ -1650,7 +1652,9 @@ export async function runHunterBatch(
       passes: 0,
       calls,
       funnel: null,
-      cardsFiled: counts.filedToday,
+      // New rows this run. A skip files none. The day counter is contact-ready gains.
+      cardsFiled: 0,
+      contactReadyToday: counts.filedToday,
       spendActual: 0,
       spendEstimated: 0,
       alarms: [],
@@ -2044,6 +2048,7 @@ export async function runHunterBatch(
       calls: modelCalls,
       funnel,
       cardsFiled: funnel.filed,
+      contactReadyToday: settled.filedToday,
       spendActual: actualDollars,
       spendEstimated: estimatedDollars,
       alarms,
@@ -2101,6 +2106,7 @@ export async function runHunterBatch(
       calls: Math.max(0, state.callsToday - callsUsed),
       funnel: null,
       cardsFiled: 0,
+      contactReadyToday: settled.filedToday,
       spendActual: 0,
       spendEstimated: 0,
       alarms: crashAlarms,
@@ -2306,7 +2312,8 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
   const redis = (await getRedisClient()) as HunterRedis | null;
   const state = redis ? parseHunterState(await redis.get<unknown>(HUNTER_KEY)) : freshHunterState();
   const counts = countsForToday(state, today);
-  const recentRuns = redis ? await readHunterRuns(20) : [];
+  const loggedRuns = redis ? await readHunterRuns(HUNTER_DAY_RUN_WINDOW) : [];
+  const recentRuns = loggedRuns.slice(0, 20);
   const book = redis ? await loadBook() : null;
   const companies = book?.book.companies ?? [];
   const month = today.slice(0, 7);
@@ -2334,7 +2341,9 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
   if (expired > 0) alarms.push(`${expired} cards expired unreviewed.`);
   const cocoWakeFailures = await readCocoWakeFailures();
   const cocoWebhook = cocoWebhookEnv();
-  const cardsFiledToday = companies.filter((company) => company.filedOn === today || company.scoutBatch === today).length;
+  const bookCardsToday = companies.filter((company) => company.filedOn === today || company.scoutBatch === today).length;
+  const contactReadyToday = counts.filedToday;
+  const newCardsFiled = newCardsFiledOnDay(loggedRuns, today);
   const campaign = redis ? await readCampaign(redis, today) : freshCampaign(today);
   const creditRaw = redis ? await redis.get<string | number>(apolloCreditKey(month)) : 0;
   const apolloCreditsMonth = Number(creditRaw) || 0;
@@ -2346,8 +2355,10 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
     killed: hunterKilled(),
     lastRunAt: state.lastRunAt,
     lastRunResult: state.lastRunResult,
-    filedToday: counts.filedToday,
-    cardsFiledToday,
+    filedToday: contactReadyToday,
+    contactReadyToday,
+    newCardsFiled,
+    cardsFiledToday: bookCardsToday,
     fileCap: hunterDailyFiledCap(),
     cardTarget: HUNTER_CARD_CEILING,
     callsToday: counts.callsToday,

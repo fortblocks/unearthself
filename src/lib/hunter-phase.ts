@@ -353,11 +353,11 @@ export function median(values: number[]) {
   return ((nums[mid - 1] ?? 0) + (nums[mid] ?? 0)) / 2;
 }
 
-/** Under half the trailing median. A median of 0 or no history does not alarm. */
-export function belowMedianAlarm(filedToday: number, previousDays: number[]) {
+/** Under half the trailing median of new rows, not contact-ready gains. A median of 0 or no history does not alarm. */
+export function belowMedianAlarm(cardsFiledSoFar: number, previousDays: number[]) {
   const mid = median(previousDays);
   if (mid == null || mid <= 0) return false;
-  return filedToday < mid / 2;
+  return cardsFiledSoFar < mid / 2;
 }
 
 export function zeroCandidateAlarm(candidates: number, failed: boolean) {
@@ -501,8 +501,9 @@ export function passesQualityFloor(score: number, floor = hunterQualityFloor()) 
   return score >= floor;
 }
 
-export function dailyFileRoom(filedToday: number, cap = hunterDailyFiledCap()) {
-  return Math.max(0, cap - Math.max(0, filedToday));
+/** Room left under the daily file cap. The count is contact-ready cards already on file today. */
+export function dailyFileRoom(contactReadyOnFile: number, cap = hunterDailyFiledCap()) {
+  return Math.max(0, cap - Math.max(0, contactReadyOnFile));
 }
 
 const MOVED_PHRASE = /no longer (?:at|with)|left the company|formerly|previously at|now at|moved on to|moved to/i;
