@@ -6,6 +6,7 @@
  */
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
+import { archerWebhookConfigured, wakeArcherResearch } from "./archer-wake.ts";
 import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
@@ -15,6 +16,7 @@ import {
   clearUnsourcedSitePredrafts,
   cocoBlockReasons,
   markNeedsResearch,
+  noteArcherWoken,
   readOutreachMap,
   storeBackgroundDraft,
   wakeCocoDraft,
@@ -50,7 +52,7 @@ export const PREDRAFT_LOOKBACK_DAYS = 7;
 
 /**
  * The step a stored predraft wakes.
- * The default is Coco. A later research step can replace this without rewriting the pass.
+ * Sourced cards use Coco. Needs-research cards with a verified contact use Archer.
  */
 export type PredraftWakeTarget = {
   name: string;
@@ -62,9 +64,23 @@ export const cocoPredraftWake: PredraftWakeTarget = {
   wake: wakeCocoDraft,
 };
 
-/** Wake predraft calls. Archer is not wired. */
+/** Archer, for a contact-ready card that still has nothing isSourcedFact can quote. */
+export const archerPredraftWake: PredraftWakeTarget = {
+  name: "archer",
+  wake: wakeArcherResearch,
+};
+
+/** Wake for a sourced card. Needs-research cards use archerPredraftWake. */
 export function predraftWakeTarget(): PredraftWakeTarget {
   return cocoPredraftWake;
+}
+
+/**
+ * A verified contact is contact-ready. A card that already has a sourced fact stays on the Coco path.
+ * Segments are not read here.
+ */
+export function needsArcherResearch(company: Company) {
+  return isContactReady(company) && !isSourcedFact(company);
 }
 
 export function predraftCounterKey(today: string) {
@@ -281,6 +297,43 @@ export function selectNeedsResearchCompanies(
   );
 }
 
+function archerCandidate(
+  company: Company,
+  records: ReadonlyMap<string, OutreachRecord>,
+  dnc: DncEntry[],
+  today: string,
+  retryMarked: boolean,
+) {
+  if (!needsArcherResearch(company)) return false;
+  const record = records.get(company.id) ?? null;
+  if (record?.archerWokenAt) return false;
+  if (record?.firstSentAt || record?.sendApproved || (record?.touches ?? 0) > 0) return false;
+  const draft = record?.drafts?.["1"];
+  if (draft?.subject || draft?.body || draft?.editedSubject || draft?.editedBody) return false;
+  const block = predraftBlock(company, records, dnc, today);
+  if (block === "") return true;
+  return retryMarked && block === "needsResearch";
+}
+
+/**
+ * Contact-ready unsourced cards in the lookback, today's first.
+ * Cards already marked Needs research are included only when Archer's wake is configured,
+ * so a pass with no webhook does not lock them again. Already woken cards are left out.
+ */
+function selectArcherCompanies(
+  companies: readonly Company[],
+  records: ReadonlyMap<string, OutreachRecord>,
+  dnc: DncEntry[],
+  today: string,
+  retryMarked: boolean,
+) {
+  return uniqueById(
+    companies
+      .filter((company) => archerCandidate(company, records, dnc, today, retryMarked))
+      .sort(comparePredraft(today)),
+  );
+}
+
 async function spentDollars(redis: LeadsRedis, month: string) {
   const cents = Number(await redis.get<string>(spendCounterKey(month)));
   const ticks = Number(await redis.get<string>(spendTicksKey(month)));
@@ -301,6 +354,46 @@ export type PredraftResult = {
   stopped: "" | "spend" | "cap";
 };
 
+/**
+ * One card, after Archer's fact pack. The same gates as a sourced predraft, then Coco.
+ * The daily cap is the same 48. A full cap leaves the card eligible for the next pass.
+ */
+export async function handoffEligibleCard(
+  cardId: string,
+  options?: { today?: string; fetchImpl?: WakeFetch },
+): Promise<"coco" | "ineligible" | "capped" | "unavailable"> {
+  const redis = await getRedisClient();
+  if (!redis) return "unavailable";
+  const today = options?.today ?? edmontonToday();
+  let spent: number | null = null;
+  try {
+    spent = await spentDollars(redis, today.slice(0, 7));
+  } catch {
+    spent = null;
+  }
+  const cap = monthlyCapState(spent);
+  if (cap === "stop" || cap === "unknown") return "unavailable";
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") return "unavailable";
+  const company = loaded.book.companies.find((item) => item.id === cardId);
+  if (!company || !isSourcedFact(company)) return "ineligible";
+  const dnc = await loadDoNotContact(redis);
+  const records = await readOutreachMap(redis);
+  if (predraftBlock(company, records, dnc, today) !== "") return "ineligible";
+  const letter = approvableLetter(company);
+  if (!letter) return "ineligible";
+  const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
+  if (!reserved.allowed) return "capped";
+  const outcome = await storeBackgroundDraft({ company, subject: letter.subject, body: letter.body });
+  if (outcome === "skipped" || outcome === "unavailable") {
+    await redis.decr(predraftCounterKey(today));
+    return outcome === "unavailable" ? "unavailable" : "ineligible";
+  }
+  if (outcome !== "ready") return "ineligible";
+  await predraftWakeTarget().wake(company.id, options?.fetchImpl);
+  return "coco";
+}
+
 /** Hunter skipped the hunt. Drafting still runs, including after the last run of the Edmonton day. */
 export function predraftFollowsHunter(result: { ok: boolean; skipped?: string }) {
   if (result.skipped === "killed" || result.skipped === "busy") return false;
@@ -310,7 +403,8 @@ export function predraftFollowsHunter(result: { ok: boolean; skipped?: string })
 /**
  * Drafts scored leads in the lookback window, one burst at a time, until the queue is empty or a cap is spent.
  * A later call picks up whatever this call left, including a call after Hunter has stopped for the day.
- * Each card is taken at most once in the call. The wake is the configured target. The default is Coco.
+ * Each card is taken at most once in the call. A sourced card wakes Coco.
+ * A needs-research card with a verified contact wakes Archer, today's cards first, inside the same daily cap.
  */
 export async function predraftFiledLeads(options?: {
   today?: string;
@@ -346,6 +440,7 @@ export async function predraftFiledLeads(options?: {
   }
   const needsResearch: string[] = [];
   for (const company of selectNeedsResearchCompanies(book.companies, freshRecords, dnc, today)) {
+    if (needsArcherResearch(company)) continue;
     const marked = await markNeedsResearch(company.id);
     if (marked) needsResearch.push(company.id);
   }
@@ -398,6 +493,32 @@ export async function predraftFiledLeads(options?: {
       if (woken.called && woken.status >= 200 && woken.status < 300) cocoWoken += 1;
     }
   }
+  let archerWoken = 0;
+  if (!halt) {
+    const afterDrafts = await readOutreachMap(redis);
+    const retryMarked = archerWebhookConfigured();
+    for (const company of selectArcherCompanies(book.companies, afterDrafts, dnc, today, retryMarked)) {
+      if (!retryMarked) {
+        const marked = await markNeedsResearch(company.id);
+        if (marked) needsResearch.push(company.id);
+        continue;
+      }
+      const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
+      if (!reserved.allowed) {
+        stopped = "cap";
+        break;
+      }
+      const marked = await markNeedsResearch(company.id);
+      if (marked) needsResearch.push(company.id);
+      const woken = await archerPredraftWake.wake(company.id, options?.fetchImpl);
+      if (!woken.called || woken.status < 200 || woken.status >= 300) {
+        await redis.decr(predraftCounterKey(today));
+        continue;
+      }
+      archerWoken += 1;
+      await noteArcherWoken(company.id);
+    }
+  }
   if (options?.funnel) {
     options.funnel.drafted = drafted.length;
     options.funnel.cocoWoken = cocoWoken;
@@ -414,6 +535,7 @@ export async function predraftFiledLeads(options?: {
       drafted: drafted.length,
       flagged: flagged.length,
       needsResearch: needsResearch.length,
+      archer: archerWoken,
       stopped,
     }),
   );

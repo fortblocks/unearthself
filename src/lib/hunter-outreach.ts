@@ -221,6 +221,8 @@ export type OutreachRecord = {
   queue?: OutreachQueue;
   sendApproved?: SendApproved;
   draftSkipped?: DraftSkipped;
+  /** Set when Archer's research wake was accepted. Absent until that call succeeds. */
+  archerWokenAt?: string;
   draftRejected?: DraftRejected;
   drafts?: Partial<Record<"1" | "2" | "3", OutreachDraft>>;
   events: OutreachEvent[];
@@ -677,6 +679,7 @@ function asRecord(raw: unknown, cardId: string): OutreachRecord | null {
     queue: readQueue(row.queue),
     sendApproved: readSendApproved(row.sendApproved),
     draftSkipped: readDraftSkipped(row.draftSkipped),
+    archerWokenAt: stringOrUndefined(row.archerWokenAt),
     draftRejected: readDraftRejected(row.draftRejected),
     drafts: row.drafts && typeof row.drafts === "object" ? row.drafts : undefined,
     events: row.events.filter((event) => event && typeof event === "object" && typeof event.eventId === "string"),
@@ -2272,6 +2275,34 @@ export async function markNeedsResearch(cardId: string) {
     if (draft?.subject || draft?.body || draft?.editedSubject || draft?.editedBody || draft?.sent) return false;
     if (fresh.draftSkipped?.reason === NEEDS_RESEARCH_REASON) return false;
     fresh.draftSkipped = { reason: NEEDS_RESEARCH_REASON, touch: 1, at: new Date().toISOString() };
+    await writeOutreachRecord(redis, fresh);
+    return true;
+  });
+  return stored === true;
+}
+
+/** Clears a Needs research skip after a sourced fact lands. Any other skip is left as it is. */
+export async function clearNeedsResearch(cardId: string) {
+  const redis = await getRedisClient();
+  if (!redis) return false;
+  const stored = await withOutreachLock(redis, cardId, async () => {
+    const fresh = await readOutreachRecord(redis, cardId);
+    if (!fresh || fresh.draftSkipped?.reason !== NEEDS_RESEARCH_REASON) return false;
+    delete fresh.draftSkipped;
+    await writeOutreachRecord(redis, fresh);
+    return true;
+  });
+  return stored === true;
+}
+
+/** Records that Archer accepted the research wake. A second pass does not wake the card again. */
+export async function noteArcherWoken(cardId: string) {
+  const redis = await getRedisClient();
+  if (!redis) return false;
+  const stored = await withOutreachLock(redis, cardId, async () => {
+    const fresh = (await readOutreachRecord(redis, cardId)) ?? { cardId, touches: 0, events: [] };
+    if (fresh.archerWokenAt) return true;
+    fresh.archerWokenAt = new Date().toISOString();
     await writeOutreachRecord(redis, fresh);
     return true;
   });

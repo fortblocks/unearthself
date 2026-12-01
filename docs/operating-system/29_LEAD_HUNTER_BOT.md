@@ -195,6 +195,28 @@ A card has one enrichment state:
 - **Enriched.** A name, title, and email are on file, and at least the one true thing or a profile signal is filled, each with its source. Ready for Coco.
 - **No-signal.** The Hunter looked and found nothing citable about the company, but a name, title, and email are on file. It is marked explicitly, with the date it looked. It is not contact-ready and it does not go to Coco.
 
+### Archer, when the card still needs a sourced fact
+
+A contact-ready card inside the 7-day predraft window, with no verified hook and no dated signal that has a page URL, is Needs research. Predraft wakes Archer for those cards, today's cards first, inside the same 48-card daily cap. A card that already has a sourced fact stays on the Coco path. A card without a verified contact is left as it was. Archer's schedule stays on Archer's side.
+
+The wake is a POST whose body is `{ "cardId": "<card id>" }`. The URL, key, and header name are `ARCHER_RESEARCH_WEBHOOK_URL`, `ARCHER_RESEARCH_WEBHOOK_KEY`, and `ARCHER_RESEARCH_WEBHOOK_HEADER`. None of those values live in this repo.
+
+Archer writes the fact pack back with POST `/api/hunter/archer`. The header name is `Authorization`, scheme `Bearer`. The token is checked against `ARCHER_WRITE_TOKEN`. A sourced fact is a verified hook or a dated signal with a page URL, the same rule as `isSourcedFact`. When that fact passes the existing letter gate, the card goes to Coco, then through Copy Humanizer and `cocoDraft === "checked"`, then onto the desk. A pack with no sourced fact leaves the card ineligible for a hooked letter.
+
+```json
+{
+  "cardId": "C-1204",
+  "hook": {
+    "text": "The about page names a leadership offsite.",
+    "sourceUrl": "https://northwind.example/about",
+    "sourceDate": "2026-11-01",
+    "kind": "offsite"
+  }
+}
+```
+
+A dated signal may be sent instead of a hook, or with one. `note`, `sourceUrl`, and `date` are the signal fields. A `facts` snippet is stored on the card and does not by itself make the letter eligible.
+
 ### Enrichment feeds Coco
 
 The enrichment output is the input Coco uses. Coco, the Unearth Self writer bot, owns all outbound writing in the website voice. Coco is built and live. She drafts from approved cards. Christopher approves the wording and presses Send on her send card from chris@badlandsbootcamp.com. Hunter never drafts an email. Coco may only use facts that are on the card with a source URL. Nova, the sender, is not built yet. Every send still needs a named person, a published email, and Approve.

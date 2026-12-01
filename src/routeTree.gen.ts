@@ -80,6 +80,7 @@ import { Route as ApiCronLeadsScoutRouteImport } from './routes/api.cron.leads-s
 import { Route as ApiHunterOutreachRouteImport } from './routes/api.hunter.outreach'
 import { Route as ApiHunterReadRouteImport } from './routes/api.hunter.read'
 import { Route as ApiHunterSegmentRouteImport } from './routes/api.hunter.segment'
+import { Route as ApiHunterArcherRouteImport } from './routes/api.hunter.archer'
 import { Route as QuestAdminIndexRouteImport } from './routes/quest.admin.index'
 import { Route as QuestAdminAfterRouteImport } from './routes/quest.admin.after'
 import { Route as QuestAdminBroadcastRouteImport } from './routes/quest.admin.broadcast'
@@ -444,6 +445,11 @@ const ApiHunterSegmentRoute = ApiHunterSegmentRouteImport.update({
   path: '/api/hunter/segment',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHunterArcherRoute = ApiHunterArcherRouteImport.update({
+  id: '/api/hunter/archer',
+  path: '/api/hunter/archer',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const QuestAdminIndexRoute = QuestAdminIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -556,6 +562,7 @@ export interface FileRoutesByFullPath {
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
+  '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
   '/quest/admin/live': typeof QuestAdminLiveRoute
@@ -630,6 +637,7 @@ export interface FileRoutesByTo {
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
+  '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
   '/quest/admin/live': typeof QuestAdminLiveRoute
@@ -712,6 +720,7 @@ export interface FileRoutesById {
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
+  '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
   '/quest/admin/live': typeof QuestAdminLiveRoute
@@ -795,6 +804,7 @@ export interface FileRouteTypes {
     | '/api/hunter/outreach'
     | '/api/hunter/read'
     | '/api/hunter/segment'
+    | '/api/hunter/archer'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
     | '/quest/admin/live'
@@ -869,6 +879,7 @@ export interface FileRouteTypes {
     | '/api/hunter/outreach'
     | '/api/hunter/read'
     | '/api/hunter/segment'
+    | '/api/hunter/archer'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
     | '/quest/admin/live'
@@ -950,6 +961,7 @@ export interface FileRouteTypes {
     | '/api/hunter/outreach'
     | '/api/hunter/read'
     | '/api/hunter/segment'
+    | '/api/hunter/archer'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
     | '/quest/admin/live'
@@ -1000,6 +1012,7 @@ export interface RootRouteChildren {
   ApiHunterOutreachRoute: typeof ApiHunterOutreachRoute
   ApiHunterReadRoute: typeof ApiHunterReadRoute
   ApiHunterSegmentRoute: typeof ApiHunterSegmentRoute
+  ApiHunterArcherRoute: typeof ApiHunterArcherRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1501,6 +1514,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHunterSegmentRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/hunter/archer': {
+      id: '/api/hunter/archer'
+      path: '/api/hunter/archer'
+      fullPath: '/api/hunter/archer'
+      preLoaderRoute: typeof ApiHunterArcherRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/quest/admin/': {
       id: '/quest/admin/'
       path: '/'
@@ -1742,6 +1762,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHunterOutreachRoute: ApiHunterOutreachRoute,
   ApiHunterReadRoute: ApiHunterReadRoute,
   ApiHunterSegmentRoute: ApiHunterSegmentRoute,
+  ApiHunterArcherRoute: ApiHunterArcherRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
