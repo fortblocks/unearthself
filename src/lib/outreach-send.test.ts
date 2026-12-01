@@ -277,8 +277,8 @@ describe("human outreach send", { concurrency: 1 }, () => {
     }
   });
 
-  test("the human send mode ships off, and the old send flag and card target stay", () => {
-    assert.equal(HUMAN_SEND_MODE, "off");
+  test("the human send mode is test-only, and the old send flag and card target stay", () => {
+    assert.equal(HUMAN_SEND_MODE, "test-only");
     assert.equal(OUTREACH_SEND_ENABLED, false);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     assert.equal(HUMAN_SEND_DAILY_CAP, 48);
@@ -333,7 +333,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
   });
 
   test("mode off refuses before any other gate and does not send", async () => {
-    setHumanSendModeForTests(null);
+    setHumanSendModeForTests("off");
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "mode-off" });
@@ -358,7 +358,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
       logs.restore();
     }
     assert.equal(mail.sent.length, 0);
-    assert.equal(HUMAN_SEND_MODE, "off");
+    assert.equal(HUMAN_SEND_MODE, "test-only");
     const row = logged(logs.lines, card.id).at(-1);
     assert.equal(row?.reason, "mode");
     assert.equal((row as { VERCEL_GIT_COMMIT_SHA?: string } | undefined)?.VERCEL_GIT_COMMIT_SHA, "abc123deadbeef");
@@ -382,7 +382,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(sent.result.ok, true, sent.result.reason);
     assert.equal(sent.result.result, "sent");
     assert.equal(mail.sent.length, 1);
-    assert.equal(HUMAN_SEND_MODE, "off");
+    assert.equal(HUMAN_SEND_MODE, "test-only");
   });
 
   test("a halt key refuses", async () => {

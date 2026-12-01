@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ChrisGmailStatus } from "@/components/desk/ChrisGmailStatus";
 import { Section } from "@/components/desk/Section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,6 +28,9 @@ import {
 } from "@/lib/leads-book";
 import { getLeadsBook, importLeadsCompanies, saveLeadsCompany, setLeadsMorningCount } from "@/lib/leads-api";
 import { leadIsArchived } from "@/lib/lead-archive";
+import { getChrisGmailDeskStatus, type ChrisGmailDeskStatus } from "@/lib/chris-gmail-desk";
+import { previewDeskOutreach, sendDeskOutreach } from "@/lib/desk-outreach";
+import { issueChrisGmailCsrf } from "@/lib/google-gmail-sender";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { cardSource } from "@/lib/leads-hunter";
 import { isContactReady } from "@/lib/hunter-cap";
@@ -284,6 +288,7 @@ function LeadsPage() {
 
   return (
     <div className="grid gap-10">
+      <ChrisGmailStatus compact />
       <Section kicker="Leads">
         {expiredBook ? <ExpiredBookCounts counts={expiredBook} /> : null}
         <div className="grid gap-3 border border-line bg-paper p-4 md:grid-cols-2 xl:grid-cols-5">
@@ -654,6 +659,21 @@ function CompanyPanel({
   const [emailSource, setEmailSource] = useState(company.emailSource);
   const [sourceUrl, setSourceUrl] = useState(company.sourceUrl);
   const [draftLate, setDraftLate] = useState(false);
+  const [gmail, setGmail] = useState<ChrisGmailDeskStatus | null>(null);
+  const [letterPreview, setLetterPreview] = useState<{
+    to: string;
+    from: string;
+    subject: string;
+    html: string;
+    text: string;
+    contentHash: string;
+    stamp: string;
+    sendRefusal: string;
+    sendRules: string[];
+  } | null>(null);
+  const [clickedRefusal, setClickedRefusal] = useState("");
+  const [sending, setSending] = useState(false);
+  const [justSent, setJustSent] = useState<{ at: string; id: string } | null>(null);
   const onCocoRef = useRef(onCoco);
   onCocoRef.current = onCoco;
   const awaitingDraft = cocoAwaitingDraft(coco);
@@ -663,6 +683,20 @@ function CompanyPanel({
     setSubject(coco.subject);
     setBody(coco.body);
   }, [coco.subject, coco.body, coco.stage]);
+
+  useEffect(() => {
+    let gone = false;
+    void getChrisGmailDeskStatus()
+      .then((next) => {
+        if (!gone) setGmail(next);
+      })
+      .catch(() => {
+        if (!gone) setGmail({ state: "not-connected", label: "Not connected" });
+      });
+    return () => {
+      gone = true;
+    };
+  }, [company.id]);
 
   useEffect(() => {
     setBuyerName(company.buyerName);
@@ -709,6 +743,101 @@ function CompanyPanel({
     const next = await getCocoCard({ data: { cardId: company.id } });
     if (next) onCoco(company.id, next);
   }
+
+  function changeSubject(value: string) {
+    setSubject(value);
+    setLetterPreview(null);
+    setClickedRefusal("");
+  }
+
+  function changeBody(value: string) {
+    setBody(value);
+    setLetterPreview(null);
+    setClickedRefusal("");
+  }
+
+  function saveEditError(error: string) {
+    if (error === "internal-text") return "The draft has internal notes or an unfilled slot.";
+    if (error === "tess-and-i") return 'The draft says "Tess and I".';
+    if (error === "greeting-name") return "The greeting name is initials, one or two letters, or all capitals.";
+    return "Could not save the edit.";
+  }
+
+  async function previewLetter() {
+    setClickedRefusal("");
+    let stampSubject = subject;
+    let stampBody = body;
+    const editable = coco.stage === "draft-ready" || coco.stage === "wording-approved" || coco.stage === "draft-flagged";
+    if (editable && coco.touch) {
+      const saved = await saveCocoDraftEdit({ data: { cardId: company.id, touch: coco.touch, subject, body } });
+      if (!saved.ok) {
+        toast.error(saveEditError(saved.error));
+        return;
+      }
+      for (const warning of saved.warnings ?? []) toast(warning);
+      const next = await getCocoCard({ data: { cardId: company.id } });
+      if (next) {
+        onCoco(company.id, next);
+        stampSubject = next.subject;
+        stampBody = next.body;
+        setSubject(next.subject);
+        setBody(next.body);
+      }
+    }
+    const result = await previewDeskOutreach({ data: { cardId: company.id } });
+    if (!result.ok) {
+      setLetterPreview(null);
+      toast.error(result.reason === "unauthorized" ? "Unauthorized" : "Could not preview this letter.");
+      return;
+    }
+    setLetterPreview({
+      to: result.to,
+      from: result.from,
+      subject: result.subject,
+      html: result.html,
+      text: result.text,
+      contentHash: result.contentHash,
+      stamp: `${stampSubject}\n${stampBody}`,
+      sendRefusal: result.sendRefusal,
+      sendRules: result.sendRules,
+    });
+  }
+
+  async function sendLetter() {
+    if (!letterPreview) return;
+    setSending(true);
+    try {
+      const issued = await issueChrisGmailCsrf();
+      if (!issued.ok) {
+        setClickedRefusal(issued.error === "unauthorized" ? "Unauthorized" : "csrf");
+        return;
+      }
+      const result = await sendDeskOutreach({
+        data: { cardId: company.id, contentHash: letterPreview.contentHash, csrfToken: issued.token },
+      });
+      if (!result.ok) {
+        setClickedRefusal(result.notice || result.reason);
+        if (result.reason === "reconnect") setGmail({ state: "not-connected", label: "Not connected" });
+        return;
+      }
+      setJustSent({ at: result.sentAt || new Date().toISOString(), id: result.id });
+      setLetterPreview(null);
+      setClickedRefusal("");
+      await refreshCoco();
+    } catch {
+      setClickedRefusal("unavailable");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const previewFresh = letterPreview != null && letterPreview.stamp === `${subject}\n${body}`;
+  const googleReason =
+    gmail == null ? "" : gmail.state === "not-configured" ? "Not configured" : gmail.state === "connected" ? "" : "Reconnect Google";
+  const gateReason = previewFresh && letterPreview ? letterPreview.sendRefusal : "";
+  const shownReason = googleReason || gateReason || clickedRefusal;
+  const shownRules = previewFresh && letterPreview && !googleReason && gateReason ? letterPreview.sendRules : [];
+  const sendEnabled = Boolean(previewFresh && gmail?.state === "connected" && !gateReason && !clickedRefusal && !sending);
 
   async function markApproved() {
     await onMutate(company.id, () => {
@@ -911,8 +1040,8 @@ function CompanyPanel({
         coco={coco}
         subject={subject}
         body={body}
-        onSubject={setSubject}
-        onBody={setBody}
+        onSubject={changeSubject}
+        onBody={changeBody}
         onApproveDraft={() => {
           void approveAndQueueForCoco({ data: { cardId: company.id, rewrite: coco.stage === "draft-flagged" } }).then(async (result) => {
             if (!result.ok && result.error === "blocked") {
@@ -1011,7 +1140,7 @@ function CompanyPanel({
               toast.error("Could not approve this letter to send.");
               return;
             }
-            toast("Approved to send from chris@badlandsbootcamp.com. The email has not been sent. Send it in Coco's chat.");
+            toast("Approved to send from chris@badlandsbootcamp.com. The email has not been sent. Preview the letter, then use Send now.");
             await refreshCoco();
           })();
         }}
@@ -1085,6 +1214,14 @@ function CompanyPanel({
           });
         }}
         draftWait={draftPanel ?? undefined}
+        preview={previewFresh ? letterPreview : null}
+        sendEnabled={sendEnabled}
+        sendReason={shownReason}
+        sendRules={shownRules}
+        onPreview={() => void previewLetter()}
+        onSend={() => void sendLetter()}
+        sentAt={justSent?.at ?? ""}
+        gmailMessageId={justSent?.id ?? ""}
       />
 
       {threads.length > 0 ? (

@@ -762,21 +762,26 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
 
     const ready = company({ id: "ready" });
     await seed(redis, [ready]);
-    const calls: { url: string; body: string; header: string }[] = [];
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://coco.example/hook";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
     process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
-    const fetchImpl = async (url: string, init: { headers: Record<string, string>; body: string }) => {
-      calls.push({ url, body: init.body, header: init.headers["X-Coco-Key"] ?? "" });
-      return { status: 202 };
-    };
-    const first = await approveAndQueueForCoco({ cardId: ready.id, queuedBy: "chris@unearthself.xyz", fetchImpl });
-    const second = await approveAndQueueForCoco({ cardId: ready.id, queuedBy: "chris@unearthself.xyz", fetchImpl });
+    const previousFetch = globalThis.fetch;
+    let wakes = 0;
+    globalThis.fetch = (async () => {
+      wakes += 1;
+      return new Response(null, { status: 202 });
+    }) as typeof fetch;
+    let first: Awaited<ReturnType<typeof approveAndQueueForCoco>>;
+    let second: Awaited<ReturnType<typeof approveAndQueueForCoco>>;
+    try {
+      first = await approveAndQueueForCoco({ cardId: ready.id, queuedBy: "chris@unearthself.xyz" });
+      second = await approveAndQueueForCoco({ cardId: ready.id, queuedBy: "chris@unearthself.xyz" });
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
     assert.equal(first.ok, true);
     assert.equal(second.ok, true);
-    assert.equal(calls.length, 1);
-    assert.deepEqual(JSON.parse(calls[0]?.body ?? "{}"), { cardId: "ready" });
-    assert.equal(calls[0]?.header, "secret-key");
+    assert.equal(wakes, 0);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.ready ?? "{}") as { queue?: { queuedAt: string } };
     assert.ok(stored.queue?.queuedAt);
 
@@ -788,42 +793,33 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const unset = await approveAndQueueForCoco({
       cardId: quiet.id,
       queuedBy: "chris@unearthself.xyz",
-      fetchImpl: async () => {
-        throw new Error("should not be called");
-      },
     });
     assert.equal(unset.ok, true);
     assert.ok(JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["quiet-hook"] ?? "{}").queue?.queuedAt);
   });
 
-  test("a webhook timeout or failure still queues the card", async () => {
+  test("approving queues the card and does not wake Coco", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     await seed(redis, [company({ id: "wake" }), company({ id: "slow" })]);
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://coco.example/hook";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
     process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
-    const failed = await approveAndQueueForCoco({
-      cardId: "wake",
-      queuedBy: "chris@unearthself.xyz",
-      fetchImpl: async () => {
-        throw new Error("down");
-      },
-    });
-    assert.equal(failed.ok, true);
-    const hung = await approveAndQueueForCoco({
-      cardId: "slow",
-      queuedBy: "chris@unearthself.xyz",
-      fetchImpl: (_url, init) =>
-        new Promise((_resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("stall")), 3000);
-          init.signal.addEventListener("abort", () => {
-            clearTimeout(timer);
-            reject(new Error("aborted"));
-          });
-        }),
-    });
-    assert.equal(hung.ok, true);
+    const previousFetch = globalThis.fetch;
+    let wakes = 0;
+    globalThis.fetch = (async () => {
+      wakes += 1;
+      return new Response(null, { status: 202 });
+    }) as typeof fetch;
+    try {
+      const failed = await approveAndQueueForCoco({ cardId: "wake", queuedBy: "chris@unearthself.xyz" });
+      assert.equal(failed.ok, true);
+      const hung = await approveAndQueueForCoco({ cardId: "slow", queuedBy: "chris@unearthself.xyz" });
+      assert.equal(hung.ok, true);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+    assert.equal(wakes, 0);
     assert.ok(JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.slow ?? "{}").queue?.queuedAt);
   });
 
@@ -1208,10 +1204,6 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const approved = await approveAndQueueForCoco({
       cardId: "a",
       queuedBy: "chris",
-      fetchImpl: async () => {
-        calls.push("approve");
-        return { status: 200 };
-      },
     });
     assert.equal(approved.ok, true);
     assert.equal(calls.length, 0);
@@ -2226,21 +2218,27 @@ Founding Partner`,
     assert.ok(link);
     const drafted = await post(letter(card.id, "drafted", { body: `Hello from Drumheller.\n${link}` }));
     assert.equal(drafted.status, 200);
-    let woke = false;
-    const refused = await approveWording({
-      cardId: card.id,
-      subject: "A note",
-      body: `Hello from Drumheller.\n${link}`,
-      fetchImpl: async () => {
-        woke = true;
-        return { status: 202 };
-      },
-    });
+    const previousFetch = globalThis.fetch;
+    let woke = 0;
+    globalThis.fetch = (async () => {
+      woke += 1;
+      return new Response(null, { status: 202 });
+    }) as typeof fetch;
+    let refused: Awaited<ReturnType<typeof approveWording>>;
+    try {
+      refused = await approveWording({
+        cardId: card.id,
+        subject: "A note",
+        body: `Hello from Drumheller.\n${link}`,
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
     assert.deepEqual(refused, { ok: false, error: SEND_DISABLED });
     assert.equal(SEND_DISABLED, "send-disabled");
     assert.equal(sendingOffDeskLine(SEND_DISABLED), "Sending is off. Nothing was sent.");
     assert.equal(sendingOffDeskLine("sender-identification"), null);
-    assert.equal(woke, false);
+    assert.equal(woke, 0);
     const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { sendApproved?: unknown };
     assert.equal(after.sendApproved, undefined);
     const posted = await post(letter(card.id, "send_approved", { body: `Hello from Drumheller.\n${link}` }));
@@ -2254,18 +2252,23 @@ Founding Partner`,
     assert.equal(block.includes("toast(sendingOff)"), true);
     assert.equal(block.includes("toast.error"), false);
     setOutreachSendEnabledForTests(true);
-    const planted = await approveWording({
-      cardId: card.id,
-      subject: "A note",
-      body: `Hello from Drumheller.\n${OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER}\n${link}`,
-      fetchImpl: async () => {
-        woke = true;
-        return { status: 202 };
-      },
-    });
+    globalThis.fetch = (async () => {
+      woke += 1;
+      return new Response(null, { status: 202 });
+    }) as typeof fetch;
+    let planted: Awaited<ReturnType<typeof approveWording>>;
+    try {
+      planted = await approveWording({
+        cardId: card.id,
+        subject: "A note",
+        body: `Hello from Drumheller.\n${OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER}\n${link}`,
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
     assert.equal(planted.ok, false);
     if (!planted.ok) assert.equal(planted.error, "sender-identification");
-    assert.equal(woke, false);
+    assert.equal(woke, 0);
     const still = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { sendApproved?: unknown };
     assert.equal(still.sendApproved, undefined);
     assert.equal(JSON.stringify(redis.hashes).includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);

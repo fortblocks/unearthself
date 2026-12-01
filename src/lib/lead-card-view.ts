@@ -14,6 +14,7 @@ import {
 } from "./hunter-outreach.ts";
 import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
+import { sentDeskLine } from "./chris-gmail-desk.ts";
 import { wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
@@ -45,9 +46,9 @@ const quietClass =
 const kickerClass = "text-xs font-semibold tracking-widest text-[#7A5B2B] uppercase";
 
 const SEND_LINE =
-  "Approving queues this email from chris@badlandsbootcamp.com in Coco's chat (nothing on this card sends immediately).";
+  "Approving does not send. The letter goes from chris@badlandsbootcamp.com when you Preview it and use Send now.";
 const APPROVED_LINE =
-  "Approved. This email is queued in Coco's chat from chris@badlandsbootcamp.com. Nothing on this card sends it.";
+  "Approved. This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now.";
 
 /** The named contact's published email. Blank and whitespace count as none. */
 export function hasPublishedEmail(company: { email?: string | null }) {
@@ -163,6 +164,14 @@ export type LeadCardActionsProps = {
   onHandFile?: () => void;
   /** Set once the wait has run out, or when the last write-back was rejected. */
   draftWait?: "writing" | "late" | "rejected";
+  preview?: { to: string; from: string; subject: string; html: string; text: string } | null;
+  sendEnabled?: boolean;
+  sendReason?: string;
+  sendRules?: string[];
+  onPreview?: () => void;
+  onSend?: () => void;
+  sentAt?: string;
+  gmailMessageId?: string;
 };
 
 function actionButton(label: string, onClick: (() => void) | undefined, primary = false, disabled = false) {
@@ -216,6 +225,14 @@ export function LeadCardActions({
   onStop,
   onWithdraw,
   draftWait,
+  preview = null,
+  sendEnabled = false,
+  sendReason = "",
+  sendRules = [],
+  onPreview,
+  onSend,
+  sentAt = "",
+  gmailMessageId = "",
 }: LeadCardActionsProps) {
   const [fitOpen, setFitOpen] = useState(false);
   const warnings = draftEditWarnings(subject, body);
@@ -261,9 +278,20 @@ export function LeadCardActions({
   const shownWarnings = warnings.filter((warning) => !bannerAlreadyStates(warning, ruleNotes));
   const showApprove = showEditor && !coco.canWithdraw;
   const askCoco = !showEditor && coco.canApproveDraft && coco.stage !== "draft-flagged";
+  const receiptAt = sentAt || coco.lastSentAt;
+  const receiptId = gmailMessageId || coco.gmailMessageId;
+  const receipt = receiptId ? sentDeskLine(receiptAt) : "";
   return createElement(
     "div",
     { className: "grid gap-4", "data-stage": coco.stage },
+    receipt
+      ? createElement(
+          "div",
+          { "data-sent": "gmail" },
+          createElement("p", { className: "text-sm font-semibold text-coal" }, receipt),
+          createElement("p", { className: "mt-1 text-sm text-coal" }, `Gmail message id ${receiptId}`),
+        )
+      : null,
     createElement(
       "div",
       null,
@@ -355,6 +383,25 @@ export function LeadCardActions({
               : null,
             coco.canWithdraw
               ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, APPROVED_LINE)
+              : null,
+            createElement("button", { type: "button", className: buttonClass, onClick: onPreview }, "Preview"),
+            actionButton("Send now", onSend, true, !sendEnabled),
+            sendReason
+              ? createElement("p", { className: "text-sm text-coal", "data-send-refusal": "true" }, sendReason)
+              : null,
+            ...sendRules.map((rule) => createElement("p", { key: rule, className: "text-sm text-shale" }, rule)),
+            preview
+              ? createElement(
+                  "div",
+                  { className: "grid gap-2 border border-line bg-fossil p-3", "data-preview": "outreach" },
+                  createElement("p", { className: "text-sm text-coal" }, `To ${preview.to}`),
+                  createElement("p", { className: "text-sm text-coal" }, `From ${preview.from}`),
+                  createElement("p", { className: "text-sm text-coal" }, `Subject ${preview.subject}`),
+                  createElement("p", { className: kickerClass }, "HTML"),
+                  createElement("pre", { className: "overflow-auto whitespace-pre-wrap text-xs text-coal" }, preview.html),
+                  createElement("p", { className: kickerClass }, "Plain text"),
+                  createElement("pre", { className: "overflow-auto whitespace-pre-wrap text-xs text-coal" }, preview.text),
+                )
               : null,
           ),
         )
@@ -525,6 +572,8 @@ export function emptyCoco(partial: Partial<CocoJoin> = {}): CocoJoin {
     canWithdraw: false,
     wordingNote: "",
     unsubscribeUrl: null,
+    lastSentAt: "",
+    gmailMessageId: "",
     humanizerPass: false,
     humanizerNotes: [],
     greetingNote: "",

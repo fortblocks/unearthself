@@ -39,7 +39,7 @@ const stages: CocoJoin[] = [
   emptyCoco({
     stage: "wording-approved",
     stageLabel: "Wording approved",
-    status: "Waiting for your Send in Coco's chat.",
+    status: "Preview the letter, then use Send now.",
     touch: 1,
     subject: "A note",
     body: "Hello from Drumheller.",
@@ -512,12 +512,20 @@ test("the card page has no Send control and no mail link in any stage", () => {
       }),
     );
     assert.equal(html.includes("mailto:"), false, coco.stage);
+    assert.equal(html.includes("Coco's chat"), false, coco.stage);
     assert.equal(html.includes("Hand file"), false, coco.stage);
     assert.equal(html.includes("Back to unreviewed"), false, coco.stage);
     assert.equal(html.includes(">Refresh<"), false, coco.stage);
     const labels = controlLabels(html);
     for (const label of labels) {
       assert.equal(label === "Send", false, `${coco.stage}: ${label}`);
+    }
+    if (html.includes('id="card-1-subject"')) {
+      assert.equal(labels.includes("Preview"), true, coco.stage);
+      assert.equal(labels.includes("Send now"), true, coco.stage);
+    } else {
+      assert.equal(labels.includes("Preview"), false, coco.stage);
+      assert.equal(labels.includes("Send now"), false, coco.stage);
     }
     if (coco.stage === "wording-approved") assert.equal(html.includes("chris@badlandsbootcamp.com"), true);
     if (coco.stage === "new") assert.equal(labels.includes("Wrong size"), true);

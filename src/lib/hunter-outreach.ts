@@ -2010,6 +2010,10 @@ export type CocoJoin = {
   canWithdraw: boolean;
   wordingNote: string;
   unsubscribeUrl: string | null;
+  /** Last human send, Edmonton clock is applied by the desk. Empty until a letter has gone. */
+  lastSentAt: string;
+  /** Gmail message id from the latest sent or follow-up event. */
+  gmailMessageId: string;
   /** Section 4. False while the letter fails the humanizer. There is no override. */
   humanizerPass: boolean;
   humanizerNotes: string[];
@@ -2029,12 +2033,20 @@ function shownDraftSources(draft: OutreachDraft | undefined): DraftSource[] {
   return parsed.ok ? parsed.sources : [];
 }
 
+function latestGmailSend(record: OutreachRecord | null) {
+  const sent = [...(record?.events ?? [])].reverse().find((event) => event.type === "sent" || event.type === "followup_sent");
+  return {
+    sentAt: record?.lastSentAt ?? sent?.at ?? "",
+    gmailMessageId: sent?.messageId ?? "",
+  };
+}
+
 function statusFor(stage: CocoStage, record: OutreachRecord | null) {
   if (stage === "queued") return "Approved, waiting for Coco.";
   if (stage === "drafting") return "Coco is writing the draft.";
   if (stage === "draft-ready") return "Read the draft, then approve the wording.";
   if (stage === "draft-flagged") return "";
-  if (stage === "wording-approved") return "Waiting for your Send in Coco's chat.";
+  if (stage === "wording-approved") return "Preview the letter, then use Send now.";
   if (stage === "sent") return `Sent, ${record?.touches ?? 0} of 3.`;
   if (stage === "draft-skipped") return "";
   return "";
@@ -2067,6 +2079,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
       : !body.includes(link)
         ? "Approve wording needs the unsubscribe link in the email."
         : "";
+  const sent = latestGmailSend(record);
   return {
     stage,
     stageLabel: stageLabel(stage, record),
@@ -2099,6 +2112,8 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     canWithdraw: stage === "wording-approved",
     wordingNote,
     unsubscribeUrl: link,
+    lastSentAt: sent.sentAt,
+    gmailMessageId: sent.gmailMessageId,
     humanizerPass: voice.pass,
     humanizerNotes: voice.notes,
     greetingNote,
@@ -2726,7 +2741,6 @@ export async function approveAndQueueForCoco(input: {
   queuedBy: string;
   /** Clears a flagged letter and asks Coco for another. Approve does not set this. */
   rewrite?: boolean;
-  fetchImpl?: WakeFetch;
 }): Promise<DeskCocoResult> {
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "unavailable" };
@@ -2761,7 +2775,6 @@ export async function approveAndQueueForCoco(input: {
   if (!rewriting && readyDraft && (readyDraft.subject || readyDraft.body || readyDraft.editedBody)) {
     return { ok: true, stage: cocoStage(approved, existing, Date.now(), dnc, today) };
   }
-  let alreadyQueued = Boolean(existing?.queue?.queuedAt);
   let stored: OutreachRecord | null = null;
   try {
     stored = await withOutreachLock(redis, company.id, async () => {
@@ -2784,13 +2797,9 @@ export async function approveAndQueueForCoco(input: {
         }
         fresh.queue = { queuedAt: new Date().toISOString(), queuedBy: input.queuedBy };
         await writeOutreachRecord(redis, fresh);
-        alreadyQueued = false;
         return fresh;
       }
-      if (fresh.queue?.queuedAt) {
-        alreadyQueued = true;
-        return fresh;
-      }
+      if (fresh.queue?.queuedAt) return fresh;
       fresh.queue = { queuedAt: new Date().toISOString(), queuedBy: input.queuedBy };
       await writeOutreachRecord(redis, fresh);
       return fresh;
@@ -2799,13 +2808,6 @@ export async function approveAndQueueForCoco(input: {
     return { ok: false, error: "queue" };
   }
   if (!stored) return { ok: false, error: "queue" };
-  if (!alreadyQueued) {
-    try {
-      await wakeCocoDraft(company.id, input.fetchImpl);
-    } catch {
-      // The queue is saved. Coco's sweep still finds the card.
-    }
-  }
   return { ok: true, stage: cocoStage(approved, stored, Date.now(), dnc, today) };
 }
 
@@ -2873,7 +2875,6 @@ export async function approveWording(input: {
   cardId: string;
   subject: string;
   body: string;
-  fetchImpl?: WakeFetch;
 }): Promise<DeskCocoResult> {
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "unavailable" };
@@ -2924,11 +2925,6 @@ export async function approveWording(input: {
   }
   if (!outcome) return { ok: false, error: "unavailable" };
   if (!outcome.ok) return { ok: false, error: outcome.error, reasons: outcome.reasons };
-  try {
-    await wakeCocoDraft(company.id, input.fetchImpl);
-  } catch {
-    // The approval is saved. The sweep still finds it.
-  }
   return { ok: true, stage: cocoStage(company, outcome.record, Date.now(), dnc, edmontonToday()) };
 }
 
