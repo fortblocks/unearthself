@@ -1,0 +1,317 @@
+/**
+ * Archer writes a fact pack onto one card.
+ * Method: POST
+ * Route: /api/hunter/archer
+ * Header name: Authorization. Scheme: Bearer. The token value stays in ARCHER_WRITE_TOKEN.
+ * Content-Type: application/json
+ * A sourced fact is a verified hook or a dated signal with a page URL, the same rule as isSourcedFact.
+ * This route accepts only https page URLs. http and a date that is not a real YYYY-MM-DD return 400.
+ * isSourcedFact is unchanged, so a card that already has an http source keeps its status.
+ * Snippets stored on facts are the pack's notes. They do not make a hooked letter eligible.
+ * Optional pack fields are stored on the hook or signal and never gate a card.
+ * { cardId, noFact: true, reason, checkedOn } marks the card researched-no-fact and calls noHookLetter.
+ * When the pack passes isSourcedFact and the existing letter gate, the card is handed to Coco
+ * through predraftWakeTarget. Copy Humanizer and cocoDraft === "checked" are unchanged.
+ * This file does not set the token.
+ *
+ * {
+ *   "cardId": "C-1204",
+ *   "hook": {
+ *     "text": "The about page names a leadership offsite.",
+ *     "sourceUrl": "https://northwind.example/about",
+ *     "sourceDate": "2026-11-01",
+ *     "kind": "offsite"
+ *   },
+ *   "signals": [
+ *     {
+ *       "note": "The about page names a leadership offsite.",
+ *       "sourceUrl": "https://northwind.example/about",
+ *       "date": "2026-11-01",
+ *       "kind": "win"
+ *     }
+ *   ]
+ * }
+ */
+
+import { approvableLetter, handoffEligibleCard, noHookLetter } from "./coco-predraft.ts";
+import { isSourcedFact } from "./coco-letter.ts";
+import {
+  clearNeedsResearch,
+  clearResearchedNoFact,
+  markNeedsResearch,
+  noteResearchedNoFact,
+  type WakeFetch,
+} from "./hunter-outreach.ts";
+import { bearerConfigured } from "./hunter-read.ts";
+import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
+import type { CardHook, Company, DatedSignal, PackMeta, SignalKind } from "./lead-score.ts";
+
+export const ARCHER_WRITE_TOKEN_ENV = "ARCHER_WRITE_TOKEN";
+
+export const ARCHER_FACT_RETURN = {
+  method: "POST",
+  route: "/api/hunter/archer",
+  contentType: "application/json",
+  authHeader: "Authorization",
+  authScheme: "Bearer",
+  tokenEnv: ARCHER_WRITE_TOKEN_ENV,
+} as const;
+
+const NO_STORE = { "cache-control": "no-store" };
+const MAX_BODY_BYTES = 16_384;
+const SOURCE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const CARD_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const PLAIN_TEXT = /^[A-Za-z0-9][A-Za-z0-9 .,'’:/_+#()?!-]*$/;
+const META_MAX = 80;
+const REASON_MAX = 160;
+const SIGNAL_KINDS = new Set<SignalKind>(["hiring", "office", "expansion", "win", "year-end"]);
+const META_FIELDS = [
+  ["client_claim", "clientClaim"],
+  ["intake_line", "intakeLine"],
+  ["angle", "angle"],
+  ["segment", "segment"],
+  ["lead_flag", "leadFlag"],
+  ["found_by", "foundBy"],
+  ["g2_stamp", "g2Stamp"],
+] as const;
+
+type CardFact = { sourceUrl: string; fetchedOn: string; snippet: string };
+type Read<T> = { value: T | null; error?: string };
+
+function json(body: unknown, status: number) {
+  return Response.json(body, { status, headers: NO_STORE });
+}
+
+function text(value: unknown, max: number) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max) return "";
+  return trimmed;
+}
+
+/** Archer route only. http is rejected here. isSourcedFact still accepts an http source already on a card. */
+function httpsPageUrl(value: unknown): { state: "absent" } | { state: "bad" } | { state: "ok"; url: string } {
+  if (value === undefined) return { state: "absent" };
+  if (typeof value !== "string") return { state: "bad" };
+  const url = value.trim();
+  if (!url || url.length > 500 || /\s/.test(url)) return { state: "bad" };
+  if (!/^https:\/\//i.test(url)) return { state: "bad" };
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { state: "bad" };
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname) return { state: "bad" };
+  return { state: "ok", url };
+}
+
+function calendarDate(value: unknown): { state: "absent" } | { state: "bad" } | { state: "ok"; date: string } {
+  if (value === undefined) return { state: "absent" };
+  if (typeof value !== "string") return { state: "bad" };
+  const date = value.trim();
+  if (!SOURCE_DATE.test(date)) return { state: "bad" };
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const day = Number(date.slice(8, 10));
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) return { state: "bad" };
+  return { state: "ok", date };
+}
+
+function plainMeta(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  if (!trimmed || trimmed.length > META_MAX || !PLAIN_TEXT.test(trimmed)) return "";
+  return trimmed;
+}
+
+function readPack(row: Record<string, unknown>): PackMeta | undefined {
+  const pack: PackMeta = {};
+  for (const [jsonKey, field] of META_FIELDS) {
+    const value = plainMeta(row[jsonKey]);
+    if (value) pack[field] = value;
+  }
+  return Object.keys(pack).length > 0 ? pack : undefined;
+}
+
+function readHook(value: unknown): Read<CardHook> {
+  if (value == null) return { value: null };
+  if (typeof value !== "object" || Array.isArray(value)) return { value: null, error: "hook" };
+  const row = value as Record<string, unknown>;
+  const sourceUrl = httpsPageUrl(row.sourceUrl);
+  if (sourceUrl.state === "bad") return { value: null, error: "sourceUrl" };
+  const sourceDate = calendarDate(row.sourceDate);
+  if (sourceDate.state === "bad") return { value: null, error: "sourceDate" };
+  const hookText = text(row.text, 500);
+  if (!hookText || sourceUrl.state !== "ok" || sourceDate.state !== "ok") return { value: null };
+  const kind = text(row.kind, 40) || "research";
+  const pack = readPack(row);
+  const hook: CardHook = { text: hookText, sourceUrl: sourceUrl.url, sourceDate: sourceDate.date, kind };
+  return { value: pack ? { ...hook, pack } : hook };
+}
+
+function readSignal(value: unknown, index: number): Read<DatedSignal> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { value: null, error: "signals" };
+  const row = value as Record<string, unknown>;
+  const sourceUrl = httpsPageUrl(row.sourceUrl);
+  if (sourceUrl.state === "bad") return { value: null, error: "sourceUrl" };
+  const date = calendarDate(row.date);
+  if (date.state === "bad") return { value: null, error: "date" };
+  const note = text(row.note, 500);
+  if (!note || sourceUrl.state !== "ok" || date.state !== "ok") return { value: null };
+  const kindRaw = text(row.kind, 20);
+  const kind: SignalKind = SIGNAL_KINDS.has(kindRaw as SignalKind) ? (kindRaw as SignalKind) : "win";
+  const id = text(row.id, 40);
+  const pack = readPack(row);
+  const signal: DatedSignal = {
+    id: id && /^[A-Za-z0-9_-]{1,40}$/.test(id) ? id : `archer-${index + 1}`,
+    kind,
+    date: date.date,
+    sourceUrl: sourceUrl.url,
+    note,
+  };
+  return { value: pack ? { ...signal, pack } : signal };
+}
+
+function readFact(value: unknown): Read<CardFact> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { value: null, error: "facts" };
+  const row = value as Record<string, unknown>;
+  const sourceUrl = httpsPageUrl(row.sourceUrl);
+  if (sourceUrl.state === "bad") return { value: null, error: "sourceUrl" };
+  const fetchedOn = calendarDate(row.fetchedOn);
+  if (fetchedOn.state === "bad") return { value: null, error: "fetchedOn" };
+  const snippet = text(row.snippet, 500);
+  if (!snippet || sourceUrl.state !== "ok" || fetchedOn.state !== "ok") return { value: null };
+  return { value: { sourceUrl: sourceUrl.url, fetchedOn: fetchedOn.date, snippet } };
+}
+
+function noFactReason(value: unknown) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  if (trimmed.length < 3 || trimmed.length > REASON_MAX || !PLAIN_TEXT.test(trimmed)) return "";
+  return trimmed;
+}
+
+function sameFact(left: CardFact, right: CardFact) {
+  return left.sourceUrl === right.sourceUrl && left.snippet === right.snippet;
+}
+
+function appendFacts(existing: readonly CardFact[], added: readonly CardFact[]) {
+  const next = [...existing];
+  for (const fact of added) {
+    if (next.some((item) => sameFact(item, fact))) continue;
+    next.push(fact);
+  }
+  return next;
+}
+
+/** Lands a pack on the card. Eligibility stays with isSourcedFact, which reads the hook and dated signals. */
+export function applyArcherFactPack(
+  company: Company,
+  pack: { hook: CardHook | null; signals: DatedSignal[]; facts: CardFact[] },
+): Company {
+  const fromHook: CardFact[] = pack.hook
+    ? [{ sourceUrl: pack.hook.sourceUrl, fetchedOn: pack.hook.sourceDate, snippet: pack.hook.text }]
+    : [];
+  const fromSignals: CardFact[] = pack.signals.map((signal) => ({
+    sourceUrl: signal.sourceUrl,
+    fetchedOn: signal.date,
+    snippet: signal.note,
+  }));
+  const signals = [...(company.signals ?? [])];
+  for (const signal of pack.signals) {
+    const duplicate = signals.some(
+      (item) => item.sourceUrl === signal.sourceUrl && item.date === signal.date && item.note === signal.note,
+    );
+    if (!duplicate) signals.push(signal);
+  }
+  return {
+    ...company,
+    ...(pack.hook ? { hook: pack.hook } : {}),
+    ...(signals.length ? { signals } : {}),
+    facts: appendFacts(company.facts ?? [], [...fromHook, ...fromSignals, ...pack.facts]),
+  };
+}
+
+export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch) {
+  const started = Date.now();
+  let cardId = "";
+  const finish = (status: number, body: unknown) => {
+    console.info(JSON.stringify({ archer: "facts", cardId, status, ms: Date.now() - started }));
+    return json(body, status);
+  };
+  try {
+    if (request.method !== "POST") return finish(405, { error: "Method not allowed" });
+    if (!bearerConfigured(request.headers.get("authorization"), process.env[ARCHER_WRITE_TOKEN_ENV])) {
+      return finish(401, { error: "Unauthorized" });
+    }
+    const contentType = request.headers.get("content-type") ?? "";
+    if (!/^application\/json(?:\s*;|$)/i.test(contentType)) return finish(415, { error: "Unsupported media type" });
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength > MAX_BODY_BYTES) return finish(413, { error: "Payload too large" });
+    let payload: unknown;
+    try {
+      payload = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return finish(400, { error: "invalid", field: "body" });
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return finish(400, { error: "invalid", field: "body" });
+    const row = payload as Record<string, unknown>;
+    cardId = text(row.cardId, 80);
+    if (!CARD_ID.test(cardId)) return finish(400, { error: "invalid", field: "cardId" });
+    if ("noFact" in row && typeof row.noFact !== "boolean") return finish(400, { error: "invalid", field: "noFact" });
+    const redis = await getRedisClient();
+    if (!redis) return finish(503, { error: "Unavailable", retryable: true });
+    const loaded = await loadBook();
+    if (loaded.storage !== "redis") return finish(503, { error: "Unavailable", retryable: true });
+    const company = loaded.book.companies.find((item) => item.id === cardId);
+    if (!company) return finish(404, { error: "unknown-card" });
+    if (row.noFact === true) {
+      const reason = noFactReason(row.reason);
+      if (!reason) return finish(400, { error: "invalid", field: "reason" });
+      const checkedOn = calendarDate(row.checkedOn);
+      if (checkedOn.state !== "ok") return finish(400, { error: "invalid", field: "checkedOn" });
+      if (row.hook != null || row.signals != null || row.facts != null) return finish(400, { error: "invalid", field: "noFact" });
+      const stamped = await noteResearchedNoFact(cardId, { reason, checkedOn: checkedOn.date });
+      if (!stamped) return finish(503, { error: "Unavailable", retryable: true });
+      const letter = noHookLetter(company);
+      if (!letter) await markNeedsResearch(cardId);
+      return finish(200, { ok: true, cardId, noFact: true, letter: letter ? "letter" : "needs-research" });
+    }
+    const hookRead = readHook(row.hook);
+    if (hookRead.error) return finish(400, { error: "invalid", field: hookRead.error });
+    if (row.signals != null && !Array.isArray(row.signals)) return finish(400, { error: "invalid", field: "signals" });
+    const signals: DatedSignal[] = [];
+    for (const [index, item] of (Array.isArray(row.signals) ? row.signals.slice(0, 8) : []).entries()) {
+      const signal = readSignal(item, index);
+      if (signal.error) return finish(400, { error: "invalid", field: signal.error });
+      if (signal.value) signals.push(signal.value);
+    }
+    if (row.facts != null && !Array.isArray(row.facts)) return finish(400, { error: "invalid", field: "facts" });
+    const facts: CardFact[] = [];
+    for (const item of Array.isArray(row.facts) ? row.facts.slice(0, 8) : []) {
+      const fact = readFact(item);
+      if (fact.error) return finish(400, { error: "invalid", field: fact.error });
+      if (fact.value) facts.push(fact.value);
+    }
+    const hook = hookRead.value;
+    if (!hook && signals.length === 0 && facts.length === 0) {
+      return finish(200, { ok: true, cardId, sourced: isSourcedFact(company), coco: "ineligible" });
+    }
+    const next = applyArcherFactPack(company, { hook, signals, facts });
+    await saveBook({ ...loaded.book, companies: loaded.book.companies.map((item) => (item.id === cardId ? next : item)) });
+    const sourced = isSourcedFact(next);
+    if (!sourced || !approvableLetter(next)) {
+      return finish(200, { ok: true, cardId, sourced, coco: "ineligible" });
+    }
+    await clearResearchedNoFact(cardId);
+    await clearNeedsResearch(cardId);
+    const handed = await handoffEligibleCard(cardId, { fetchImpl });
+    if (handed === "unavailable") return finish(503, { error: "Unavailable", retryable: true });
+    const coco = handed === "coco" ? "woken" : handed === "capped" ? "waiting" : "ineligible";
+    return finish(200, { ok: true, cardId, sourced: true, coco });
+  } catch {
+    return finish(503, { error: "Unavailable", retryable: true });
+  }
+}

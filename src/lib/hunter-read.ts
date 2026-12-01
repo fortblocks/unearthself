@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { HUNTER_SIGNALS } from "../data/hunter-profile.ts";
 import { getRedisClient, loadBook } from "./leads-book.ts";
-import { edmontonToday, type Company } from "./lead-score.ts";
+import { edmontonToday, type Company, type PackMeta } from "./lead-score.ts";
 import { isStoredJudgment } from "./buyer-judgment.ts";
 import { countsForToday, isContactReady } from "./hunter-cap.ts";
 import { HUNTER_DAY_RUN_WINDOW, newCardsFiledOnDay, readHunterRuns, type HunterRunEntry } from "./hunter-runs.ts";
@@ -401,9 +401,24 @@ export function contactStatus(company: {
   return "no-contact";
 }
 
+const PACK_KEYS = ["clientClaim", "intakeLine", "angle", "segment", "leadFlag", "foundBy", "g2Stamp"] as const;
+
+function storedPack(company: Company): PackMeta | undefined {
+  const pack: PackMeta = {};
+  const sources = [company.hook?.pack, ...(company.signals ?? []).map((signal) => signal.pack)];
+  for (const source of sources) {
+    if (!source) continue;
+    for (const key of PACK_KEYS) {
+      if (!pack[key] && source[key]) pack[key] = source[key];
+    }
+  }
+  return Object.keys(pack).length > 0 ? pack : undefined;
+}
+
 function readCardFields(company: Company) {
   const query = company.lineage?.query ?? "";
   const reason = isStoredJudgment(company.buyerJudgment) ? company.buyerJudgment.reason : (company.why ?? "");
+  const pack = storedPack(company);
   return {
     reason: reason.slice(0, 240),
     fitBand: company.fitRating?.band ?? "",
@@ -413,6 +428,7 @@ function readCardFields(company: Company) {
     profileHits: profileHitIds(company),
     contactStatus: contactStatus(company),
     scoreParts: company.hunterBreak ?? null,
+    ...(pack ? { pack } : {}),
   };
 }
 

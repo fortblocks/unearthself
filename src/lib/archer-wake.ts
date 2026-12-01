@@ -1,0 +1,53 @@
+/**
+ * Wakes Archer for one card. The body is the card id only.
+ * The URL, key, and header name stay in the environment:
+ * ARCHER_RESEARCH_WEBHOOK_URL, ARCHER_RESEARCH_WEBHOOK_KEY, ARCHER_RESEARCH_WEBHOOK_HEADER.
+ * A missing setting makes no call. This file does not set those values.
+ */
+
+import type { WakeFetch } from "./hunter-outreach.ts";
+
+export const ARCHER_WAKE_ENV = {
+  url: "ARCHER_RESEARCH_WEBHOOK_URL",
+  key: "ARCHER_RESEARCH_WEBHOOK_KEY",
+  header: "ARCHER_RESEARCH_WEBHOOK_HEADER",
+} as const;
+
+const WEBHOOK_TIMEOUT_MS = 2500;
+
+function archerWebhookReady() {
+  const url = (process.env[ARCHER_WAKE_ENV.url] ?? "").trim();
+  const key = (process.env[ARCHER_WAKE_ENV.key] ?? "").trim();
+  const header = (process.env[ARCHER_WAKE_ENV.header] ?? "").trim();
+  if (!url || !key || !header || !/^[A-Za-z0-9-]+$/.test(header)) return null;
+  return { url, key, header };
+}
+
+/** True when the wake URL, key, and header name are all present. The values are not returned. */
+export function archerWebhookConfigured() {
+  return archerWebhookReady() !== null;
+}
+
+/** Wakes Archer with the card id only. A missing setting makes no call. */
+export async function wakeArcherResearch(cardId: string, fetchImpl?: WakeFetch) {
+  const ready = archerWebhookReady();
+  if (!ready) return { called: false, status: 0 };
+  const call = fetchImpl ?? fetch;
+  try {
+    const response = await call(ready.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", [ready.header]: ready.key },
+      body: JSON.stringify({ cardId }),
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+    });
+    if (response.status < 200 || response.status >= 300) {
+      console.error(JSON.stringify({ webhook: "archer-research", cardId, status: response.status, reason: "http" }));
+      return { called: true, status: response.status };
+    }
+    console.info(JSON.stringify({ webhook: "archer-research", cardId, status: response.status }));
+    return { called: true, status: response.status };
+  } catch {
+    console.error(JSON.stringify({ webhook: "archer-research", cardId, status: 0, reason: "thrown" }));
+    return { called: true, status: 0 };
+  }
+}

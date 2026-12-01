@@ -42,6 +42,7 @@ import {
   signalContribution,
   type Company,
   type Industry,
+  type PackMeta,
   type LeadCity,
   type ScoreBand,
 } from "@/lib/lead-score";
@@ -602,6 +603,32 @@ function CompanyRow({
   );
 }
 
+const PACK_NOTES: [keyof PackMeta, string][] = [
+  ["clientClaim", "Client claim"],
+  ["intakeLine", "Intake"],
+  ["angle", "Angle"],
+  ["segment", "Segment"],
+  ["leadFlag", "Lead flag"],
+  ["foundBy", "Found by"],
+  ["g2Stamp", "G2 stamp"],
+];
+
+function researchNotes(company: Company) {
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  const packs = [company.hook?.pack, ...(company.signals ?? []).map((signal) => signal.pack)];
+  for (const pack of packs) {
+    if (!pack) continue;
+    for (const [key, label] of PACK_NOTES) {
+      const value = pack[key];
+      if (!value || seen.has(key)) continue;
+      seen.add(key);
+      notes.push(`${label}: ${value}`);
+    }
+  }
+  return notes;
+}
+
 function CompanyPanel({
   company,
   coco,
@@ -695,6 +722,7 @@ function CompanyPanel({
   }
 
   const since = company.lastTouch ? daysBetween(today, company.lastTouch) : null;
+  const notes = researchNotes(company);
 
   return (
     <div className="mb-4 grid gap-6 border border-line bg-paper p-4">
@@ -793,6 +821,18 @@ function CompanyPanel({
               </li>
             ))}
           </ul>
+        ) : null}
+        {notes.length > 0 ? (
+          <div className="mt-3">
+            <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Research notes</p>
+            <ul className="mt-2 space-y-1">
+              {notes.map((line) => (
+                <li key={line} className="text-sm text-coal">
+                  {line}
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
       </div>
 
