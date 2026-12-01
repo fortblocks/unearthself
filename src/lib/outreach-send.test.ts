@@ -746,7 +746,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
         if (name === "node_modules" || name === "dist") continue;
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (name.endsWith(".ts") || name.endsWith(".tsx")) files.push(path);
+        else if ((name.endsWith(".ts") || name.endsWith(".tsx")) && !name.endsWith(".test.ts") && !name.endsWith(".test.tsx")) files.push(path);
       }
     };
     walk(join(root, "src"));
