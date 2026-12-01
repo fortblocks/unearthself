@@ -58,6 +58,7 @@ function company(over: Partial<Company> = {}): Company {
     pipeline: over.pipeline,
     cardFlags: over.cardFlags,
     emailMx: over.emailMx,
+    cocoDraft: over.cocoDraft,
   };
 }
 
@@ -106,8 +107,8 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
 
   test("counts add up per gate on a fixture book", () => {
     const longHook = Array.from({ length: 6 }, () => "The public page says the firm inspects pipelines for its crews across Alberta.").join(" ");
-    const notToday = company({ id: "not-today", filedOn: "2026-11-30" });
-    const notTodayAgain = company({ id: "not-today-again", filedOn: "2026-11-30", org: "Second Yesterday" });
+    const outsideLookback = company({ id: "outside-lookback", filedOn: "2026-11-24" });
+    const outsideLookbackAgain = company({ id: "outside-again", filedOn: "2026-11-01", org: "Second Old" });
     const noScore = company({ id: "no-score", hunterScore: undefined });
     const skipped = company({ id: "skipped", review: "skipped" });
     const expired = company({ id: "expired", review: "expired-unreviewed" });
@@ -135,9 +136,12 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
       },
     });
     const draftable = company({ id: "draftable" });
+    const lookback = company({ id: "lookback", filedOn: "2026-11-25" });
+    const checked = company({ id: "checked", cocoDraft: "checked" });
+    const answered = company({ id: "answered", cocoDraft: "drafted" });
     const companies = [
-      notToday,
-      notTodayAgain,
+      outsideLookback,
+      outsideLookbackAgain,
       noScore,
       skipped,
       expired,
@@ -152,6 +156,9 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
       letterFailed,
       voiceFailed,
       draftable,
+      lookback,
+      checked,
+      answered,
     ];
     const records = new Map<string, OutreachRecord>([
       [needsResearch.id, record(needsResearch.id, { draftSkipped: { reason: NEEDS_RESEARCH_REASON, touch: 1, at: "2026-12-01T00:00:00.000Z" } })],
@@ -163,13 +170,15 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
     const ready = selectPredraftCompanies(companies, records, [], TODAY);
     const research = selectNeedsResearchCompanies(companies, records, [], TODAY);
     const gates = [
-      counts.notToday,
+      counts.outsideLookback,
+      counts.checked,
       counts.noScore,
       counts.skipped,
       counts.expired,
       counts.notContactReady,
       counts.notOnDesk,
       counts.needsResearch,
+      counts.cocoAlreadyAnswered,
       counts.cocoBlockReasons,
       counts.rejected,
       counts.sent,
@@ -180,7 +189,9 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
     ];
     assert.equal(counts.predraftConsidered, companies.length);
     assert.equal(gates.reduce((sum, n) => sum + n, 0) + ready.length, counts.predraftConsidered);
-    assert.equal(counts.notToday, 2);
+    assert.equal(counts.outsideLookback, 2);
+    assert.equal(counts.checked, 1);
+    assert.equal(counts.cocoAlreadyAnswered, 1);
     assert.equal(counts.noScore, 1);
     assert.equal(counts.skipped, 1);
     assert.equal(counts.expired, 1);
@@ -195,7 +206,7 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
     assert.equal(counts.letterFailed, 1);
     assert.equal(counts.voiceFailed, 1);
     assert.equal(counts.unsourced + counts.letterFailed + counts.voiceFailed, research.length);
-    assert.deepEqual(ready.map((card) => card.id), ["draftable"]);
+    assert.deepEqual(ready.map((card) => card.id), ["draftable", "lookback"]);
     assert.deepEqual(research.map((card) => card.id).sort(), ["letter-failed", "unsourced", "voice-failed"]);
 
     const line = emptyHunterPredraftFunnel(TODAY);
@@ -217,13 +228,15 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
       "verifiedEmail",
       "contactReady",
       "predraftConsidered",
-      "notToday",
+      "outsideLookback",
+      "checked",
       "noScore",
       "skipped",
       "expired",
       "notContactReady",
       "notOnDesk",
       "needsResearch",
+      "cocoAlreadyAnswered",
       "cocoBlockReasons",
       "rejected",
       "sent",
@@ -237,7 +250,7 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
     ]);
     assert.equal(printed.funnel, "hunter-predraft");
     assert.equal(printed.day, TODAY);
-    assert.equal(printed.predraftConsidered, 16);
+    assert.equal(printed.predraftConsidered, companies.length);
   });
 
   test("apollo search counts add up on a fixture book", async () => {

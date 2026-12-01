@@ -1,12 +1,12 @@
 /**
- * After the day's leads are filed and scored, draft a few of them.
+ * After leads are filed and scored, draft a few of them.
+ * Today's cards come first. Older contact-ready cards in the lookback window follow.
  * Queued, rate-limited, and skipped once the monthly cap is spent.
  * Nothing here sends mail. Approve still belongs to Christopher.
  */
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
-import { cardHasNothingSourced } from "./coco-draft.ts";
-import { cocoLetter, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
@@ -34,7 +34,7 @@ import {
 import { leadOnDesk } from "./lead-card-view.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
-import { edmontonToday, type Company } from "./lead-score.ts";
+import { daysBetween, edmontonToday, type Company } from "./lead-score.ts";
 
 /** How many cards one pass may draft. Later passes, including after the day's last Hunter run, take the rest. */
 export const COCO_PREDRAFT_BURST = 4;
@@ -42,19 +42,60 @@ export const COCO_PREDRAFT_BURST = 4;
 /** Passes one predraft call may take. 12 bursts cover the daily contact-ready ceiling. */
 export const COCO_PREDRAFT_MAX_PASSES = 12;
 
+/**
+ * Edmonton days, including today, that predraft will still take an undrafted contact-ready card.
+ * Change this number to widen or narrow the window.
+ */
+export const PREDRAFT_LOOKBACK_DAYS = 7;
+
+/**
+ * The step a stored predraft wakes.
+ * The default is Coco. A later research step can replace this without rewriting the pass.
+ */
+export type PredraftWakeTarget = {
+  name: string;
+  wake: (cardId: string, fetchImpl?: WakeFetch) => Promise<{ called: boolean; status: number }>;
+};
+
+export const cocoPredraftWake: PredraftWakeTarget = {
+  name: "coco",
+  wake: wakeCocoDraft,
+};
+
+/** Wake predraft calls. Archer is not wired. */
+export function predraftWakeTarget(): PredraftWakeTarget {
+  return cocoPredraftWake;
+}
+
 export function predraftCounterKey(today: string) {
   return `unearth:coco:predraft:v1:${today}`;
 }
 
+function filedInPredraftWindow(filedOn: string | undefined, today: string) {
+  if (!filedOn) return false;
+  const age = daysBetween(today, filedOn);
+  if (age == null || age < 0) return false;
+  return age < PREDRAFT_LOOKBACK_DAYS;
+}
+
+/** Coco already posted a draft or a skip. Pending from the wake is not an answer. */
+function cocoAlreadyAnswered(company: Company, record: OutreachRecord | null) {
+  if (company.cocoDraft === "drafted") return true;
+  if (!record) return false;
+  return record.events.some((event) => event.type === "drafted" || event.type === "draft_skipped");
+}
+
 /** First failing predraftCandidate condition. Empty when the card is still a candidate. */
 export type PredraftGate =
-  | "notToday"
+  | "outsideLookback"
+  | "checked"
   | "noScore"
   | "skipped"
   | "expired"
   | "notContactReady"
   | "notOnDesk"
   | "needsResearch"
+  | "cocoAlreadyAnswered"
   | "cocoBlockReasons"
   | "rejected"
   | "sent"
@@ -66,9 +107,9 @@ export type LetterGate = "unsourced" | "letterFailed" | "voiceFailed";
 export type PredraftGateCounts = Record<PredraftGate | LetterGate | "predraftConsidered", number>;
 
 /**
- * The same checks as predraftCandidate, in the same order, named for the condition that fails.
- * notContactReady is tested before notOnDesk, matching the short-circuit of that or.
- * skipped and expired are the two review values of the same check.
+ * The same checks as predraftCandidate, in the same order.
+ * outsideLookback is a filing date outside the lookback window.
+ * checked is cocoDraft === "checked". notContactReady is tested before notOnDesk.
  */
 export function predraftBlock(
   company: Company,
@@ -76,7 +117,8 @@ export function predraftBlock(
   dnc: DncEntry[],
   today: string,
 ): PredraftGate | "" {
-  if (company.filedOn !== today) return "notToday";
+  if (!filedInPredraftWindow(company.filedOn, today)) return "outsideLookback";
+  if (company.cocoDraft === "checked") return "checked";
   if (typeof company.hunterScore !== "number") return "noScore";
   if (company.review === "skipped") return "skipped";
   if (company.review === "expired-unreviewed") return "expired";
@@ -84,6 +126,7 @@ export function predraftBlock(
   if (!leadOnDesk(company)) return "notOnDesk";
   const record = records.get(company.id) ?? null;
   if (record?.draftSkipped?.reason === NEEDS_RESEARCH_REASON) return "needsResearch";
+  if (cocoAlreadyAnswered(company, record)) return "cocoAlreadyAnswered";
   if (cocoBlockReasons(company, record, dnc, today).length > 0) return "cocoBlockReasons";
   if (record?.draftRejected?.check) return "rejected";
   if (record?.firstSentAt || record?.sendApproved || (record?.touches ?? 0) > 0) return "sent";
@@ -92,6 +135,10 @@ export function predraftBlock(
   return "";
 }
 
+/**
+ * Shared eligibility for a site predraft and for Needs research.
+ * Drafting and the wake also require isSourcedFact. Needs research keeps every other candidate.
+ */
 function predraftCandidate(
   company: Company,
   records: ReadonlyMap<string, OutreachRecord>,
@@ -101,18 +148,58 @@ function predraftCandidate(
   return predraftBlock(company, records, dnc, today) === "";
 }
 
-/**
- * A letter the site may file. It needs a real sourced fact and the same voice check Approve wording uses.
- * No hook, no dated signal, and nothing else sourced means skip. A composed sentence is not a source.
- */
-function reviewedLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
-  if (cardHasNothingSourced(company)) return { letter: null, block: "unsourced" };
-  const letter = cocoLetter(company);
-  if (!letter) return { letter: null, block: "letterFailed" };
-  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return { letter: null, block: "voiceFailed" };
-  return { letter, block: "" };
+/** Today's cards first. Then higher scores. The oldest filing date is last. */
+function comparePredraft(today: string) {
+  return (a: Company, b: Company) => {
+    const aToday = a.filedOn === today ? 0 : 1;
+    const bToday = b.filedOn === today ? 0 : 1;
+    if (aToday !== bToday) return aToday - bToday;
+    const score = (b.hunterScore ?? 0) - (a.hunterScore ?? 0);
+    if (score !== 0) return score;
+    const filed = (b.filedOn ?? "").localeCompare(a.filedOn ?? "");
+    if (filed !== 0) return filed;
+    return a.id.localeCompare(b.id);
+  };
 }
 
+function uniqueById(companies: readonly Company[]) {
+  const seen = new Set<string>();
+  const unique: Company[] = [];
+  for (const company of companies) {
+    if (seen.has(company.id)) continue;
+    seen.add(company.id);
+    unique.push(company);
+  }
+  return unique;
+}
+
+function voiceCheckedLetter(company: Company, letter: { subject: string; body: string } | null) {
+  if (!letter) return null;
+  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
+  return letter;
+}
+
+/**
+ * A letter the site may file, and the first reason it cannot.
+ * unsourced is !isSourcedFact. A coloured letter is tried before the plain one.
+ */
+function reviewedLetter(company: Company): { letter: { subject: string; body: string } | null; block: LetterGate | "" } {
+  if (!isSourcedFact(company)) return { letter: null, block: "unsourced" };
+  const coloured = cocoLetter(company);
+  const colouredChecked = voiceCheckedLetter(company, coloured);
+  if (colouredChecked) return { letter: colouredChecked, block: "" };
+  const plain = cocoLetter(company, { colour: false });
+  const plainChecked = voiceCheckedLetter(company, plain);
+  if (plainChecked) return { letter: plainChecked, block: "" };
+  if (!coloured && !plain) return { letter: null, block: "letterFailed" };
+  return { letter: null, block: "voiceFailed" };
+}
+
+/**
+ * A letter the site may file. It uses the same sourced-fact rule as cleanup and the wake.
+ * A description, a website line, markup, or an org/industry/place sentence is not enough.
+ * Colour from a description is kept only when the voice check still passes.
+ */
 export function approvableLetter(company: Company) {
   return reviewedLetter(company).letter;
 }
@@ -130,13 +217,15 @@ export function countPredraftBook(
 ): PredraftGateCounts {
   const counts: PredraftGateCounts = {
     predraftConsidered: companies.length,
-    notToday: 0,
+    outsideLookback: 0,
+    checked: 0,
     noScore: 0,
     skipped: 0,
     expired: 0,
     notContactReady: 0,
     notOnDesk: 0,
     needsResearch: 0,
+    cocoAlreadyAnswered: 0,
     cocoBlockReasons: 0,
     rejected: 0,
     sent: 0,
@@ -171,9 +260,11 @@ export function selectPredraftCompanies(
   dnc: DncEntry[],
   today: string,
 ) {
-  return companies
-    .filter((company) => predraftCandidate(company, records, dnc, today) && approvableLetter(company))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  return uniqueById(
+    companies
+      .filter((company) => predraftCandidate(company, records, dnc, today) && isSourcedFact(company) && approvableLetter(company))
+      .sort(comparePredraft(today)),
+  );
 }
 
 /** Contact-ready cards with nothing specific to quote. They are marked, not drafted. */
@@ -183,9 +274,11 @@ export function selectNeedsResearchCompanies(
   dnc: DncEntry[],
   today: string,
 ) {
-  return companies
-    .filter((company) => predraftCandidate(company, records, dnc, today) && !approvableLetter(company))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  return uniqueById(
+    companies
+      .filter((company) => predraftCandidate(company, records, dnc, today) && !approvableLetter(company))
+      .sort(comparePredraft(today)),
+  );
 }
 
 async function spentDollars(redis: LeadsRedis, month: string) {
@@ -215,14 +308,15 @@ export function predraftFollowsHunter(result: { ok: boolean; skipped?: string })
 }
 
 /**
- * Drafts today's scored leads, one burst at a time, until the queue is empty or the daily cap is spent.
+ * Drafts scored leads in the lookback window, one burst at a time, until the queue is empty or a cap is spent.
  * A later call picks up whatever this call left, including a call after Hunter has stopped for the day.
- * Wakes Coco only for a letter that passed the check, and only through the existing webhook.
+ * Each card is taken at most once in the call. The wake is the configured target. The default is Coco.
  */
 export async function predraftFiledLeads(options?: {
   today?: string;
   fetchImpl?: WakeFetch;
   maxPasses?: number;
+  wake?: PredraftWakeTarget;
   /** Filled with counts. Omitting it leaves the pass as it was. */
   funnel?: PredraftFunnelCounts;
 }): Promise<PredraftResult> {
@@ -258,20 +352,26 @@ export async function predraftFiledLeads(options?: {
   const drafted: string[] = [];
   const flagged: string[] = [];
   let cocoWoken = 0;
+  const handled = new Set<string>();
+  const wake = options?.wake ?? predraftWakeTarget();
   const passes = Math.max(1, options?.maxPasses ?? COCO_PREDRAFT_MAX_PASSES);
   let stopped: PredraftResult["stopped"] = "";
   let halt = false;
   for (let pass = 0; pass < passes && !halt; pass += 1) {
     const afterMarks = await readOutreachMap(redis);
-    const waiting = selectPredraftCompanies(book.companies, afterMarks, dnc, today).slice(0, COCO_PREDRAFT_BURST);
+    const waiting = selectPredraftCompanies(book.companies, afterMarks, dnc, today)
+      .filter((company) => !handled.has(company.id))
+      .slice(0, COCO_PREDRAFT_BURST);
     if (waiting.length === 0) break;
     for (const company of waiting) {
+      if (handled.has(company.id)) continue;
       const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
       if (!reserved.allowed) {
         stopped = "cap";
         halt = true;
         break;
       }
+      handled.add(company.id);
       const letter = approvableLetter(company);
       if (!letter) {
         await redis.decr(predraftCounterKey(today));
@@ -293,8 +393,9 @@ export async function predraftFiledLeads(options?: {
         continue;
       }
       drafted.push(company.id);
-      const wake = await wakeCocoDraft(company.id, options?.fetchImpl);
-      if (wake.called && wake.status >= 200 && wake.status < 300) cocoWoken += 1;
+      if (!isSourcedFact(company)) continue;
+      const woken = await wake.wake(company.id, options?.fetchImpl);
+      if (woken.called && woken.status >= 200 && woken.status < 300) cocoWoken += 1;
     }
   }
   if (options?.funnel) {
