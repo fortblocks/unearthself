@@ -26,12 +26,24 @@ export type Buyer = {
 /** Dated public signals. Timing is derived from these, never typed in. */
 export type SignalKind = "hiring" | "office" | "expansion" | "win" | "year-end";
 
+/** Stored with an Archer hook or signal. Eligibility does not read it. */
+export type PackMeta = {
+  clientClaim?: string;
+  intakeLine?: string;
+  angle?: string;
+  segment?: string;
+  leadFlag?: string;
+  foundBy?: string;
+  g2Stamp?: string;
+};
+
 export type DatedSignal = {
   id: string;
   kind: SignalKind;
   date: string;
   sourceUrl: string;
   note: string;
+  pack?: PackMeta;
 };
 
 export type WhySource = {
@@ -179,6 +191,7 @@ export type CardHook = {
   sourceUrl: string;
   sourceDate: string;
   kind: string;
+  pack?: PackMeta;
 };
 
 export type ScoutIngest = {

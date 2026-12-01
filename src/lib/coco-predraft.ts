@@ -83,6 +83,14 @@ export function needsArcherResearch(company: Company) {
   return isContactReady(company) && !isSourcedFact(company);
 }
 
+/**
+ * The no-hook letter. The template slot is empty until that path lands.
+ * Null leaves a researched-no-fact card at Needs research.
+ */
+export function noHookLetter(_company: Company): { subject: string; body: string } | null {
+  return null;
+}
+
 export function predraftCounterKey(today: string) {
   return `unearth:coco:predraft:v1:${today}`;
 }
@@ -306,7 +314,7 @@ function archerCandidate(
 ) {
   if (!needsArcherResearch(company)) return false;
   const record = records.get(company.id) ?? null;
-  if (record?.archerWokenAt) return false;
+  if (record?.archerWokenAt || record?.researchedNoFact) return false;
   if (record?.firstSentAt || record?.sendApproved || (record?.touches ?? 0) > 0) return false;
   const draft = record?.drafts?.["1"];
   if (draft?.subject || draft?.body || draft?.editedSubject || draft?.editedBody) return false;

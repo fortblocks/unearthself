@@ -19,6 +19,9 @@ import { handleArcherFacts } from "@/lib/archer-facts";
  *     "kind": "offsite"
  *   }
  * }
+ * sourceUrl must be https. http, a malformed URL, and a date that is not a real YYYY-MM-DD return 400.
+ * isSourcedFact is unchanged. Optional pack fields are stored and do not gate the card.
+ * { "cardId", "noFact": true, "reason", "checkedOn" } marks researched-no-fact and calls noHookLetter.
  * A dated signal with note, sourceUrl, and date is the other sourced fact.
  * A facts snippet is stored and does not by itself make the card eligible.
  */

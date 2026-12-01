@@ -223,9 +223,17 @@ export type OutreachRecord = {
   draftSkipped?: DraftSkipped;
   /** Set when Archer's research wake was accepted. Absent until that call succeeds. */
   archerWokenAt?: string;
+  /** Set when Archer reports no usable fact. The research wake does not run again. */
+  researchedNoFact?: ResearchedNoFact;
   draftRejected?: DraftRejected;
   drafts?: Partial<Record<"1" | "2" | "3", OutreachDraft>>;
   events: OutreachEvent[];
+};
+
+export type ResearchedNoFact = {
+  reason: string;
+  checkedOn: string;
+  at: string;
 };
 
 type ParsedEvent = {
@@ -680,6 +688,7 @@ function asRecord(raw: unknown, cardId: string): OutreachRecord | null {
     sendApproved: readSendApproved(row.sendApproved),
     draftSkipped: readDraftSkipped(row.draftSkipped),
     archerWokenAt: stringOrUndefined(row.archerWokenAt),
+    researchedNoFact: readResearchedNoFact(row.researchedNoFact),
     draftRejected: readDraftRejected(row.draftRejected),
     drafts: row.drafts && typeof row.drafts === "object" ? row.drafts : undefined,
     events: row.events.filter((event) => event && typeof event === "object" && typeof event.eventId === "string"),
@@ -709,6 +718,16 @@ function readDraftSkipped(value: unknown): DraftSkipped | undefined {
   if (typeof row.reason !== "string" || !row.reason || typeof row.at !== "string") return undefined;
   if (row.touch !== 1 && row.touch !== 2 && row.touch !== 3) return undefined;
   return { reason: row.reason, touch: row.touch, at: row.at };
+}
+
+function readResearchedNoFact(value: unknown): ResearchedNoFact | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const row = value as Partial<ResearchedNoFact>;
+  const reason = stringOrUndefined(row.reason);
+  const checkedOn = stringOrUndefined(row.checkedOn);
+  const at = stringOrUndefined(row.at);
+  if (!reason || !checkedOn || !at) return undefined;
+  return { reason, checkedOn, at };
 }
 
 function readDraftRejected(value: unknown): DraftRejected | undefined {
@@ -2289,6 +2308,33 @@ export async function clearNeedsResearch(cardId: string) {
     const fresh = await readOutreachRecord(redis, cardId);
     if (!fresh || fresh.draftSkipped?.reason !== NEEDS_RESEARCH_REASON) return false;
     delete fresh.draftSkipped;
+    await writeOutreachRecord(redis, fresh);
+    return true;
+  });
+  return stored === true;
+}
+
+/** Records that Archer found no usable fact. A later pass does not wake the card again. */
+export async function noteResearchedNoFact(cardId: string, fact: { reason: string; checkedOn: string }) {
+  const redis = await getRedisClient();
+  if (!redis) return false;
+  const stored = await withOutreachLock(redis, cardId, async () => {
+    const fresh = (await readOutreachRecord(redis, cardId)) ?? { cardId, touches: 0, events: [] };
+    fresh.researchedNoFact = { reason: fact.reason, checkedOn: fact.checkedOn, at: new Date().toISOString() };
+    await writeOutreachRecord(redis, fresh);
+    return true;
+  });
+  return stored === true;
+}
+
+/** Drops the no-fact stamp after a sourced fact lands. */
+export async function clearResearchedNoFact(cardId: string) {
+  const redis = await getRedisClient();
+  if (!redis) return false;
+  const stored = await withOutreachLock(redis, cardId, async () => {
+    const fresh = await readOutreachRecord(redis, cardId);
+    if (!fresh?.researchedNoFact) return false;
+    delete fresh.researchedNoFact;
     await writeOutreachRecord(redis, fresh);
     return true;
   });

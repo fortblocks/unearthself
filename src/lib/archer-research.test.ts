@@ -5,16 +5,18 @@ import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
 import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
 import { leadOnDefaultView } from "./coco-draft.ts";
-import { isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { composedFact, isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import {
   approvableLetter,
   archerPredraftWake,
   needsArcherResearch,
+  noHookLetter,
   predraftCounterKey,
   predraftFiledLeads,
   predraftWakeTarget,
   PREDRAFT_LOOKBACK_DAYS,
 } from "./coco-predraft.ts";
+import { handleHunterRead } from "./hunter-read.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED, type OutreachRecord, type WakeFetch } from "./hunter-outreach.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
@@ -186,6 +188,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     ARCHER_WAKE_ENV.key,
     ARCHER_WAKE_ENV.header,
     ARCHER_FACT_RETURN.tokenEnv,
+    "HUNTER_READ_TOKEN",
   ];
 
   beforeEach(() => {
@@ -296,6 +299,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(ARCHER_FACT_RETURN.tokenEnv, "ARCHER_WRITE_TOKEN");
     assert.equal(gate.includes('return company.cocoDraft === "checked"'), true);
     assert.equal(predraft.includes("colour: false"), true);
+    assert.equal(predraftWakeTarget().name, "coco");
+    assert.match(predraft, /await predraftWakeTarget\(\)\.wake\(company\.id, options\?\.fetchImpl\)/);
     const redis = use(memoryRedis());
     const hooked = company({ id: "hooked", filedOn: TODAY });
     const signalled = company({ id: "signalled", filedOn: TODAY, org: "Harbor Example" });
@@ -429,5 +434,215 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "notes-only")?.drafts?.["1"]?.body, undefined);
     assert.notEqual(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored, { needsResearch: true }), false);
+  });
+
+  test("http and a date that is not a real day are rejected, and an existing http card stays sourced", async () => {
+    const letter = readFileSync(new URL("./coco-letter.ts", import.meta.url), "utf8");
+    const route = readFileSync(new URL("./archer-facts.ts", import.meta.url), "utf8");
+    assert.equal(letter.includes("https?:\\/\\/"), true);
+    assert.equal(route.includes('parsed.protocol !== "https:"'), true);
+    const already = company({
+      id: "already-http",
+      hook: {
+        text: HOOK,
+        sourceUrl: "http://northwind.example/about",
+        sourceDate: "2026-11-01",
+        kind: "offsite",
+      },
+    });
+    assert.equal(isSourcedFact(already), true);
+    const redis = use(memoryRedis());
+    const card = company({ id: "strict", filedOn: TODAY });
+    await seed(redis, [card]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const bodies = [
+      { hook: { text: HOOK, sourceUrl: "http://northwind.example/about", sourceDate: "2026-11-01" } },
+      { hook: { text: HOOK, sourceUrl: "ftp://northwind.example/about", sourceDate: "2026-11-01" } },
+      { hook: { text: HOOK, sourceUrl: "https://", sourceDate: "2026-11-01" } },
+      { hook: { text: HOOK, sourceUrl: "https://northwind.example/about", sourceDate: "2026-02-31" } },
+      { hook: { text: HOOK, sourceUrl: "https://northwind.example/about", sourceDate: "2026-13-01" } },
+      { hook: { text: HOOK, sourceUrl: "https://northwind.example/about", sourceDate: "2026-11-31" } },
+      { signals: [{ note: HOOK, sourceUrl: "http://northwind.example/news", date: "2026-11-01", kind: "win" }] },
+      {
+        facts: [{ sourceUrl: "http://northwind.example/about", fetchedOn: "2026-11-01", snippet: "A short about page." }],
+      },
+    ];
+    const fields = ["sourceUrl", "sourceUrl", "sourceUrl", "sourceDate", "sourceDate", "sourceDate", "sourceUrl", "sourceUrl"];
+    for (const [index, body] of bodies.entries()) {
+      const posted = await handleArcherFacts(
+        new Request("https://www.unearthself.xyz/api/hunter/archer", {
+          method: "POST",
+          headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({ cardId: "strict", ...body }),
+        }),
+      );
+      assert.equal(posted.status, 400);
+      const payload = (await posted.json()) as { field?: string };
+      assert.equal(payload.field, fields[index]);
+    }
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(book?.companies.find((item) => item.id === "strict")?.hook, undefined);
+    assert.equal(isSourcedFact(already), true);
+  });
+
+  test("pack metadata is stored and shown, and a pack with no sourced fact is not eligible", async () => {
+    const redis = use(memoryRedis());
+    const meta = company({ id: "meta", filedOn: TODAY, hunterScore: 80 });
+    const plain = company({ id: "plain-meta", filedOn: TODAY, org: "Harbor Example", hunterScore: 70 });
+    await seed(redis, [meta, plain]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    process.env.HUNTER_READ_TOKEN = "r".repeat(32);
+    const posted = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "meta",
+          hook: {
+            text: composedFact(meta),
+            sourceUrl: "https://northwind.example/about",
+            sourceDate: "2026-11-01",
+            client_claim: "They host an offsite",
+            intake_line: "IC-07",
+            angle: `${"x".repeat(81)}`,
+            segment: "brief:exclude",
+            lead_flag: "<skip>",
+            found_by: "archer",
+            g2_stamp: "G2 PASS",
+          },
+        }),
+      }),
+    );
+    assert.equal(posted.status, 200);
+    const body = (await posted.json()) as { sourced?: boolean; coco?: string };
+    assert.equal(body.sourced, false);
+    assert.equal(body.coco, "ineligible");
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((item) => item.id === "meta");
+    assert.ok(stored);
+    assert.equal(isSourcedFact(stored), false);
+    assert.equal(approvableLetter(stored), null);
+    assert.equal(stored.hook?.pack?.intakeLine, "IC-07");
+    assert.equal(stored.hook?.pack?.segment, "brief:exclude");
+    assert.equal(stored.hook?.pack?.clientClaim, "They host an offsite");
+    assert.equal(stored.hook?.pack?.foundBy, "archer");
+    assert.equal(stored.hook?.pack?.g2Stamp, "G2 PASS");
+    assert.equal(stored.hook?.pack?.angle, undefined);
+    assert.equal(stored.hook?.pack?.leadFlag, undefined);
+    assert.equal(needsArcherResearch(stored), true);
+    const read = await handleHunterRead(
+      new Request("https://www.unearthself.xyz/api/hunter/read", {
+        headers: { authorization: `Bearer ${"r".repeat(32)}` },
+      }),
+    );
+    assert.equal(read.status, 200);
+    const snapshot = (await read.json()) as { cards: { domain?: string; pack?: { segment?: string; intakeLine?: string } }[] };
+    const shown = snapshot.cards.find((item) => item.domain === "meta.example");
+    const other = snapshot.cards.find((item) => item.domain === "plain-meta.example");
+    assert.equal(shown?.pack?.segment, "brief:exclude");
+    assert.equal(shown?.pack?.intakeLine, "IC-07");
+    assert.equal(other?.pack, undefined);
+    process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
+    process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
+    process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
+    const calls: WakeCall[] = [];
+    await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(calls) });
+    assert.deepEqual(calls.map((call) => call.cardId).sort(), ["meta", "plain-meta"]);
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      ["https://hooks.example/archer", "https://hooks.example/archer"],
+    );
+  });
+
+  test("a no-fact post is not woken again, stays at Needs research, and a later fact still wakes Coco", async () => {
+    assert.equal(noHookLetter(company({ id: "quiet" })), null);
+    const redis = use(memoryRedis());
+    const quiet = company({ id: "quiet", filedOn: TODAY, hunterScore: 40 });
+    const sibling = company({ id: "sibling", filedOn: TODAY, org: "Harbor Example", hunterScore: 90 });
+    await seed(redis, [quiet, sibling]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const badDate = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ cardId: "quiet", noFact: true, reason: "No dated fact on the about page.", checkedOn: "2026-02-31" }),
+      }),
+    );
+    assert.equal(badDate.status, 400);
+    assert.equal(((await badDate.json()) as { field?: string }).field, "checkedOn");
+    const badReason = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ cardId: "quiet", noFact: true, reason: "No", checkedOn: "2026-12-01" }),
+      }),
+    );
+    assert.equal(badReason.status, 400);
+    assert.equal(readRecord(redis, "quiet"), null);
+    const posted = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "quiet",
+          noFact: true,
+          reason: "No dated fact on the about page.",
+          checkedOn: "2026-12-01",
+        }),
+      }),
+    );
+    assert.equal(posted.status, 200);
+    const body = (await posted.json()) as { noFact?: boolean; letter?: string };
+    assert.equal(body.noFact, true);
+    assert.equal(body.letter, "needs-research");
+    assert.equal(readRecord(redis, "quiet")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
+    assert.equal(readRecord(redis, "quiet")?.researchedNoFact?.reason, "No dated fact on the about page.");
+    assert.equal(readRecord(redis, "quiet")?.researchedNoFact?.checkedOn, "2026-12-01");
+    assert.equal(readRecord(redis, "quiet")?.archerWokenAt, undefined);
+    assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.body, undefined);
+    process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
+    process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
+    process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
+    const calls: WakeCall[] = [];
+    await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(calls) });
+    assert.deepEqual(
+      calls.map((call) => call.cardId),
+      ["sibling"],
+    );
+    assert.equal(calls[0]?.url, "https://hooks.example/archer");
+    assert.equal(readRecord(redis, "quiet")?.archerWokenAt, undefined);
+    const again: WakeCall[] = [];
+    await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(again) });
+    assert.deepEqual(again, []);
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    const cocoCalls: WakeCall[] = [];
+    const fact = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "quiet",
+          hook: { text: HOOK, sourceUrl: "https://northwind.example/about", sourceDate: "2026-11-01" },
+        }),
+      }),
+      wakeFetch(cocoCalls),
+    );
+    assert.equal(fact.status, 200);
+    const factBody = (await fact.json()) as { sourced?: boolean; coco?: string };
+    assert.equal(factBody.sourced, true);
+    assert.equal(factBody.coco, "woken");
+    assert.deepEqual(cocoCalls, [{ url: "https://hooks.example/coco", cardId: "quiet" }]);
+    assert.equal(predraftWakeTarget().name, "coco");
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((item) => item.id === "quiet");
+    assert.ok(stored);
+    assert.equal(isSourcedFact(stored), true);
+    assert.equal(readRecord(redis, "quiet")?.researchedNoFact, undefined);
+    assert.equal(readRecord(redis, "quiet")?.draftSkipped, undefined);
+    assert.equal(stored.cocoDraft, "pending");
+    assert.notEqual(stored.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(stored), false);
   });
 });

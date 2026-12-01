@@ -201,7 +201,11 @@ A contact-ready card inside the 7-day predraft window, with no verified hook and
 
 The wake is a POST whose body is `{ "cardId": "<card id>" }`. The URL, key, and header name are `ARCHER_RESEARCH_WEBHOOK_URL`, `ARCHER_RESEARCH_WEBHOOK_KEY`, and `ARCHER_RESEARCH_WEBHOOK_HEADER`. None of those values live in this repo.
 
-Archer writes the fact pack back with POST `/api/hunter/archer`. The header name is `Authorization`, scheme `Bearer`. The token is checked against `ARCHER_WRITE_TOKEN`. A sourced fact is a verified hook or a dated signal with a page URL, the same rule as `isSourcedFact`. When that fact passes the existing letter gate, the card goes to Coco, then through Copy Humanizer and `cocoDraft === "checked"`, then onto the desk. A pack with no sourced fact leaves the card ineligible for a hooked letter.
+Archer writes the fact pack back with POST `/api/hunter/archer`. The header name is `Authorization`, scheme `Bearer`. The token is checked against `ARCHER_WRITE_TOKEN`. A sourced fact is a verified hook or a dated signal with a page URL, the same rule as `isSourcedFact`. This route accepts only an `https` page URL. `http`, a malformed URL, and a date that is not a real `YYYY-MM-DD` return 400. `isSourcedFact` is unchanged, so a card that already has an `http` source keeps its status. When a new fact passes the existing letter gate, the card goes to Coco through the existing predraft wake, then through Copy Humanizer and `cocoDraft === "checked"`, then onto the desk. A pack with no sourced fact leaves the card ineligible for a hooked letter.
+
+Optional fields on the hook or signal — `client_claim`, `intake_line`, `angle`, `segment`, `lead_flag`, `found_by`, `g2_stamp` — are stored and shown on the card and on `GET /api/hunter/read`. An invalid value is dropped. None of them gate a card, and `segment` does not filter one.
+
+`{ "cardId", "noFact": true, "reason", "checkedOn" }` marks the card researched-no-fact so the Archer wake does not run again. That post calls `noHookLetter`. The template slot is empty, so the card stays at Needs research. A later sourced fact still makes the card eligible.
 
 ```json
 {
