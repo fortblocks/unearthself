@@ -89,14 +89,25 @@ export function isCodeLikeFact(text: string) {
  * The only company-specific lines a letter may use.
  * A verified hook has text, an http source URL, and a YYYY-MM-DD source date.
  * Otherwise the latest dated signal, which also needs an http source URL.
- * Markup and code never count. With neither, the letter may quote a description, a website line, the industry, or the place.
+ * A description or a website line is colour on a card that already has one of those.
+ * An org, industry, and place sentence is not a source. Markup is not a source.
  * The card's why field is never a reason.
  */
 export function letterSpecifics(company: Company): { hookText: string; signalNote: string; sourcedFact: string } {
-  const hookText = usableQuote(verifiedHookText(company), company);
-  const signalNote = usableQuote(datedSignalNote(company), company);
-  const sourcedFact = hookText || signalNote || descriptionQuote(company) || composedFact(company);
+  const hookText = acceptedQuote(verifiedHookText(company), company);
+  const signalNote = acceptedQuote(datedSignalNote(company), company);
+  const sourcedFact = hookText || signalNote || composedFact(company);
   return { hookText, signalNote, sourcedFact };
+}
+
+/**
+ * The one sourced-fact rule for predraft, cleanup, and the Coco wake.
+ * A verified hook, or a dated signal with a page URL.
+ * A description, a website line, an org/industry/place sentence, and markup do not count.
+ */
+export function isSourcedFact(company: Company) {
+  const { hookText, signalNote } = letterSpecifics(company);
+  return Boolean(hookText || signalNote);
 }
 
 function verifiedHookText(company: Company) {
@@ -219,6 +230,38 @@ function usableQuote(text: string, company: Pick<Company, "org" | "why">) {
   return cleaned;
 }
 
+/**
+ * A hook or signal Coco can accept.
+ * Markup, a website line, and a sentence built only from the org, industry, and place do not count.
+ * A scraped description is not passed here. It is colour, and only on a card that already has a source.
+ */
+function acceptedQuote(text: string, company: Company) {
+  const quote = usableQuote(text, company);
+  if (!quote || isCodeLikeFact(quote) || isWebsiteLine(quote, company.org)) return "";
+  const composed = composedFact(company);
+  if (composed && quote.toLowerCase() === composed.toLowerCase()) return "";
+  return quote;
+}
+
+/**
+ * A line that only points at the website. A sentence that mentions a website and says something else is not one.
+ */
+function isWebsiteLine(text: string, org = "") {
+  const cleaned = cleanLetterReason(text);
+  if (!cleaned) return false;
+  if (/^https?:\/\//i.test(cleaned)) return true;
+  if (!/\b(?:website|homepage)\b|https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}/i.test(cleaned)) return false;
+  let residue = cleaned;
+  const name = org.trim();
+  if (name.length >= 3) residue = residue.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), " ");
+  residue = residue
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\b(?:www\.)?[a-z0-9-]+\.[a-z]{2,}\b/gi, " ")
+    .replace(/\b(?:website|homepage|url|visit|our|at|the|company|web|site)\b/gi, " ")
+    .replace(/[^A-Za-z]+/g, "");
+  return residue.length < 12;
+}
+
 function isWhyText(text: string, why: string) {
   const fact = cleanLetterReason(text).toLowerCase();
   const internal = cleanLetterReason(why).toLowerCase();
@@ -233,9 +276,22 @@ function descriptionQuote(company: Company) {
   ];
   for (const snippet of snippets) {
     const quote = usableQuote(snippet, company);
-    if (quote) return quote;
+    if (quote && !isWebsiteLine(quote, company.org)) return quote;
   }
   return "";
+}
+
+/** Colour for a letter that already has a sourced fact. Never a source on its own. */
+function letterColour(company: Company, sourced: string) {
+  if (!sourced) return "";
+  const quote = descriptionQuote(company);
+  if (!quote || isCodeLikeFact(quote) || isWebsiteLine(quote, company.org)) return "";
+  const fact = sourced.toLowerCase();
+  const tint = quote.toLowerCase();
+  if (fact.includes(tint) || tint.includes(fact)) return "";
+  const composed = composedFact(company).toLowerCase();
+  if (composed && tint === composed) return "";
+  return quote;
 }
 
 function industryFact(company: Pick<Company, "org" | "why" | "industry" | "apolloIndustry">) {
@@ -305,13 +361,16 @@ export function companyBridge(company: Company, quoted: string) {
   return "It matters to us too, and it's why I'm writing.";
 }
 
-function paragraphWithBridge(quoted: string, bridge: string) {
+function paragraphWithBridge(quoted: string, bridge: string, colour = "") {
   if (isCodeLikeFact(quoted)) return "";
   const fact = letterParagraph(quoted);
   if (!fact || isCodeLikeFact(fact)) return "";
+  const tint = colour.trim() ? letterParagraph(colour) : "";
+  const lead = tint && !fact.toLowerCase().includes(tint.toLowerCase()) ? `${fact} ${tint}` : fact;
+  if (isCodeLikeFact(lead)) return "";
   const extra = bridge.trim();
-  if (!extra || isCodeLikeFact(extra) || alreadyBridged(fact)) return fact;
-  const paragraph = `${fact} ${extra}`;
+  if (!extra || isCodeLikeFact(extra) || alreadyBridged(lead)) return lead;
+  const paragraph = `${lead} ${extra}`;
   return isCodeLikeFact(paragraph) ? "" : paragraph;
 }
 
@@ -326,20 +385,26 @@ function letterPasses(company: Company, letter: { subject: string; body: string 
 /**
  * The desk letter Coco can file before anyone presses approve.
  * Paragraph 2 keeps one sourced fact word for word, then a bridge built from that fact.
+ * A scraped description may follow that fact as colour. It is not a source.
  * Returns null when the card has no usable fact, or when no wording passes the approve gate.
  * The unsubscribe link is added later, by the draft store.
  */
-export function cocoLetter(company: Company): { subject: string; body: string } | null {
-  const { sourcedFact } = letterSpecifics(company);
+export function cocoLetter(company: Company, options?: { colour?: boolean }): { subject: string; body: string } | null {
+  const { hookText, signalNote, sourcedFact } = letterSpecifics(company);
   if (!sourcedFact || isCodeLikeFact(sourcedFact)) return null;
   const name = usableFirstName(company.buyerName);
   const greeting = name ? `Hi ${name},` : "Hello,";
+  const sourced = hookText || signalNote;
+  const colour = options?.colour === false || !sourced ? "" : letterColour(company, sourced);
   const bridges = [companyBridge(company, sourcedFact), "It matters to us too, and it's why I'm writing.", ""];
-  for (const bridge of bridges) {
-    const hookParagraph = paragraphWithBridge(sourcedFact, bridge);
-    if (!hookParagraph || isCodeLikeFact(hookParagraph)) continue;
-    const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
-    if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;
+  const tints = colour ? [colour, ""] : [""];
+  for (const tint of tints) {
+    for (const bridge of bridges) {
+      const hookParagraph = paragraphWithBridge(sourcedFact, bridge, tint);
+      if (!hookParagraph || isCodeLikeFact(hookParagraph)) continue;
+      const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
+      if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;
+    }
   }
   return null;
 }

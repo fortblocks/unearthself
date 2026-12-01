@@ -19,10 +19,11 @@ import {
   draftLeaksInternal,
   draftMentionsTessAndI,
   greetingNameCheck,
+  isSourcedFact,
   letterSpecifics,
   NEEDS_RESEARCH_REASON,
 } from "./coco-letter.ts";
-import { cardHasNothingSourced, setCocoDraftStatus } from "./coco-draft.ts";
+import { setCocoDraftStatus } from "./coco-draft.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
@@ -2361,9 +2362,9 @@ function unsourcedPredraftCopy(record: OutreachRecord) {
 }
 
 /**
- * Removes stored site predrafts from cards with no real sourced fact.
- * A verified hook, a dated signal, or another sourced line counts. Markup and a sentence
- * built only from the org, industry, and place do not. Sent mail and a letter Coco posted stay.
+ * Removes stored site predrafts when isSourcedFact is false.
+ * A verified hook or a dated signal with a page URL counts. A description, a website line,
+ * an org/industry/place sentence, and markup do not. Sent mail and a letter Coco posted stay.
  * The card's cocoDraft status is left as it is.
  * Idempotent: a second run finds no draft text and writes nothing.
  * The hunter cron runs this before the hunt, and every predraft pass runs it again.
@@ -2377,7 +2378,7 @@ export async function clearUnsourcedSitePredrafts(): Promise<ClearedLeaks> {
   const records = await readOutreachMap(redis);
   const cleared: string[] = [];
   for (const company of loaded.book.companies) {
-    if (!cardHasNothingSourced(company)) continue;
+    if (isSourcedFact(company)) continue;
     const record = records.get(company.id);
     if (!record || recordAlreadySent(record) || record.sendApproved) continue;
     if (!isSitePredraft(record) || !unsourcedPredraftCopy(record)) continue;
@@ -2385,7 +2386,7 @@ export async function clearUnsourcedSitePredrafts(): Promise<ClearedLeaks> {
       const fresh = await readOutreachRecord(redis, company.id);
       if (!fresh || recordAlreadySent(fresh) || fresh.sendApproved) return false;
       if (!isSitePredraft(fresh) || !unsourcedPredraftCopy(fresh)) return false;
-      if (!cardHasNothingSourced(company)) return false;
+      if (isSourcedFact(company)) return false;
       const drafts = { ...(fresh.drafts ?? {}) };
       for (const key of ["1", "2", "3"] as const) {
         const draft = drafts[key];
