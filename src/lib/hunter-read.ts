@@ -5,6 +5,7 @@
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { HUNTER_SIGNALS } from "../data/hunter-profile.ts";
 import { getRedisClient, loadBook } from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { isStoredJudgment } from "./buyer-judgment.ts";
@@ -12,7 +13,9 @@ import { countsForToday, isContactReady } from "./hunter-cap.ts";
 import { readHunterRuns, type HunterRunEntry } from "./hunter-runs.ts";
 import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, spendEstimateKey, spendTicksKey } from "./hunter-phase.ts";
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
-import { loadHunterState } from "./leads-hunter.ts";
+import { briefSegmentFromQuery, briefSegmentLabel, loadHunterState } from "./leads-hunter.ts";
+
+export { briefSegmentFromQuery };
 
 const NO_STORE = { "cache-control": "no-store" };
 
@@ -196,6 +199,17 @@ export function queueFromQuery(query: string) {
   return match?.[1] ?? "";
 }
 
+/** Profile signal ids stored on the card. Ids outside the Hunter profile are left out. */
+export function profileHitIds(company: { profileHits?: { id: string }[] }) {
+  const known = new Set(HUNTER_SIGNALS.map((signal) => signal.id));
+  const ids: string[] = [];
+  for (const hit of company.profileHits ?? []) {
+    if (!known.has(hit.id) || ids.includes(hit.id)) continue;
+    ids.push(hit.id);
+  }
+  return ids;
+}
+
 export function contactStatus(company: {
   buyerName?: string;
   buyerTitle?: string;
@@ -239,6 +253,8 @@ function readCardFields(company: Company) {
     fitBand: company.fitRating?.band ?? "",
     segment: segmentIdFromQuery(query),
     queue: queueFromQuery(query),
+    briefSegment: briefSegmentFromQuery(query),
+    profileHits: profileHitIds(company),
     contactStatus: contactStatus(company),
     scoreParts: company.hunterBreak ?? null,
   };
@@ -285,11 +301,15 @@ function breakdown(rows: Map<string, OutcomeCounts>, labelFor: (id: string) => s
 export function tallyOutcomeCards(cards: Company[], start: string, end: string) {
   const counts = emptyCounts();
   const bySegment = new Map<string, OutcomeCounts>();
+  const byBriefSegment = new Map<string, OutcomeCounts>();
   const bySector = new Map<string, OutcomeCounts>();
   const listed: {
     org: string;
     domain: string;
     segment: string;
+    queue: string;
+    briefSegment: string | null;
+    profileHits: string[];
     industry: string;
     contactReady: boolean;
     filedOn: string;
@@ -303,10 +323,14 @@ export function tallyOutcomeCards(cards: Company[], start: string, end: string) 
     if (!dateInRange(on, start, end)) continue;
     addOutcome(counts, card);
     const segment = segmentIdFromQuery(card.lineage?.query ?? "") || "unassigned";
+    const brief = briefSegmentFromQuery(card.lineage?.query ?? "") || "unassigned";
     const industry = card.industry?.trim() || "unknown";
     const segmentRow = bySegment.get(segment) ?? emptyCounts();
     addOutcome(segmentRow, card);
     bySegment.set(segment, segmentRow);
+    const briefRow = byBriefSegment.get(brief) ?? emptyCounts();
+    addOutcome(briefRow, card);
+    byBriefSegment.set(brief, briefRow);
     const sectorRow = bySector.get(industry) ?? emptyCounts();
     addOutcome(sectorRow, card);
     bySector.set(industry, sectorRow);
@@ -325,6 +349,7 @@ export function tallyOutcomeCards(cards: Company[], start: string, end: string) 
   return {
     counts,
     bySegment: breakdown(bySegment, (id) => (id === "unassigned" ? "Unassigned" : segmentById(id).label)),
+    byBriefSegment: breakdown(byBriefSegment, briefSegmentLabel),
     bySector: breakdown(bySector, (id) => id),
     cards: listed,
   };
@@ -405,6 +430,7 @@ export async function readHunterWeekly(now = new Date()) {
     lastWeek: withSpend(last.counts, runs, ranges.lastWeek),
     weekToDate: withSpend(current.counts, runs, ranges.weekToDate),
     bySegment: { lastWeek: last.bySegment, weekToDate: current.bySegment },
+    byBriefSegment: { lastWeek: last.byBriefSegment, weekToDate: current.byBriefSegment },
     bySector: { lastWeek: last.bySector, weekToDate: current.bySector },
     methods: methodStats(companies, spend.actual),
     paused: state.paused,

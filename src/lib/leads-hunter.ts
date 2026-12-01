@@ -1401,6 +1401,120 @@ async function saveCampaign(redis: { set(key: string, value: unknown): Promise<u
   await redis.set(HUNTER_CAMPAIGN_KEY, JSON.stringify(state));
 }
 
+/** Brief tags on a campaign card. Not a campaign segment, and not a new search. */
+export const BRIEF_SEGMENT_IDS = ["tech", "ab-drive", "purpose", "outdoor", "growth", "distributed"] as const;
+export type BriefSegmentId = (typeof BRIEF_SEGMENT_IDS)[number];
+
+const BRIEF_SEGMENT_LABELS: Record<BriefSegmentId, string> = {
+  tech: "Technology",
+  "ab-drive": "Alberta drive",
+  purpose: "Purpose",
+  outdoor: "Outdoor",
+  growth: "Growth",
+  distributed: "Distributed",
+};
+
+const BRIEF_FROM_PROFILE_SIGNAL: Partial<Record<string, BriefSegmentId>> = {
+  purpose: "purpose",
+  outdoor: "outdoor",
+  growth: "growth",
+  funding: "growth",
+  distributed: "distributed",
+};
+
+const BRIEF_QUERY_PATTERN = new RegExp(`(?:^|\\|)brief:(${BRIEF_SEGMENT_IDS.join("|")})(?:\\||$)`);
+
+export function isBriefSegmentId(value: string): value is BriefSegmentId {
+  return (BRIEF_SEGMENT_IDS as readonly string[]).includes(value);
+}
+
+export function briefSegmentLabel(id: string) {
+  if (id === "unassigned") return "Unassigned";
+  return isBriefSegmentId(id) ? BRIEF_SEGMENT_LABELS[id] : id;
+}
+
+/** Reads `brief:<id>` from a lineage query. Old cards with no brief part return null. */
+export function briefSegmentFromQuery(query: string): BriefSegmentId | null {
+  const id = query.match(BRIEF_QUERY_PATTERN)?.[1] ?? "";
+  return isBriefSegmentId(id) ? id : null;
+}
+
+export function campaignLineageQuery(segmentId: string, queue: string, brief: BriefSegmentId | null) {
+  const base = `campaign:${segmentId}|queue:${queue}`;
+  return brief ? `${base}|brief:${brief}` : base;
+}
+
+function namesAbDrive(value: string | null | undefined) {
+  const hay = (value ?? "").toLowerCase();
+  return hay.includes("calgary") || hay.includes("edmonton") || hay.includes("red deer");
+}
+
+/**
+ * A brief the search was started from wins when it is one of BRIEF_SEGMENT_IDS.
+ * Otherwise: the city queue, or Calgary, Edmonton, or Red Deer; then the card's
+ * first purpose, outdoor, growth, funding, or distributed signal; then tech when
+ * the live campaign segment is tech. Otherwise the brief part is omitted.
+ */
+export function deriveBriefSegment(input: {
+  startedFrom?: string | null;
+  queue?: string | null;
+  place?: string | null;
+  city?: string | null;
+  signalIds?: readonly string[] | null;
+  campaignSegmentId?: string | null;
+}): BriefSegmentId | null {
+  const started = (input.startedFrom ?? "").trim();
+  if (isBriefSegmentId(started)) return started;
+  if (input.queue === "cities" || namesAbDrive(input.place) || namesAbDrive(input.city)) return "ab-drive";
+  for (const id of input.signalIds ?? []) {
+    const brief = BRIEF_FROM_PROFILE_SIGNAL[id];
+    if (brief) return brief;
+  }
+  if (input.campaignSegmentId === "tech") return "tech";
+  return null;
+}
+
+export function lineageQueryForCampaign(input: {
+  segmentId: string;
+  queue: string;
+  startedFrom?: string | null;
+  place?: string | null;
+  city?: string | null;
+  signalIds?: readonly string[] | null;
+}) {
+  return campaignLineageQuery(
+    input.segmentId,
+    input.queue,
+    deriveBriefSegment({
+      startedFrom: input.startedFrom,
+      queue: input.queue,
+      place: input.place,
+      city: input.city,
+      signalIds: input.signalIds,
+      campaignSegmentId: input.segmentId,
+    }),
+  );
+}
+
+/** Keeps a non-campaign query as it is, including an old card with no brief part. */
+export function lineageQueryForCard(
+  query: string,
+  card: { place?: string; city?: string; profileHits?: { id: string }[] },
+  startedFrom?: string | null,
+) {
+  const segmentId = /(?:^|\|)campaign:([^|]+)(?:\||$)/.exec(query)?.[1] ?? "";
+  const queue = /(?:^|\|)queue:(cities|canada|us)(?:\||$)/.exec(query)?.[1] ?? "";
+  if (!segmentId || (queue !== "cities" && queue !== "canada" && queue !== "us")) return query;
+  return lineageQueryForCampaign({
+    segmentId,
+    queue,
+    startedFrom,
+    place: card.place,
+    city: card.city,
+    signalIds: (card.profileHits ?? []).map((hit) => hit.id),
+  });
+}
+
 function campaignOutcomes(companies: Company[], segmentId: string): OutcomeRow[] {
   return companies.flatMap((company) => {
     if (company.lineage?.method !== "apollo-campaign") return [];
@@ -1532,6 +1646,7 @@ async function prepareCampaignDrafts(
   const draw = searchDraw(state.drawCursor, state.split);
   const region = draw.region;
   const queue = draw.queue;
+  const lineageQuery = lineageQueryForCampaign({ segmentId: segment.id, queue });
   const queueName = queue === "cities" ? "Edmonton, Calgary, and Red Deer" : queue === "us" ? "the United States" : "Canada";
   let collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
   state = collected.state;
@@ -1551,7 +1666,7 @@ async function prepareCampaignDrafts(
     if ("failure" in searched) {
       const note = runNoteFor([searched.failure]);
       await saveCampaign(redis, { ...state, planNote: note });
-      return { drafts: [], query: `campaign:${segment.id}|queue:${queue}`, regionId: region, note, alarm: "" };
+      return { drafts: [], query: lineageQuery, regionId: region, note, alarm: "" };
     }
     const month = input.today.slice(0, 7);
     if (redis.incrby) {
@@ -1596,7 +1711,7 @@ async function prepareCampaignDrafts(
   const monthCredits = Number(await redis.get<string | number>(apolloCreditKey(input.today.slice(0, 7)))) || 0;
   return {
     drafts: draftsFromRanked(taken, input.today),
-    query: `campaign:${segment.id}|queue:${queue}`,
+    query: lineageQuery,
     regionId: region,
     note,
     alarm: creditAlarm(monthCredits),
@@ -1875,7 +1990,7 @@ export async function runHunterBatch(now = new Date(), hooks?: { clock?: () => n
       const ready: HunterCard[] = [];
       const mxYes = new Set<string>();
       for (const card of verified) {
-        const stamped = { ...card, query, exploration: explore };
+        const stamped = { ...card, query: lineageQueryForCard(query, card), exploration: explore };
         if (stamped.email) {
           if (runClock.out()) {
             timedOut = true;

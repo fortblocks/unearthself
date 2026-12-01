@@ -12,7 +12,8 @@ import {
   regionWeightForPlace,
   searchRegionCycle,
 } from "../data/hunter-profile.ts";
-import { dailyFileRoom, isDuplicateCard, makeDncEntry } from "./hunter-phase.ts";
+import { dailyFileRoom, isDuplicateCard, makeDncEntry, slotFromQuery } from "./hunter-phase.ts";
+import { queueFromQuery, segmentIdFromQuery } from "./hunter-read.ts";
 import { formatFunnelDrops } from "./hunter-drops.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import type { HunterCard } from "./leads-hunter.ts";
@@ -32,7 +33,12 @@ import {
   draftDropReason,
   fileHunterCards,
   freshHunterState,
+  BRIEF_SEGMENT_IDS,
+  briefSegmentFromQuery,
+  deriveBriefSegment,
   hunterAccessPoints,
+  lineageQueryForCampaign,
+  lineageQueryForCard,
   hunterMayCall,
   hunterPrompt,
   hunterSlots,
@@ -386,25 +392,95 @@ test("a blank name and title on a known card are filled from the verified page",
   assert.equal(filed.companies[0]?.why, "Scout card. Leave this sentence.");
 });
 
-test("the batch cursor walks Canada first, then the United States, at 70/30", () => {
-  assert.equal(HUNTER_REGION_SPLIT.canada, 70);
-  assert.equal(HUNTER_REGION_SPLIT.us, 30);
+test("the batch cursor walks Canada first, then the United States, at 80/20", () => {
+  assert.deepEqual(HUNTER_REGION_SPLIT, { canada: 80, us: 20 });
   const cycle = searchRegionCycle();
-  assert.equal(cycle[0], "canada");
-  assert.equal(cycle.filter((id) => id === "canada").length, 7);
-  assert.equal(cycle.filter((id) => id === "us").length, 3);
-  assert.ok(cycle.filter((id) => id === "canada").length / cycle.length > 0.5);
+  assert.deepEqual(cycle, ["canada", "canada", "canada", "canada", "us"]);
+  assert.equal(cycle.filter((id) => id === "canada").length, 4);
+  assert.equal(cycle.filter((id) => id === "us").length, 1);
+  assert.equal(cycle.some((id) => id !== "canada" && id !== "us"), false);
   const slots = hunterSlots();
   assert.equal(slots.length, (HUNTER_SIGNALS.length + 1) * cycle.length);
   assert.equal(slots.some((slot) => slot.regionId === "europe" || slot.regionId === "latin-america" || slot.regionId === "anywhere"), false);
-  assert.equal(slots.filter((slot) => slot.source === "public-linkedin" && slot.regionId === "canada").length, 7);
+  assert.equal(slots.filter((slot) => slot.source === "public-linkedin" && slot.regionId === "canada").length, 4);
   assert.equal(slotAt(0).slot.signalId, HUNTER_SIGNALS[0]?.id);
   assert.equal(slotAt(0).slot.regionId, "canada");
   assert.equal(advanceCursor(slots.length - 1), 0);
   const canada = slots.filter((slot) => slot.regionId === "canada").length;
   const us = slots.filter((slot) => slot.regionId === "us").length;
   assert.equal(canada + us, slots.length);
-  assert.equal(canada / slots.length, 0.7);
+  assert.equal(canada / slots.length, 0.8);
+});
+
+test("a campaign lineage query carries a brief tag, and an old card without one still parses", () => {
+  assert.deepEqual([...BRIEF_SEGMENT_IDS], ["tech", "ab-drive", "purpose", "outdoor", "growth", "distributed"]);
+  const cities = lineageQueryForCampaign({ segmentId: "energy", queue: "cities" });
+  assert.equal(cities, "campaign:energy|queue:cities|brief:ab-drive");
+  const fromSearch = lineageQueryForCampaign({
+    segmentId: "energy",
+    queue: "us",
+    startedFrom: "outdoor",
+    signalIds: ["purpose"],
+    place: "Calgary, Alberta, Canada",
+  });
+  assert.equal(fromSearch, "campaign:energy|queue:us|brief:outdoor");
+  assert.equal(deriveBriefSegment({ startedFrom: "not-a-brief", queue: "cities" }), "ab-drive");
+  assert.equal(
+    deriveBriefSegment({ queue: "canada", place: "Edmonton, Alberta, Canada", signalIds: ["purpose"], campaignSegmentId: "tech" }),
+    "ab-drive",
+  );
+  assert.equal(deriveBriefSegment({ queue: "us", city: "Red Deer", signalIds: ["distributed"] }), "ab-drive");
+  assert.equal(
+    deriveBriefSegment({ queue: "canada", place: "Toronto, Ontario, Canada", signalIds: ["leadership", "funding", "outdoor"], campaignSegmentId: "tech" }),
+    "growth",
+  );
+  assert.equal(
+    deriveBriefSegment({ queue: "canada", place: "Toronto, Ontario, Canada", signalIds: ["outdoor", "funding"] }),
+    "outdoor",
+  );
+  assert.equal(deriveBriefSegment({ queue: "canada", place: "Seattle, WA", signalIds: ["big-tech", "purpose"], campaignSegmentId: "energy" }), "purpose");
+  assert.equal(deriveBriefSegment({ queue: "us", place: "Seattle, WA", signalIds: ["distributed"], campaignSegmentId: "healthcare" }), "distributed");
+  assert.equal(deriveBriefSegment({ queue: "canada", place: "Halifax, NS", signalIds: ["big-tech", "offsite"], campaignSegmentId: "tech" }), "tech");
+  assert.equal(deriveBriefSegment({ queue: "us", place: "Seattle, WA", signalIds: ["leadership"], campaignSegmentId: "energy" }), null);
+  assert.equal(lineageQueryForCampaign({ segmentId: "energy", queue: "us", place: "Seattle, WA" }), "campaign:energy|queue:us");
+
+  const oldEnergy = "campaign:energy|queue:canada";
+  const oldBare = "campaign:healthcare";
+  const tagged = "campaign:tech|queue:us|brief:distributed";
+  const briefInMiddle = "campaign:professional|brief:purpose|queue:canada";
+  assert.equal(segmentIdFromQuery(oldEnergy), "energy");
+  assert.equal(queueFromQuery(oldEnergy), "canada");
+  assert.equal(briefSegmentFromQuery(oldEnergy), null);
+  assert.equal(segmentIdFromQuery(oldBare), "healthcare");
+  assert.equal(queueFromQuery(oldBare), "");
+  assert.equal(briefSegmentFromQuery(oldBare), null);
+  assert.equal(segmentIdFromQuery("campaign:energy|city:calgary"), "energy");
+  assert.equal(briefSegmentFromQuery("campaign:energy|city:calgary"), null);
+  assert.equal(segmentIdFromQuery(tagged), "tech");
+  assert.equal(queueFromQuery(tagged), "us");
+  assert.equal(briefSegmentFromQuery(tagged), "distributed");
+  assert.equal(segmentIdFromQuery(briefInMiddle), "professional");
+  assert.equal(queueFromQuery(briefInMiddle), "canada");
+  assert.equal(briefSegmentFromQuery(briefInMiddle), "purpose");
+  assert.equal(briefSegmentFromQuery("campaign:tech|queue:canada|brief:funding"), null);
+  assert.equal(slotFromQuery(oldEnergy), slotFromQuery(`${oldEnergy}|brief:tech`));
+  const slotSearch = "purpose|canada|a public B Corp, sustainability, or purpose statement";
+  assert.equal(lineageQueryForCard(slotSearch, { place: "Calgary", profileHits: [{ id: "purpose" }] }), slotSearch);
+
+  const calgary = lineageQueryForCard("campaign:tech|queue:canada|brief:tech", {
+    place: "Calgary, Alberta, Canada",
+    city: "Calgary",
+    profileHits: [{ id: "purpose" }, { id: "outdoor" }],
+  });
+  assert.equal(calgary, "campaign:tech|queue:canada|brief:ab-drive");
+  const purpose = lineageQueryForCard("campaign:tech|queue:canada", {
+    place: "Toronto, Ontario, Canada",
+    city: "Elsewhere",
+    profileHits: [{ id: "offsite" }, { id: "purpose" }],
+  });
+  assert.equal(purpose, "campaign:tech|queue:canada|brief:purpose");
+  const tech = lineageQueryForCard("campaign:tech|queue:us", { place: "Seattle, WA", city: "Elsewhere", profileHits: [{ id: "big-tech" }] });
+  assert.equal(tech, "campaign:tech|queue:us|brief:tech");
 });
 
 test("the daily stop is the contact-ready ceiling, and calls do not stop the day", () => {

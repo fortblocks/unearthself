@@ -171,11 +171,11 @@ export const HUNTER_REGIONS: HunterRegion[] = [
 
 /**
  * Phase one search share. Canada runs first and is the majority of each cycle.
- * 70 Canadian slots and 30 United States slots. The greatest common divisor keeps the cycle at 7 and 3.
+ * 80 Canadian slots and 20 United States slots. The greatest common divisor keeps the cycle at 4 and 1.
  */
 export const HUNTER_REGION_SPLIT = {
-  canada: 70,
-  us: 30,
+  canada: 80,
+  us: 20,
 } as const;
 
 /** Countries Apollo may search, and the only countries Hunter may file. */
