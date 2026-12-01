@@ -2097,7 +2097,7 @@ Founding Partner`,
     assert.equal(cleanupSource.includes("isSourcedFact("), true);
     assert.equal(gateSource.includes("isSourcedFact("), true);
     assert.equal(gateSource.includes('return company.cocoDraft === "checked"'), true);
-    sourced.cocoDraft = "checked";
+    sourced.cocoDraft = "pending";
     descriptionOnly.cocoDraft = "pending";
     await seed(redis, [descriptionOnly, sourced]);
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
@@ -2129,7 +2129,10 @@ Founding Partner`,
     });
     agility.cocoDraft = "pending";
     const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
-    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), agility] });
+    const filed = (book?.companies ?? []).map((item) =>
+      item.id === "sourced" ? { ...item, cocoDraft: "checked" as const } : item,
+    );
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...filed, agility] });
     await redis.hset(HUNTER_OUTREACH_KEY, {
       "C-1204": JSON.stringify({
         cardId: "C-1204",
