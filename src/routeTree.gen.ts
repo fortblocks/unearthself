@@ -77,11 +77,10 @@ import { Route as AdminMinutesIndexRouteImport } from './routes/admin.minutes.in
 import { Route as AdminMinutesMeetingIdRouteImport } from './routes/admin.minutes.$meetingId'
 import { Route as ApiCronLeadsHunterRouteImport } from './routes/api.cron.leads-hunter'
 import { Route as ApiCronLeadsScoutRouteImport } from './routes/api.cron.leads-scout'
+import { Route as ApiHunterArcherRouteImport } from './routes/api.hunter.archer'
 import { Route as ApiHunterOutreachRouteImport } from './routes/api.hunter.outreach'
 import { Route as ApiHunterReadRouteImport } from './routes/api.hunter.read'
 import { Route as ApiHunterSegmentRouteImport } from './routes/api.hunter.segment'
-import { Route as ApiHunterArcherRouteImport } from './routes/api.hunter.archer'
-import { Route as ApiHunterStaffTestCardRouteImport } from './routes/api.hunter.staff.test-card'
 import { Route as QuestAdminIndexRouteImport } from './routes/quest.admin.index'
 import { Route as QuestAdminAfterRouteImport } from './routes/quest.admin.after'
 import { Route as QuestAdminBroadcastRouteImport } from './routes/quest.admin.broadcast'
@@ -90,6 +89,9 @@ import { Route as QuestAdminPackRouteImport } from './routes/quest.admin.pack'
 import { Route as QuestAdminPaperRouteImport } from './routes/quest.admin.paper'
 import { Route as QuestAdminRosterRouteImport } from './routes/quest.admin.roster'
 import { Route as QuestAdminSafetyRouteImport } from './routes/quest.admin.safety'
+import { Route as ApiHunterStaffTestCardRouteImport } from './routes/api.hunter.staff.test-card'
+import { Route as ApiOauthGoogleCallbackRouteImport } from './routes/api.oauth.google.callback'
+import { Route as ApiOauthGoogleStartRouteImport } from './routes/api.oauth.google.start'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -431,6 +433,11 @@ const ApiCronLeadsScoutRoute = ApiCronLeadsScoutRouteImport.update({
   path: '/api/cron/leads-scout',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHunterArcherRoute = ApiHunterArcherRouteImport.update({
+  id: '/api/hunter/archer',
+  path: '/api/hunter/archer',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiHunterOutreachRoute = ApiHunterOutreachRouteImport.update({
   id: '/api/hunter/outreach',
   path: '/api/hunter/outreach',
@@ -444,16 +451,6 @@ const ApiHunterReadRoute = ApiHunterReadRouteImport.update({
 const ApiHunterSegmentRoute = ApiHunterSegmentRouteImport.update({
   id: '/api/hunter/segment',
   path: '/api/hunter/segment',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiHunterArcherRoute = ApiHunterArcherRouteImport.update({
-  id: '/api/hunter/archer',
-  path: '/api/hunter/archer',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiHunterStaffTestCardRoute = ApiHunterStaffTestCardRouteImport.update({
-  id: '/api/hunter/staff/test-card',
-  path: '/api/hunter/staff/test-card',
   getParentRoute: () => rootRouteImport,
 } as any)
 const QuestAdminIndexRoute = QuestAdminIndexRouteImport.update({
@@ -495,6 +492,21 @@ const QuestAdminSafetyRoute = QuestAdminSafetyRouteImport.update({
   id: '/safety',
   path: '/safety',
   getParentRoute: () => QuestAdminRoute,
+} as any)
+const ApiHunterStaffTestCardRoute = ApiHunterStaffTestCardRouteImport.update({
+  id: '/api/hunter/staff/test-card',
+  path: '/api/hunter/staff/test-card',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOauthGoogleCallbackRoute = ApiOauthGoogleCallbackRouteImport.update({
+  id: '/api/oauth/google/callback',
+  path: '/api/oauth/google/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOauthGoogleStartRoute = ApiOauthGoogleStartRouteImport.update({
+  id: '/api/oauth/google/start',
+  path: '/api/oauth/google/start',
+  getParentRoute: () => rootRouteImport,
 } as any)
 
 export interface FileRoutesByFullPath {
@@ -565,11 +577,10 @@ export interface FileRoutesByFullPath {
   '/admin/minutes/$meetingId': typeof AdminMinutesMeetingIdRoute
   '/api/cron/leads-hunter': typeof ApiCronLeadsHunterRoute
   '/api/cron/leads-scout': typeof ApiCronLeadsScoutRoute
+  '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
-  '/api/hunter/archer': typeof ApiHunterArcherRoute
-  '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
   '/quest/admin/live': typeof QuestAdminLiveRoute
@@ -579,6 +590,9 @@ export interface FileRoutesByFullPath {
   '/quest/admin/safety': typeof QuestAdminSafetyRoute
   '/admin/minutes/': typeof AdminMinutesIndexRoute
   '/quest/admin/': typeof QuestAdminIndexRoute
+  '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
+  '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
+  '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -641,11 +655,10 @@ export interface FileRoutesByTo {
   '/admin/minutes/$meetingId': typeof AdminMinutesMeetingIdRoute
   '/api/cron/leads-hunter': typeof ApiCronLeadsHunterRoute
   '/api/cron/leads-scout': typeof ApiCronLeadsScoutRoute
+  '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
-  '/api/hunter/archer': typeof ApiHunterArcherRoute
-  '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
   '/quest/admin/live': typeof QuestAdminLiveRoute
@@ -655,6 +668,9 @@ export interface FileRoutesByTo {
   '/quest/admin/safety': typeof QuestAdminSafetyRoute
   '/admin/minutes': typeof AdminMinutesIndexRoute
   '/quest/admin': typeof QuestAdminIndexRoute
+  '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
+  '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
+  '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -725,11 +741,10 @@ export interface FileRoutesById {
   '/admin/minutes/$meetingId': typeof AdminMinutesMeetingIdRoute
   '/api/cron/leads-hunter': typeof ApiCronLeadsHunterRoute
   '/api/cron/leads-scout': typeof ApiCronLeadsScoutRoute
+  '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
-  '/api/hunter/archer': typeof ApiHunterArcherRoute
-  '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
   '/quest/admin/live': typeof QuestAdminLiveRoute
@@ -739,6 +754,9 @@ export interface FileRoutesById {
   '/quest/admin/safety': typeof QuestAdminSafetyRoute
   '/admin/minutes/': typeof AdminMinutesIndexRoute
   '/quest/admin/': typeof QuestAdminIndexRoute
+  '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
+  '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
+  '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -810,11 +828,10 @@ export interface FileRouteTypes {
     | '/admin/minutes/$meetingId'
     | '/api/cron/leads-hunter'
     | '/api/cron/leads-scout'
+    | '/api/hunter/archer'
     | '/api/hunter/outreach'
     | '/api/hunter/read'
     | '/api/hunter/segment'
-    | '/api/hunter/archer'
-    | '/api/hunter/staff/test-card'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
     | '/quest/admin/live'
@@ -824,6 +841,9 @@ export interface FileRouteTypes {
     | '/quest/admin/safety'
     | '/admin/minutes/'
     | '/quest/admin/'
+    | '/api/hunter/staff/test-card'
+    | '/api/oauth/google/callback'
+    | '/api/oauth/google/start'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -886,11 +906,10 @@ export interface FileRouteTypes {
     | '/admin/minutes/$meetingId'
     | '/api/cron/leads-hunter'
     | '/api/cron/leads-scout'
+    | '/api/hunter/archer'
     | '/api/hunter/outreach'
     | '/api/hunter/read'
     | '/api/hunter/segment'
-    | '/api/hunter/archer'
-    | '/api/hunter/staff/test-card'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
     | '/quest/admin/live'
@@ -900,6 +919,9 @@ export interface FileRouteTypes {
     | '/quest/admin/safety'
     | '/admin/minutes'
     | '/quest/admin'
+    | '/api/hunter/staff/test-card'
+    | '/api/oauth/google/callback'
+    | '/api/oauth/google/start'
   id:
     | '__root__'
     | '/'
@@ -969,11 +991,10 @@ export interface FileRouteTypes {
     | '/admin/minutes/$meetingId'
     | '/api/cron/leads-hunter'
     | '/api/cron/leads-scout'
+    | '/api/hunter/archer'
     | '/api/hunter/outreach'
     | '/api/hunter/read'
     | '/api/hunter/segment'
-    | '/api/hunter/archer'
-    | '/api/hunter/staff/test-card'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
     | '/quest/admin/live'
@@ -983,6 +1004,9 @@ export interface FileRouteTypes {
     | '/quest/admin/safety'
     | '/admin/minutes/'
     | '/quest/admin/'
+    | '/api/hunter/staff/test-card'
+    | '/api/oauth/google/callback'
+    | '/api/oauth/google/start'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1021,11 +1045,13 @@ export interface RootRouteChildren {
   ThingsToSeeIndexRoute: typeof ThingsToSeeIndexRoute
   ApiCronLeadsHunterRoute: typeof ApiCronLeadsHunterRoute
   ApiCronLeadsScoutRoute: typeof ApiCronLeadsScoutRoute
+  ApiHunterArcherRoute: typeof ApiHunterArcherRoute
   ApiHunterOutreachRoute: typeof ApiHunterOutreachRoute
   ApiHunterReadRoute: typeof ApiHunterReadRoute
   ApiHunterSegmentRoute: typeof ApiHunterSegmentRoute
-  ApiHunterArcherRoute: typeof ApiHunterArcherRoute
   ApiHunterStaffTestCardRoute: typeof ApiHunterStaffTestCardRoute
+  ApiOauthGoogleCallbackRoute: typeof ApiOauthGoogleCallbackRoute
+  ApiOauthGoogleStartRoute: typeof ApiOauthGoogleStartRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1506,6 +1532,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronLeadsScoutRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/hunter/archer': {
+      id: '/api/hunter/archer'
+      path: '/api/hunter/archer'
+      fullPath: '/api/hunter/archer'
+      preLoaderRoute: typeof ApiHunterArcherRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/hunter/outreach': {
       id: '/api/hunter/outreach'
       path: '/api/hunter/outreach'
@@ -1525,20 +1558,6 @@ declare module '@tanstack/react-router' {
       path: '/api/hunter/segment'
       fullPath: '/api/hunter/segment'
       preLoaderRoute: typeof ApiHunterSegmentRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/hunter/archer': {
-      id: '/api/hunter/archer'
-      path: '/api/hunter/archer'
-      fullPath: '/api/hunter/archer'
-      preLoaderRoute: typeof ApiHunterArcherRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/hunter/staff/test-card': {
-      id: '/api/hunter/staff/test-card'
-      path: '/api/hunter/staff/test-card'
-      fullPath: '/api/hunter/staff/test-card'
-      preLoaderRoute: typeof ApiHunterStaffTestCardRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/quest/admin/': {
@@ -1596,6 +1615,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/quest/admin/safety'
       preLoaderRoute: typeof QuestAdminSafetyRouteImport
       parentRoute: typeof QuestAdminRoute
+    }
+    '/api/hunter/staff/test-card': {
+      id: '/api/hunter/staff/test-card'
+      path: '/api/hunter/staff/test-card'
+      fullPath: '/api/hunter/staff/test-card'
+      preLoaderRoute: typeof ApiHunterStaffTestCardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/oauth/google/callback': {
+      id: '/api/oauth/google/callback'
+      path: '/api/oauth/google/callback'
+      fullPath: '/api/oauth/google/callback'
+      preLoaderRoute: typeof ApiOauthGoogleCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/oauth/google/start': {
+      id: '/api/oauth/google/start'
+      path: '/api/oauth/google/start'
+      fullPath: '/api/oauth/google/start'
+      preLoaderRoute: typeof ApiOauthGoogleStartRouteImport
+      parentRoute: typeof rootRouteImport
     }
   }
 }
@@ -1779,11 +1819,13 @@ const rootRouteChildren: RootRouteChildren = {
   ThingsToSeeIndexRoute: ThingsToSeeIndexRoute,
   ApiCronLeadsHunterRoute: ApiCronLeadsHunterRoute,
   ApiCronLeadsScoutRoute: ApiCronLeadsScoutRoute,
+  ApiHunterArcherRoute: ApiHunterArcherRoute,
   ApiHunterOutreachRoute: ApiHunterOutreachRoute,
   ApiHunterReadRoute: ApiHunterReadRoute,
   ApiHunterSegmentRoute: ApiHunterSegmentRoute,
-  ApiHunterArcherRoute: ApiHunterArcherRoute,
   ApiHunterStaffTestCardRoute: ApiHunterStaffTestCardRoute,
+  ApiOauthGoogleCallbackRoute: ApiOauthGoogleCallbackRoute,
+  ApiOauthGoogleStartRoute: ApiOauthGoogleStartRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
