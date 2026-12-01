@@ -325,10 +325,10 @@ export function unsubscribeUrl(cardId: string, writeToken = currentWriteToken())
 /** The opt-out sentence. The link sits on "Unsubscribe here". The card shows this same line as text. */
 export const UNSUBSCRIBE_NOTICE = "Don't want these emails? Unsubscribe here and we won't contact you again.";
 
-/** Postal address on the unsubscribe page. The email uses OUTREACH_CONTACT_LINE. */
+/** Postal address on the unsubscribe page. The email footer uses OUTREACH_EMAIL_ADDRESS, which has no comma after Alberta. */
 export const OUTREACH_POSTAL_ADDRESS = "356 4th Street West, Drumheller, Alberta, T0J 0Y3, Canada";
 
-/** Second contact method on the unsubscribe page. The email contact line prints it as text. */
+/** Second contact method on the unsubscribe page. The email footer links OUTREACH_FOOTER_SITE_URL. */
 export const OUTREACH_SITE = "www.unearthself.xyz";
 
 const OUTREACH_SITE_URL = "https://www.unearthself.xyz/";
@@ -336,22 +336,33 @@ const OUTREACH_SITE_URL = "https://www.unearthself.xyz/";
 /** Rejected stand-in. It is not the footer, and a body that contains it is not sent. */
 export const OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER = "[SENDER IDENTIFICATION PENDING LEGAL]";
 
-/** Legal's sender line. This is the wording, not a placeholder. */
-export const OUTREACH_SENDER_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
-export const OUTREACH_SENDER_IDENTIFICATION = OUTREACH_SENDER_LINE;
+/** Previous footer opener. A stored draft can still end with this sentence. */
+const RETIRED_SENDER_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
 
-/** Address, site, and mailbox on one line. The site and mailbox are not links. */
-export const OUTREACH_CONTACT_LINE = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada \u00b7 www.unearthself.xyz \u00b7 chris@badlandsbootcamp.com";
+export const OUTREACH_SIGNATORY_NAME = "Christopher Mair";
+export const OUTREACH_SIGNATORY_TITLE = "Founding Partner";
+export const OUTREACH_PHONE_LINE = "Phone: +1 403 823 0506";
 
+/** Hostname shown as the HTML link text. Plain text uses the https URL, the same bare-URL style as the unsubscribe link. */
+export const OUTREACH_FOOTER_SITE_LABEL = "unearthself.xyz";
+export const OUTREACH_FOOTER_SITE_URL = "https://unearthself.xyz";
+
+/** The postal address already printed in the email, without the site or mailbox that used to share the line. */
+export const OUTREACH_EMAIL_ADDRESS = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
+
+/** Sits after the address and directly above the unsubscribe line. It is not part of the signature block. */
 export const OUTREACH_SOLICITATION_LINE = "This is a business solicitation from Unearth Self.";
 
-/** Added after the sender line only when the Badlands choice is A. */
-export const BADLANDS_PROGRAMME_LINE = "Badlands Bootcamp is an Unearth Self programme.";
+/**
+ * Choice A. One line replaces the programme line and the RA Hamilton trading-name line.
+ * Choice B does not include it.
+ */
+export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited";
 
 export type BadlandsFooterChoice = "A" | "B";
 
 /**
- * Choice A. The programme line follows the sender line, and the from address stays chris@badlandsbootcamp.com.
+ * Choice A. The business line is in the footer, and the from address stays chris@badlandsbootcamp.com.
  * Choice B is not selected.
  */
 export const BADLANDS_FOOTER_CHOICE: BadlandsFooterChoice = "A";
@@ -393,12 +404,28 @@ function effectiveBadlandsChoice(): BadlandsFooterChoice {
   return badlandsChoiceOverride === CHOICE_UNSET ? BADLANDS_FOOTER_CHOICE : badlandsChoiceOverride;
 }
 
-/** The lines of the footer, without the unsubscribe URL. Choice A inserts the programme line. */
-export function outreachFooterPlainLines(choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE): string[] {
-  const lines = [OUTREACH_SENDER_LINE];
-  if (choice === "A") lines.push(BADLANDS_PROGRAMME_LINE);
-  lines.push(OUTREACH_CONTACT_LINE, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE);
+/**
+ * The lines of the footer, without the unsubscribe URL.
+ * `site` is the HTML anchor or the plain https URL. Choice A inserts the business line under the site.
+ */
+function outreachFooterLines(site: string, choice: BadlandsFooterChoice): string[] {
+  const lines = [OUTREACH_SIGNATORY_NAME, OUTREACH_SIGNATORY_TITLE, OUTREACH_PHONE_LINE, site];
+  if (choice === "A") lines.push(BADLANDS_BUSINESS_LINE);
+  lines.push(OUTREACH_EMAIL_ADDRESS, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE);
   return lines;
+}
+
+/** Plain-text lines. The site is the https URL, matching the bare unsubscribe URL. */
+export function outreachFooterPlainLines(choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE): string[] {
+  return outreachFooterLines(OUTREACH_FOOTER_SITE_URL, choice);
+}
+
+function footerSiteHtml() {
+  return `<a href="${escapeHtml(OUTREACH_FOOTER_SITE_URL)}">${escapeHtml(OUTREACH_FOOTER_SITE_LABEL)}</a>`;
+}
+
+function unsubscribeNoticeHtml(link: string) {
+  return `Don't want these emails? <a href="${escapeHtml(link)}">Unsubscribe here</a> and we won't contact you again.`;
 }
 
 /** From address for a send. Choice B needs an @unearthself.xyz mailbox. Unset returns null. */
@@ -412,17 +439,14 @@ export function outreachSendFromAddress(choice = effectiveBadlandsChoice()): str
   return null;
 }
 
-/** HTML footer. Only "Unsubscribe here" is a link. Choice A puts the programme line after the sender line. */
+/** HTML footer. The site and "Unsubscribe here" are links. Choice A puts the business line under the site. */
 export function unsubscribeHtml(link: string, choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE) {
-  return outreachFooterPlainLines(choice)
-    .map((line) => {
-      if (line !== UNSUBSCRIBE_NOTICE) return line;
-      return `Don't want these emails? <a href="${escapeHtml(link)}">Unsubscribe here</a> and we won't contact you again.`;
-    })
+  return outreachFooterLines(footerSiteHtml(), choice)
+    .map((line) => (line === UNSUBSCRIBE_NOTICE ? unsubscribeNoticeHtml(link) : line))
     .join("<br>");
 }
 
-/** Plain-text footer. The full URL is the line after the opt-out sentence. */
+/** Plain-text footer. The site line is the https URL. The unsubscribe URL is the last line. */
 export function unsubscribePlain(link: string, choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE) {
   return `${outreachFooterPlainLines(choice).join("\n")}\n${link}`;
 }
@@ -450,21 +474,29 @@ export function withOutreachFooter(body: string, link: string): string | null {
   if (outreachFooterError(body)) return null;
   const choice = effectiveBadlandsChoice();
   const letter = letterWithoutUnsubscribe(body, link);
-  const block = `${unsubscribeHtml(link, choice)}\n${unsubscribePlain(link, choice)}`;
+  const html = unsubscribeHtml(link, choice);
+  const text = unsubscribePlain(link, choice);
+  const block = `${html}\n${text}`;
   const trimmed = letter.replace(/\s+$/g, "");
   const next = trimmed ? `${trimmed}\n\n${block}` : block;
   if (next.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return null;
-  if (!next.includes(OUTREACH_SENDER_LINE) || !next.includes(OUTREACH_CONTACT_LINE) || !next.includes(OUTREACH_SOLICITATION_LINE)) return null;
-  if (!next.includes(`<a href="${escapeHtml(link)}">Unsubscribe here</a>`)) return null;
-  if (!next.includes(`${UNSUBSCRIBE_NOTICE}\n${link}`)) return null;
-  if (choice === "A" && !next.includes(`${OUTREACH_SENDER_LINE}\n${BADLANDS_PROGRAMME_LINE}\n`) && !next.includes(`${OUTREACH_SENDER_LINE}<br>${BADLANDS_PROGRAMME_LINE}<br>`)) {
-    return null;
-  }
-  if (choice !== "A" && next.includes(BADLANDS_PROGRAMME_LINE)) return null;
+  if (!next.includes(html) || !next.includes(text)) return null;
+  if (!block.includes(OUTREACH_SIGNATORY_NAME) || !block.includes(OUTREACH_PHONE_LINE) || !block.includes(OUTREACH_EMAIL_ADDRESS)) return null;
+  if (!block.includes(footerSiteHtml()) || !block.includes(OUTREACH_FOOTER_SITE_URL)) return null;
+  if (!block.includes(`<a href="${escapeHtml(link)}">Unsubscribe here</a>`)) return null;
+  if (!block.includes(`${UNSUBSCRIBE_NOTICE}\n${link}`)) return null;
+  if (block.includes("mailto:") || block.includes("http://") || block.includes("chris@badlandsbootcamp.com")) return null;
+  if (block.includes(RETIRED_SENDER_LINE)) return null;
+  if (!text.startsWith(`${outreachFooterPlainLines(choice).join("\n")}\n`)) return null;
+  if (!html.includes(`${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>`)) return null;
+  if (!text.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n${UNSUBSCRIBE_NOTICE}\n`)) return null;
+  if (choice === "A" && !html.includes(`${BADLANDS_BUSINESS_LINE}<br>${OUTREACH_EMAIL_ADDRESS}`)) return null;
+  if (choice === "A" && !text.includes(`${OUTREACH_FOOTER_SITE_URL}\n${BADLANDS_BUSINESS_LINE}\n${OUTREACH_EMAIL_ADDRESS}\n`)) return null;
+  if (choice !== "A" && next.includes(BADLANDS_BUSINESS_LINE)) return null;
   return next;
 }
 
-/** Muted card preview. Choice A, no link. */
+/** Muted card preview. Plain text for choice A, with no HTML anchor. */
 export function outreachFooterPreview(): string {
   return `Email footer (added automatically):\n${outreachFooterPlainLines(BADLANDS_FOOTER_CHOICE).join("\n")}`;
 }
@@ -549,6 +581,8 @@ export function letterWithoutUnsubscribe(body: string, link: string | null) {
   next = next.split(legacyPlain).join("");
   next = next.split(previousHtml).join("");
   next = next.split(previousPlain).join("");
+  const retired = next.indexOf(RETIRED_SENDER_LINE);
+  if (retired >= 0) next = next.slice(0, retired);
   return next.replace(/[ \t]+$/g, "").replace(/\n{3,}/g, "\n\n").replace(/\s+$/g, "");
 }
 

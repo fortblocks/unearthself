@@ -44,11 +44,11 @@ import {
   clearLeakedDrafts,
   clearUnsourcedSitePredrafts,
   COCO_PREDRAFT_BY,
-  BADLANDS_PROGRAMME_LINE,
-  OUTREACH_CONTACT_LINE,
+  BADLANDS_BUSINESS_LINE,
+  OUTREACH_EMAIL_ADDRESS,
+  OUTREACH_SOLICITATION_LINE,
   OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
-  OUTREACH_SOLICITATION_LINE,
   setBadlandsFooterChoiceForTests,
   SEND_DISABLED,
   sendingOffDeskLine,
@@ -979,10 +979,16 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(sentRecord.sendApproved?.body.includes("Unearth Self"), true);
     assert.match(sentRecord.sendApproved?.body ?? "", /<a href="https:\/\/www\.unearthself\.xyz\/u\/[^"]+">Unsubscribe here<\/a>/);
     assert.match(sentRecord.sendApproved?.body ?? "", /Don't want these emails\? Unsubscribe here and we won't contact you again\.\nhttps:\/\/www\.unearthself\.xyz\/u\//);
-    assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_CONTACT_LINE), true);
-    assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_SOLICITATION_LINE), true);
-    assert.equal(sentRecord.sendApproved?.body.includes(BADLANDS_PROGRAMME_LINE), true);
-    assert.equal((sentRecord.sendApproved?.body.match(/<a /g) ?? []).length, 1);
+    assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_EMAIL_ADDRESS), true);
+    assert.equal(sentRecord.sendApproved?.body.includes(BADLANDS_BUSINESS_LINE), true);
+    assert.equal(sentRecord.sendApproved?.body.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n`), true);
+    assert.equal(sentRecord.sendApproved?.body.includes("Phone: +1 403 823 0506"), true);
+    assert.equal(sentRecord.sendApproved?.body.includes('href="https://unearthself.xyz"'), true);
+    assert.equal(sentRecord.sendApproved?.body.includes("mailto:"), false);
+    assert.equal(sentRecord.sendApproved?.body.includes("http://"), false);
+    assert.equal(sentRecord.sendApproved?.body.includes("chris@badlandsbootcamp.com"), false);
+    assert.equal(sentRecord.sendApproved?.body.includes("Sent by Christopher Mair on behalf of"), false);
+    assert.equal((sentRecord.sendApproved?.body.match(/<a /g) ?? []).length, 2);
     assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
     assert.equal(sentRecord.drafts["1"].sent?.body.includes("Changed in chat"), true);
 
@@ -2263,7 +2269,7 @@ Founding Partner`,
     const still = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { sendApproved?: unknown };
     assert.equal(still.sendApproved, undefined);
     assert.equal(JSON.stringify(redis.hashes).includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
-    assert.equal(JSON.stringify(redis.hashes).includes(BADLANDS_PROGRAMME_LINE), false);
+    assert.equal(JSON.stringify(redis.hashes).includes(BADLANDS_BUSINESS_LINE), false);
   });
 
   function fitNoHookTemplate(core: string) {

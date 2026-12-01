@@ -449,13 +449,23 @@ test("the card notes when the unsubscribe link was added", () => {
   assert.equal(html.includes('data-unsubscribe="preview"'), true);
   assert.equal(html.includes("Email footer (added automatically):"), true);
   assert.equal(html.includes("356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada"), true);
+  assert.equal(
+    html.includes(
+      "Christopher Mair\nFounding Partner\nPhone: +1 403 823 0506\nhttps://unearthself.xyz\nBadlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#x27;t want these emails? Unsubscribe here and we won&#x27;t contact you again.",
+    ),
+    true,
+  );
   assert.equal(html.includes("This is a business solicitation from Unearth Self."), true);
-  assert.equal(html.includes("Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.\nBadlands Bootcamp is an Unearth Self programme."), true);
-  assert.equal(html.includes("www.unearthself.xyz"), true);
+  assert.equal(html.includes("Sent by Christopher Mair on behalf of"), false);
+  assert.equal(html.includes("www.unearthself.xyz"), false);
   assert.equal(html.split("Unsubscribe here").length - 1, 1);
   assert.equal(html.includes("contact you again."), true);
   assert.equal(html.includes("<a "), false);
   const preview = html.match(/<p[^>]*data-unsubscribe="preview"[^>]*>[\s\S]*?<\/p>/);
+  assert.equal(preview?.[0]?.includes("mailto:") ?? true, false);
+  assert.equal(preview?.[0]?.includes("http://") ?? true, false);
+  assert.equal(preview?.[0]?.includes("chris@badlandsbootcamp.com") ?? true, false);
+  assert.equal(preview?.[0]?.includes("Unsubscribe here") ?? false, true);
   assert.equal(preview?.[0]?.includes("underline") ?? true, false);
   assert.equal(preview?.[0]?.includes("<br") ?? true, false);
   assert.equal(preview?.[0]?.includes("<a") ?? true, false);

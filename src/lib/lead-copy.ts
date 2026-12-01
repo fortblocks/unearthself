@@ -19,10 +19,11 @@ export function draftSellsCanyon(body: string) {
   return /\b(abseil|rappel|rappelling|canyoning)\b/i.test(body);
 }
 
-/** The house-voice count ignores the legal opt-out footer. That line is not the letter. */
+/** The house-voice count ignores the legal opt-out footer. That block is not the letter. */
 export function letterForWordCount(text: string) {
   return text
     .replace(/\n*Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited\.[\s\S]*$/i, "")
+    .replace(/\n*Christopher Mair(?:<br>|\n)Founding Partner[\s\S]*$/, "")
     .replace(/\n*Don't want these emails\?[\s\S]*$/i, "")
     .replace(/\n*<a href="[^"]*">unsubscribe<\/a>[\s\S]*$/i, "")
     .replace(/\n*unsubscribe:\s+\S[\s\S]*$/i, "")
