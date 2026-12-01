@@ -53,6 +53,7 @@ This folder is the single source of truth for every Grok chat, Grok Bot and huma
 | LEADS | `26_LEADS_PRODUCT_EVOLUTION.md` | Christopher | Spec on top of SALES |
 | LEADS | `30_LEADS_STRATEGY.md` | Christopher | Governing frame for leads work |
 | LEADS | `31_HUNTER_STANDING_BRIEF.md` | Christopher | DRAFT for partner approval |
+| TECH | `32_CHRIS_GMAIL_SIGN_IN.md` | Christopher | Chris's Gmail send sign-in |
 
 ## Human-facing pack
 
