@@ -6,6 +6,7 @@ import {
   appendHunterRun,
   hunterRunEntry,
   logHunterRunLine,
+  newCardsFiledOnDay,
   parseHunterRun,
 } from "./hunter-runs.ts";
 
@@ -41,6 +42,21 @@ test("the run summary logs Apollo counts without a name or an email", () => {
   assert.equal(logged.hunterRun?.apollo?.contactReady, 1);
   assert.equal(logged.hunterRun?.apollo?.failures.unverified, 1);
   assert.equal(lines[0]?.includes("@"), false);
+});
+
+test("new cards on a day are the sum of that Edmonton day's run rows", () => {
+  assert.equal(
+    newCardsFiledOnDay(
+      [
+        { at: "2026-11-19T18:00:00.000Z", cardsFiled: 2 },
+        { at: "2026-11-19T17:30:00.000Z", cardsFiled: 0 },
+        { at: "2026-11-18T18:00:00.000Z", cardsFiled: 4 },
+        { at: "not-a-date", cardsFiled: 8 },
+      ],
+      "2026-11-19",
+    ),
+    2,
+  );
 });
 
 test("a run log entry keeps the model error and the Apollo counts", async () => {

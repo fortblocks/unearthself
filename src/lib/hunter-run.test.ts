@@ -4,6 +4,8 @@ import { LEADS_KEY, emptyBook, useRedisClientForTests } from "./leads-book.ts";
 import { HUNTER_ALARM_KEY, HUNTER_DNC_KEY, HUNTER_RUN_OPEN_KEY } from "./hunter-config.ts";
 import { useBuyerJudgeForTests } from "./buyer-judgment.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
+import { hunterBotsTodayLine } from "./hunter-cap.ts";
+import { HUNTER_RUNS_KEY, hunterRunEntry } from "./hunter-runs.ts";
 import { HUNTER_KEY, appendDoNotContact, enrichUnderApolloCap, readHunterDesk, runHunterBatch, useMxLookupForTests } from "./leads-hunter.ts";
 import { runNightlyCron } from "./hunter-nightly.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
@@ -363,6 +365,85 @@ test("the nightly route and Apollo both honour do-not-contact", async () => {
   } finally {
     useMxLookupForTests(null);
     await restore(previousFetch, env);
+  }
+});
+
+test("a skipped run logs zero new cards and the contact-ready day total on its own", async () => {
+  const redis = memoryRedis();
+  const env = { XAI_API_KEY: process.env.XAI_API_KEY, HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  delete process.env.XAI_API_KEY;
+  install(redis);
+  const today = edmontonToday(HUNT_AT);
+  await redis.set(HUNTER_KEY, { paused: false, filedOn: today, filedToday: 48, callsOn: today, callsToday: 4 });
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (line?: unknown) => {
+    lines.push(String(line ?? ""));
+  };
+  try {
+    const result = await runHunterBatch(HUNT_AT);
+    assert.equal(result.ok, true);
+    assert.equal("skipped" in result && result.skipped, "cards");
+    const logged = lines.flatMap((line) => {
+      try {
+        const row = JSON.parse(line) as { hunterRun?: { cardsFiled?: number; contactReadyToday?: number; outcome?: string } };
+        return row.hunterRun ? [row.hunterRun] : [];
+      } catch {
+        return [];
+      }
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0]?.outcome, "skipped-target-met");
+    assert.equal(logged[0]?.cardsFiled, 0);
+    assert.equal(logged[0]?.contactReadyToday, 48);
+    const stored = await redis.lrange(HUNTER_RUNS_KEY, 0, 0);
+    const entry = stored[0] as { cardsFiled?: number; contactReadyToday?: number };
+    assert.equal(entry.cardsFiled, 0);
+    assert.equal(entry.contactReadyToday, undefined);
+  } finally {
+    console.log = original;
+    await restore(globalThis.fetch, env);
+  }
+});
+
+test("the desk counts new cards from today's runs and contact-ready from the day counter", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  const today = edmontonToday(HUNT_AT);
+  await redis.set(HUNTER_KEY, { paused: false, filedOn: today, filedToday: 11, callsOn: today, callsToday: 4 });
+  const push = (at: string, cardsFiled: number, outcome: "fired" | "skipped-hours") =>
+    redis.lpush(
+      HUNTER_RUNS_KEY,
+      hunterRunEntry({
+        at,
+        run: "always-on",
+        outcome,
+        modelCalls: 1,
+        candidates: 1,
+        cardsFiled,
+        contactReady: 0,
+        apolloSearches: 0,
+        apolloReveals: 0,
+        error: "",
+      }),
+    );
+  await push("2026-11-19T18:00:00.000Z", 2, "fired");
+  await push("2026-11-19T17:30:00.000Z", 1, "fired");
+  await push("2026-11-19T17:00:00.000Z", 0, "skipped-hours");
+  await push("2026-11-18T18:00:00.000Z", 9, "fired");
+  try {
+    const desk = await readHunterDesk(today, HUNT_AT);
+    assert.equal(desk.newCardsFiled, 3);
+    assert.equal(desk.contactReadyToday, 11);
+    assert.equal(desk.filedToday, 11);
+    assert.equal(desk.cardTarget, 48);
+    assert.equal(
+      hunterBotsTodayLine(desk.newCardsFiled, desk.contactReadyToday, desk.cardTarget),
+      "New cards today: 3. Contact-ready: 11 of 48.",
+    );
+  } finally {
+    await restore(globalThis.fetch, {});
   }
 });
 

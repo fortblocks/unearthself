@@ -11,6 +11,7 @@ import { leadSourceLabel } from "@/data/desk";
 import { HUNTER_ROSTER } from "@/data/hunter-profile";
 import { partnerFirst, useDesk } from "@/lib/desk-store";
 import { botForLead } from "@/lib/bot-copy";
+import { hunterBotsTodayLine } from "@/lib/hunter-cap";
 import { formatFunnelDrops } from "@/lib/hunter-drops";
 import { getHunterDesk, setHunterPaused } from "@/lib/leads-hunter-api";
 
@@ -171,10 +172,7 @@ function BotsPage() {
               </p>
               {hunter.lastRunResult ? <p className="mt-1 text-sm text-shale">{hunter.lastRunResult}</p> : null}
               <p className="mt-1 text-sm text-coal">
-                Cards filed today: {hunter.cardsFiledToday} of {hunter.fileCap}.
-              </p>
-              <p className="mt-1 text-sm text-muted">
-                Contact-ready today: {hunter.filedToday} of {hunter.cardTarget} target.
+                {hunterBotsTodayLine(hunter.newCardsFiled, hunter.contactReadyToday, hunter.cardTarget)}
               </p>
               <p className="mt-1 text-sm text-muted">
                 Model calls today: {hunter.callsToday}. No daily cap. Model {hunter.model}.

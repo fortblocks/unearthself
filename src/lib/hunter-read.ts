@@ -9,7 +9,7 @@ import { getRedisClient, loadBook } from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { isStoredJudgment } from "./buyer-judgment.ts";
 import { countsForToday, isContactReady } from "./hunter-cap.ts";
-import { readHunterRuns, type HunterRunEntry } from "./hunter-runs.ts";
+import { HUNTER_DAY_RUN_WINDOW, newCardsFiledOnDay, readHunterRuns, type HunterRunEntry } from "./hunter-runs.ts";
 import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, spendEstimateKey, spendTicksKey } from "./hunter-phase.ts";
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
 import { loadHunterState } from "./leads-hunter.ts";
@@ -89,7 +89,7 @@ export async function readHunterSnapshot(now = new Date()) {
     Number.isFinite(ticks) ? ticks : 0,
     Number.isFinite(estimate) ? estimate : 0,
   );
-  const logged = await readHunterRuns(80);
+  const logged = await readHunterRuns(HUNTER_DAY_RUN_WINDOW);
   const day = tallyRunWindow(logged, today, today);
   let dayEstimate = 0;
   for (const run of logged) {
@@ -97,6 +97,8 @@ export async function readHunterSnapshot(now = new Date()) {
     if (!Number.isFinite(stamp) || edmontonToday(new Date(stamp)) !== today) continue;
     if (Number.isFinite(run.estimatedDollars)) dayEstimate += run.estimatedDollars;
   }
+  const contactReadyToday = counts.filedToday;
+  const newCardsFiled = newCardsFiledOnDay(logged, today);
   const runs = logged.slice(0, 20).map((entry) => ({
     at: entry.at,
     run: entry.run,
@@ -131,9 +133,12 @@ export async function readHunterSnapshot(now = new Date()) {
     today: {
       date: today,
       calls: counts.callsToday,
-      cardsFiled: counts.filedToday,
-      cardsFiledToday: filedTodayCount(companies, today),
-      contactReadyToday: counts.filedToday,
+      contactReadyToday,
+      newCardsFiled,
+      // Deprecated for one release. Alias of contactReadyToday (contact-ready gains), not new rows.
+      // Archer is not in this repo. The Grok Bot read view may still read cardsFiled, so the alias stays.
+      cardsFiled: contactReadyToday,
+      cardsFiledToday: bookCardsOnDay(companies, today),
       spendActual: day.xaiSpend,
       spendEstimated: Math.round(dayEstimate * 10000) / 10000,
       spendTowardCap: Math.round((day.xaiSpend + dayEstimate) * 10000) / 10000,
@@ -244,7 +249,8 @@ function readCardFields(company: Company) {
   };
 }
 
-function filedTodayCount(companies: Company[], today: string) {
+/** Company rows dated today. Not the contact-ready counter. */
+function bookCardsOnDay(companies: Company[], today: string) {
   return companies.filter((company) => company.filedOn === today || company.scoutBatch === today).length;
 }
 
@@ -377,7 +383,7 @@ export async function readHunterWeekly(now = new Date()) {
   return {
     today: {
       date: today,
-      cardsFiledToday: filedTodayCount(companies, today),
+      cardsFiledToday: bookCardsOnDay(companies, today),
       contactReadyToday: countsForToday(state, today).filedToday,
     },
     weekStart: ranges.weekStart,

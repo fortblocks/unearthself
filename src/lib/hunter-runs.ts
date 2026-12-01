@@ -5,11 +5,14 @@
 
 import { HUNTER_RUN_OPEN_KEY } from "./hunter-config.ts";
 import type { HunterFunnel } from "./hunter-phase.ts";
+import { edmontonToday } from "./lead-score.ts";
 import { getRedisClient } from "./leads-book.ts";
 
 export const HUNTER_RUNS_KEY = "unearth:hunter:runs:v1";
 /** Kept at the old one-a-minute size, so the 30 minute cadence still has a long window. */
 export const HUNTER_RUN_KEEP = 90 * 24 * 60;
+/** Newest runs read when summing one Edmonton day. The cron is every 30 minutes, so a day fits. */
+export const HUNTER_DAY_RUN_WINDOW = 80;
 
 export type HunterRunName = "always-on" | "nightly";
 
@@ -34,6 +37,7 @@ export type HunterRunEntry = {
   outcome: HunterRunOutcome;
   modelCalls: number;
   candidates: number;
+  /** New rows this run. Not the day's contact-ready total. */
   cardsFiled: number;
   contactReady: number;
   apolloSearches: number;
@@ -159,7 +163,7 @@ export type HunterApolloSummary = {
   failures: Record<string, number>;
 };
 
-/** One line in the Vercel runtime log. No secrets, no webhook URL, no key. */
+/** One line in the Vercel runtime log. No secrets, no webhook URL, no key. Not stored in Redis. */
 export function logHunterRunLine(line: {
   runId: string;
   run: HunterRunName;
@@ -168,7 +172,10 @@ export function logHunterRunLine(line: {
   passes: number;
   calls: number;
   funnel: HunterFunnel | null;
+  /** New rows this run. A skip is 0. */
   cardsFiled: number;
+  /** Contact-ready gains for the Edmonton day. Not new rows. */
+  contactReadyToday?: number;
   spendActual: number;
   spendEstimated: number;
   alarms: string[];
@@ -176,6 +183,18 @@ export function logHunterRunLine(line: {
   apollo?: HunterApolloSummary;
 }) {
   console.log(JSON.stringify({ hunterRun: line }));
+}
+
+/** New rows on runs stamped this Edmonton day. A skip contributes 0. */
+export function newCardsFiledOnDay(runs: { at: string; cardsFiled: number }[], today: string) {
+  let total = 0;
+  for (const run of runs) {
+    const stamp = Date.parse(run.at);
+    if (!Number.isFinite(stamp) || edmontonToday(new Date(stamp)) !== today) continue;
+    const filed = run.cardsFiled;
+    if (Number.isFinite(filed) && filed > 0) total += filed;
+  }
+  return total;
 }
 
 function safeJson(raw: string): unknown {

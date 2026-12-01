@@ -12,6 +12,7 @@ import {
   edmontonWeekRanges,
   handleHunterRead,
   hunterReadAuthorized,
+  readHunterSnapshot,
   segmentIdFromQuery,
   tallyOutcomeCards,
   tallyRunWindow,
@@ -112,15 +113,16 @@ test("GET /api/hunter/read is read-only, no-store, and 401 without the token", a
     assert.equal(ok.headers.get("cache-control"), "no-store");
     const body = (await ok.json()) as {
       paused: boolean;
-      today: { calls: number; cardsFiled: number; cardsFiledToday: number; contactReadyToday: number; spendActual: number; spendEstimated: number };
+      today: { calls: number; cardsFiled: number; newCardsFiled: number; cardsFiledToday: number; contactReadyToday: number; spendActual: number; spendEstimated: number };
       runs: unknown[];
       cards: { org: string; status: string; score: number | null; email?: string; contactStatus?: string }[];
     };
     assert.equal(body.paused, true);
     assert.equal(body.today.calls, 2);
-    assert.equal(body.today.cardsFiled, 1);
-    assert.equal(body.today.cardsFiledToday, 1);
     assert.equal(body.today.contactReadyToday, 1);
+    assert.equal(body.today.newCardsFiled, 0);
+    assert.equal(body.today.cardsFiled, body.today.contactReadyToday);
+    assert.equal(body.today.cardsFiledToday, 1);
     assert.equal(body.cards[0]?.contactStatus, "no-contact");
     assert.equal("email" in (body.cards[0] ?? {}), false);
     assert.equal(typeof body.today.spendActual, "number");
@@ -135,6 +137,53 @@ test("GET /api/hunter/read is read-only, no-store, and 401 without the token", a
     useRedisClientForTests(null);
     if (previous == null) delete process.env.HUNTER_READ_TOKEN;
     else process.env.HUNTER_READ_TOKEN = previous;
+  }
+});
+
+test("today.contactReadyToday is the day counter and newCardsFiled sums today's run rows", async () => {
+  const redis = memoryRedis();
+  const now = new Date("2026-11-19T18:30:00.000Z");
+  const today = edmontonToday(now);
+  assert.equal(today, "2026-11-19");
+  await redis.set(HUNTER_KEY, { paused: false, callsOn: today, callsToday: 4, filedOn: today, filedToday: 11 });
+  const runs = Array.from({ length: 21 }, (_, index) => ({
+    at: new Date(Date.parse("2026-11-19T18:00:00.000Z") - index * 60_000).toISOString(),
+    run: "always-on",
+    outcome: index === 0 ? "skipped-hours" : "fired",
+    modelCalls: 1,
+    candidates: 1,
+    cardsFiled: index === 0 ? 0 : 1,
+    contactReady: 0,
+    apolloSearches: 0,
+    apolloReveals: 0,
+    error: "",
+    dollars: 0,
+  }));
+  runs.push({
+    at: "2026-11-18T18:00:00.000Z",
+    run: "always-on",
+    outcome: "fired",
+    modelCalls: 1,
+    candidates: 4,
+    cardsFiled: 9,
+    contactReady: 4,
+    apolloSearches: 0,
+    apolloReveals: 0,
+    error: "",
+    dollars: 0,
+  });
+  redis.lists.set(HUNTER_RUNS_KEY, runs);
+  useRedisClientForTests(redis);
+  try {
+    const body = await readHunterSnapshot(now);
+    assert.equal(body.today.date, today);
+    assert.equal(body.today.contactReadyToday, 11);
+    assert.equal(body.today.newCardsFiled, 20);
+    assert.equal(body.today.cardsFiled, 11);
+    assert.equal(body.runs.length, 20);
+    assert.equal(body.runs.reduce((sum, run) => sum + run.cardsFiled, 0), 19);
+  } finally {
+    useRedisClientForTests(null);
   }
 });
 
