@@ -39,6 +39,7 @@ import {
   handleOutreach,
   draftRejectionCheck,
   readCocoCard,
+  replaceUnsentNoHookDraft,
   saveCocoDraftEdit,
   clearLeakedDrafts,
   clearUnsourcedSitePredrafts,
@@ -2840,5 +2841,114 @@ Founding Partner`,
     assert.equal(isSourcedFact(hooked), true);
     const hookedReference = letterVoiceReference(hooked);
     assert.equal("hookText" in hookedReference ? hookedReference.hookText : "", "The about page names a leadership offsite");
+  });
+
+  test("an unflagged no-hook draft passes, a replaced one passes, and a hookless letter fails", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const unsourced = company({
+      id: "unflagged",
+      hook: undefined,
+      signals: [],
+      facts: [],
+      buyerName: "Ada North",
+      industry: "energy",
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+    });
+    const quiet = company({
+      id: "replaced",
+      hook: undefined,
+      signals: [],
+      facts: [],
+      buyerName: "Ada North",
+      industry: "energy",
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+    });
+    const sourced = company({
+      id: "hook-missing",
+      buyerName: "Ada North",
+      why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
+      hook: {
+        text: "The about page names a leadership offsite.",
+        sourceUrl: "https://northwind.example/about",
+        sourceDate: "2026-11-01",
+        kind: "offsite",
+      },
+    });
+    const unflagged = noHookLetter(unsourced);
+    const quietLetter = noHookLetter(quiet);
+    const hookedLetter = cocoLetter(sourced);
+    assert.ok(unflagged);
+    assert.ok(quietLetter);
+    assert.ok(hookedLetter);
+    assert.equal(isSourcedFact(unsourced), false);
+    assert.equal(isSourcedFact(sourced), true);
+    await seed(redis, [unsourced, quiet, sourced]);
+    assert.equal(await storeBackgroundDraft({ company: unsourced, subject: unflagged.subject, body: unflagged.body }), "ready");
+    const filed = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.unflagged ?? "{}") as {
+      drafts?: { "1"?: { noHook?: boolean; humanizerPass?: boolean; humanizerNotes?: string[]; body?: string } };
+      touches?: number;
+      firstSentAt?: string;
+    };
+    assert.equal(filed.drafts?.["1"]?.noHook, undefined);
+    assert.equal(filed.drafts?.["1"]?.humanizerPass, false);
+    assert.deepEqual(filed.drafts?.["1"]?.humanizerNotes ?? [], []);
+    const approved = await approveWording({
+      cardId: unsourced.id,
+      subject: unflagged.subject,
+      body: filed.drafts?.["1"]?.body ?? "",
+    });
+    assert.equal(approved.ok, true);
+    const afterApprove = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.unflagged ?? "{}") as {
+      touches?: number;
+      firstSentAt?: string;
+    };
+    assert.equal(afterApprove.touches ?? 0, 0);
+    assert.equal(afterApprove.firstSentAt, undefined);
+
+    assert.equal(await storeBackgroundDraft({ company: quiet, subject: quietLetter.subject, body: quietLetter.body, noHook: true }), "ready");
+    const hook = {
+      text: "The about page names a leadership offsite.",
+      sourceUrl: "https://northwind.example/about",
+      sourceDate: "2026-11-01",
+      kind: "offsite" as const,
+    };
+    const sourcedQuiet = { ...quiet, hook, review: "approved" as const };
+    assert.equal(isSourcedFact(sourcedQuiet), true);
+    const replacement = cocoLetter(sourcedQuiet);
+    assert.ok(replacement);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [unsourced, sourcedQuiet, sourced] });
+    assert.equal(
+      await replaceUnsentNoHookDraft({ company: sourcedQuiet, subject: replacement.subject, body: replacement.body }),
+      true,
+    );
+    const replaced = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.replaced ?? "{}") as {
+      drafts?: { "1"?: { noHook?: boolean; humanizerPass?: boolean; humanizerNotes?: string[]; body?: string; subject?: string } };
+    };
+    assert.equal(replaced.drafts?.["1"]?.noHook, undefined);
+    assert.equal(replaced.drafts?.["1"]?.humanizerPass, false);
+    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
+    const view = await readCocoCard(quiet.id);
+    assert.equal(view?.humanizerPass, true);
+    assert.equal(view?.canApproveWording, true);
+
+    const hookText = "The about page names a leadership offsite";
+    assert.equal(hookedLetter.body.includes(hookText), true);
+    const stripped = hookedLetter.body.replace(hookText, "Teams do their best work when they can talk.");
+    assert.equal(stripped.includes(hookText), false);
+    assert.equal(await storeBackgroundDraft({ company: sourced, subject: hookedLetter.subject, body: stripped }), "ready");
+    const missing = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["hook-missing"] ?? "{}") as {
+      drafts?: { "1"?: { humanizerNotes?: string[] } };
+    };
+    assert.equal((missing.drafts?.["1"]?.humanizerNotes ?? []).some((note) => note.includes("specific reference")), true);
+    const link = unsubscribeUrl(sourced.id);
+    assert.ok(link);
+    const refused = await approveWording({
+      cardId: sourced.id,
+      subject: hookedLetter.subject,
+      body: `${stripped}\n\n${unsubscribeBlock(link)}`,
+    });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.error, "humanizer");
   });
 });

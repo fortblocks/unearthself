@@ -24,7 +24,6 @@ import {
   letterSpecifics,
   letterVoiceReference,
   NEEDS_RESEARCH_REASON,
-  noHookLetterReference,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
@@ -2259,7 +2258,7 @@ export async function storeBackgroundDraft(input: {
     const voice = humanizerCheck(
       input.subject,
       ensured.body,
-      noHook ? noHookLetterReference(input.company) : letterSpecifics(input.company),
+      letterVoiceReference(input.company, input.noHook === true ? { noHook: true } : undefined),
     );
     drafts["1"] = {
       subject: input.subject,
@@ -2304,7 +2303,7 @@ export async function replaceUnsentNoHookDraft(input: {
     if (!fresh || recordAlreadySent(fresh) || fresh.sendApproved) return false;
     const draft = fresh.drafts?.["1"];
     if (draft?.noHook !== true || draft.sent || draft.editedSubject || draft.editedBody) return false;
-    const voice = humanizerCheck(input.subject, ensured.body, letterSpecifics(input.company));
+    const voice = humanizerCheck(input.subject, ensured.body, letterVoiceReference(input.company, draft));
     const next: OutreachDraft = {
       ...draft,
       subject: input.subject,
