@@ -280,6 +280,24 @@ test("read cards report the brief segment and profile hits, with an unassigned b
       lineage: { query: "campaign:tech|queue:canada|brief:purpose" },
     },
     {
+      org: "Fintech Co",
+      domain: "fintech.example",
+      filedOn: "2026-11-24",
+      industry: "tech",
+      review: "approved",
+      pipeline: "booked",
+      lineage: { query: "campaign:professional|queue:us|brief:q1-fintech" },
+    },
+    {
+      org: "Bad Brief",
+      domain: "bad-brief.example",
+      filedOn: "2026-11-24",
+      industry: "tech",
+      review: "unreviewed",
+      pipeline: "",
+      lineage: { query: "campaign:tech|queue:canada|brief:Not_Valid" },
+    },
+    {
       org: "Old Energy",
       domain: "old-energy.example",
       filedOn: "2026-11-24",
@@ -290,26 +308,35 @@ test("read cards report the brief segment and profile hits, with an unassigned b
     },
   ] as Company[];
   const week = tallyOutcomeCards(cards, ranges.weekToDate.start, ranges.weekToDate.end);
-  assert.equal(week.counts.cardsFiled, 2);
-  assert.equal(week.bySegment.find((row) => row.id === "tech")?.cardsFiled, 1);
+  assert.equal(week.counts.cardsFiled, 4);
+  assert.equal(week.bySegment.find((row) => row.id === "tech")?.cardsFiled, 2);
+  assert.equal(week.bySegment.find((row) => row.id === "professional")?.cardsFiled, 1);
   assert.equal(week.bySegment.find((row) => row.id === "energy")?.cardsFiled, 1);
   assert.equal((week.bySegment.find((row) => row.id === "energy")?.label ?? "").length > 0, true);
   assert.equal(week.cards[0]?.segment, "tech");
   assert.equal(week.cards[0]?.queue, "canada");
   assert.equal(week.cards[0]?.briefSegment, "purpose");
   assert.deepEqual(week.cards[0]?.profileHits, ["purpose", "outdoor"]);
-  assert.equal(week.cards[1]?.briefSegment, null);
-  assert.deepEqual(week.cards[1]?.profileHits, []);
-  assert.equal(week.cards[1]?.segment, "energy");
-  assert.equal(week.cards[1]?.queue, "canada");
+  assert.equal(week.cards.find((card) => card.org === "Fintech Co")?.briefSegment, "q1-fintech");
+  assert.equal(week.cards.find((card) => card.org === "Bad Brief")?.briefSegment, null);
+  assert.equal(week.cards.find((card) => card.org === "Old Energy")?.briefSegment, null);
+  assert.deepEqual(week.cards.find((card) => card.org === "Old Energy")?.profileHits, []);
+  assert.equal(week.cards.find((card) => card.org === "Old Energy")?.segment, "energy");
+  assert.equal(week.cards.find((card) => card.org === "Old Energy")?.queue, "canada");
   const purpose = week.byBriefSegment.find((row) => row.id === "purpose");
+  const fintech = week.byBriefSegment.find((row) => row.id === "q1-fintech");
   const unassigned = week.byBriefSegment.find((row) => row.id === "unassigned");
   assert.equal(purpose?.cardsFiled, 1);
-  assert.equal(purpose?.label, "Purpose");
+  assert.equal(purpose?.label, "purpose");
   assert.equal(purpose?.replied, 1);
-  assert.equal(unassigned?.cardsFiled, 1);
+  assert.equal(fintech?.cardsFiled, 1);
+  assert.equal(fintech?.label, "q1-fintech");
+  assert.equal(fintech?.booked, 1);
+  assert.equal(unassigned?.cardsFiled, 2);
   assert.equal(unassigned?.label, "Unassigned");
+  assert.deepEqual(week.byBriefSegment.map((row) => row.id).sort(), ["purpose", "q1-fintech", "unassigned"]);
   assert.equal(week.byBriefSegment.some((row) => row.id === "not-a-signal"), false);
+  assert.equal(week.byBriefSegment.some((row) => row.id === "tech"), false);
 });
 
 test("GET /api/hunter/read puts briefSegment and profileHits on each snapshot card", async () => {
