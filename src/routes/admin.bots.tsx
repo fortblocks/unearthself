@@ -14,6 +14,7 @@ import { partnerFirst, useDesk } from "@/lib/desk-store";
 import { botForLead } from "@/lib/bot-copy";
 import { hunterBotsTodayLine } from "@/lib/hunter-cap";
 import { formatFunnelDrops } from "@/lib/hunter-drops";
+import { ChrisGmailStatus } from "@/components/desk/ChrisGmailStatus";
 import { createStaffTestCardOnDesk, getHunterDesk, setHunterPaused } from "@/lib/leads-hunter-api";
 
 export const Route = createFileRoute("/admin/bots")({
@@ -159,7 +160,7 @@ function BotsPage() {
   return (
     <div className="grid gap-10">
       <p className="max-w-prose text-pretty text-muted">
-        Grok Bots can draft a note here. The email itself goes out only from Coco's chat, from
+        Grok Bots can draft a note here. Send it from the leads desk with Preview and Send now, from
         chris@badlandsbootcamp.com. Do not invent a price.
       </p>
       <p className="max-w-prose text-pretty text-muted">
@@ -342,6 +343,7 @@ function BotsPage() {
               <Button type="button" variant="outline" disabled={creatingTestCard} onClick={() => void createTestCard()}>
                 Create staff test card
               </Button>
+              <ChrisGmailStatus />
               {testCardError ? (
                 <p className="text-sm text-coal" role="alert">
                   {testCardError}

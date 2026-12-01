@@ -1,7 +1,8 @@
 /**
  * The only path that sends an outreach letter.
  * Bots still record events through POST /api/hunter/outreach. They do not send.
- * HUMAN_SEND_MODE ships as off. OUTREACH_SEND_ENABLED stays off and is not this switch.
+ * HUMAN_SEND_MODE is test-only. Only chris@unearthself.xyz can receive.
+ * Switching to live is a separate change. OUTREACH_SEND_ENABLED stays off and is not this switch.
  * Chris's Google sign-in (the GmailSender) is added in a later change. This file never calls a mail host.
  */
 
@@ -38,8 +39,8 @@ import { buildOutreachRfc822, HUMAN_SEND_FROM, outreachMessageId, renderOutreach
 export const HUMAN_SEND_MODES = ["off", "test-only", "live"] as const;
 export type HumanSendMode = (typeof HUMAN_SEND_MODES)[number];
 
-/** Shipped off. test-only delivers only to chris@unearthself.xyz. live sends to the card. */
-export const HUMAN_SEND_MODE: HumanSendMode = "off";
+/** test-only delivers only to chris@unearthself.xyz. live sends to the card. */
+export const HUMAN_SEND_MODE: HumanSendMode = "test-only";
 
 /** Workspace user that may send. The From alias is chris@badlandsbootcamp.com. */
 export const HUMAN_SEND_ACCOUNT = "chris@unearthself.xyz";
@@ -262,6 +263,193 @@ async function loadSendable(cardId: string, touch: number) {
   return { rendered, copy, link, record };
 }
 
+type AssessedSend =
+  | { ok: false; reason: string; rules: string[]; recipient: string; subject: string }
+  | {
+      ok: true;
+      reason: "";
+      rules: [];
+      recipient: string;
+      subject: string;
+      company: Company;
+      record: OutreachRecord | null;
+      copy: StoredCopy;
+      link: string;
+      preview: OutreachPreview;
+      today: string;
+    };
+
+/** The gates before the idempotency claim and the daily cap. It does not send and does not write the log. */
+async function assessOutreachSend(input: {
+  redis: LeadsRedis | null;
+  cardId: string;
+  touch: number;
+  contentHash: string;
+  accountEmail: string;
+  gates: GateSnapshot;
+}): Promise<AssessedSend> {
+  const mode = humanSendMode();
+  if (mode === "off") {
+    input.gates.mode = false;
+    return { ok: false, reason: "mode", rules: [], recipient: "", subject: "" };
+  }
+  const redis = input.redis;
+  if (!redis || typeof redis.rpush !== "function") {
+    return { ok: false, reason: "unavailable", rules: [], recipient: "", subject: "" };
+  }
+  const loaded = await loadBook();
+  const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
+  if (!company) return { ok: false, reason: "unknown-card", rules: [], recipient: "", subject: "" };
+  const recipient = mailbox(company.email);
+  if (mode === "test-only" && recipient !== HUMAN_SEND_ACCOUNT) {
+    input.gates.mode = false;
+    return { ok: false, reason: "test-only", rules: [], recipient, subject: "" };
+  }
+  input.gates.mode = true;
+  if (haltIsOn(await redis.get(HUMAN_SEND_HALT_KEY))) {
+    input.gates.halt = false;
+    return { ok: false, reason: "halt", rules: [], recipient, subject: "" };
+  }
+  input.gates.halt = true;
+  if (company.cocoDraft !== "checked") {
+    input.gates.cocoDraft = false;
+    return { ok: false, reason: "coco-draft", rules: [], recipient, subject: "" };
+  }
+  input.gates.cocoDraft = true;
+  const record = await readOutreachRecord(redis, company.id);
+  const copy = storedCopy(record, input.touch);
+  if (!copy) {
+    input.gates.humanizer = false;
+    return {
+      ok: false,
+      reason: input.touch === 1 || input.touch === 2 || input.touch === 3 ? "draft" : "touch",
+      rules: [],
+      recipient,
+      subject: "",
+    };
+  }
+  if (copy.body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) {
+    input.gates.humanizer = false;
+    return { ok: false, reason: "sender-identification", rules: [], recipient, subject: copy.subject };
+  }
+  const link = unsubscribeUrl(company.id);
+  const letter = letterBodyForSend(copy.body, link);
+  const voice = humanizerCheck(copy.subject, letter, letterVoiceReference(company, copy.draft));
+  if (!voice.pass) {
+    input.gates.humanizer = false;
+    return { ok: false, reason: "humanizer", rules: voice.notes, recipient, subject: copy.subject };
+  }
+  input.gates.humanizer = true;
+  const dnc = await loadDoNotContact(redis);
+  const today = edmontonToday();
+  const failures = qualifyingFailures(company, record, dnc, today);
+  const blocks = cocoBlockReasons(company, record, dnc, today);
+  const [effective] = applyOutreachMarks([company], record ? new Map([[company.id, record]]) : new Map());
+  const ignored = new Set(["do-not-contact", "no-unsubscribe-link", "already-sent"]);
+  if ((effective?.pipeline ?? "") === "sent") ignored.add("pipeline");
+  const earlier = failures.filter((rule) => !ignored.has(rule));
+  const earlierBlocks = blocks.filter((rule) => !ignored.has(rule));
+  const leadOk = emailableLead(company, earlierBlocks.map((rule) => cocoBlockCopy(rule)));
+  if (!leadOk || earlier.length > 0 || earlierBlocks.length > 0) {
+    input.gates.qualifying = false;
+    const rules = earlier.length > 0 ? earlier : earlierBlocks;
+    return {
+      ok: false,
+      reason: "qualifying",
+      rules: leadOk ? rules : rules.length > 0 ? rules : ["emailable"],
+      recipient,
+      subject: copy.subject,
+    };
+  }
+  input.gates.qualifying = true;
+  if (dncBlocks(dnc, company.domain, company.email, today)) {
+    input.gates.dnc = false;
+    return { ok: false, reason: "do-not-contact", rules: [], recipient, subject: copy.subject };
+  }
+  input.gates.dnc = true;
+  if (!link) {
+    input.gates.unsubscribe = false;
+    return { ok: false, reason: "unsubscribe", rules: [], recipient, subject: copy.subject };
+  }
+  const rendered = renderOutreachParts({
+    to: formatTo(company),
+    subject: copy.subject,
+    letter: copy.body,
+    unsubscribeUrl: link,
+  });
+  if (!rendered || !rendered.text.includes(link) || !rendered.html.includes(link)) {
+    input.gates.unsubscribe = false;
+    return { ok: false, reason: "unsubscribe", rules: [], recipient, subject: copy.subject };
+  }
+  input.gates.unsubscribe = true;
+  const touchReason = touchRefusal(record, input.touch);
+  if (touchReason) {
+    input.gates.touch = false;
+    return { ok: false, reason: touchReason, rules: [], recipient, subject: copy.subject };
+  }
+  input.gates.touch = true;
+  let preview: OutreachPreview;
+  try {
+    preview = await previewOutreach(input.cardId, input.touch);
+  } catch (error) {
+    input.gates.contentHash = false;
+    const reason = error instanceof OutreachPreviewError ? error.reason : "draft";
+    return { ok: false, reason, rules: [], recipient, subject: copy.subject };
+  }
+  if (!sameHash(preview.contentHash, input.contentHash) || preview.html !== rendered.html || preview.text !== rendered.text) {
+    input.gates.contentHash = false;
+    return { ok: false, reason: "content-hash", rules: [], recipient, subject: copy.subject };
+  }
+  input.gates.contentHash = true;
+  if (input.accountEmail.trim().toLowerCase() !== HUMAN_SEND_ACCOUNT) {
+    input.gates.account = false;
+    return { ok: false, reason: "sender-account", rules: [], recipient, subject: copy.subject };
+  }
+  input.gates.account = true;
+  return {
+    ok: true,
+    reason: "",
+    rules: [],
+    recipient,
+    subject: copy.subject,
+    company,
+    record,
+    copy,
+    link,
+    preview,
+    today,
+  };
+}
+
+/**
+ * Why Send now would refuse, without claiming a send or calling the mailbox.
+ * An empty reason means the letter would reach the idempotency claim.
+ * Cap and an existing claim are included. The Google grant is not.
+ */
+export async function outreachSendRefusal(input: {
+  cardId: string;
+  touch: number;
+  contentHash: string;
+}): Promise<{ reason: string; rules: string[] }> {
+  const gates = blankGates();
+  const redis = await getRedisClient();
+  const assessed = await assessOutreachSend({
+    redis,
+    cardId: input.cardId,
+    touch: input.touch,
+    contentHash: input.contentHash,
+    accountEmail: HUMAN_SEND_ACCOUNT,
+    gates,
+  });
+  if (!assessed.ok) return { reason: assessed.reason, rules: assessed.rules };
+  if (!redis) return { reason: "unavailable", rules: [] };
+  const claimed = await redis.get(humanSendClaimKey(input.cardId, input.touch));
+  if (claimed != null) return { reason: "idempotency", rules: [] };
+  const used = Number((await redis.get(humanSendCapKey(assessed.today))) ?? 0);
+  if (Number.isFinite(used) && used >= HUMAN_SEND_DAILY_CAP) return { reason: "cap", rules: [] };
+  return { reason: "", rules: [] };
+}
+
 /** What would be sent. The footer is appended here even while OUTREACH_SEND_ENABLED is false. */
 export async function previewOutreach(cardId: string, touch: number): Promise<OutreachPreview> {
   const { rendered } = await loadSendable(cardId, touch);
@@ -317,123 +505,20 @@ export async function sendOutreachNow(input: {
     return { ok: result === "sent", result, reason, id: entry.gmailId, threadId: entry.threadId };
   };
 
-  const mode = humanSendMode();
-  if (mode === "off") {
-    gates.mode = false;
-    return finish("refused", "mode");
-  }
-
-  if (!redis || typeof redis.rpush !== "function") return finish("refused", "unavailable");
-
-  const loaded = await loadBook();
-  const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
-  if (!company) return finish("refused", "unknown-card");
-  entry.recipient = mailbox(company.email);
-
-  if (mode === "test-only" && entry.recipient !== HUMAN_SEND_ACCOUNT) {
-    gates.mode = false;
-    return finish("refused", "test-only");
-  }
-  gates.mode = true;
-
-  if (haltIsOn(await redis.get(HUMAN_SEND_HALT_KEY))) {
-    gates.halt = false;
-    return finish("refused", "halt");
-  }
-  gates.halt = true;
-
-  if (company.cocoDraft !== "checked") {
-    gates.cocoDraft = false;
-    return finish("refused", "coco-draft");
-  }
-  gates.cocoDraft = true;
-
-  const record = await readOutreachRecord(redis, company.id);
-  const copy = storedCopy(record, input.touch);
-  if (!copy) {
-    gates.humanizer = false;
-    return finish("refused", input.touch === 1 || input.touch === 2 || input.touch === 3 ? "draft" : "touch");
-  }
-  entry.subject = copy.subject;
-  if (copy.body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) {
-    gates.humanizer = false;
-    return finish("refused", "sender-identification");
-  }
-  const link = unsubscribeUrl(company.id);
-  const letter = letterBodyForSend(copy.body, link);
-  const voice = humanizerCheck(copy.subject, letter, letterVoiceReference(company, copy.draft));
-  if (!voice.pass) {
-    gates.humanizer = false;
-    return finish("refused", "humanizer", voice.notes);
-  }
-  gates.humanizer = true;
-
-  const dnc = await loadDoNotContact(redis);
-  const today = edmontonToday();
-  const failures = qualifyingFailures(company, record, dnc, today);
-  const blocks = cocoBlockReasons(company, record, dnc, today);
-  const [effective] = applyOutreachMarks([company], record ? new Map([[company.id, record]]) : new Map());
-  const ignored = new Set(["do-not-contact", "no-unsubscribe-link", "already-sent"]);
-  if ((effective?.pipeline ?? "") === "sent") ignored.add("pipeline");
-  const earlier = failures.filter((rule) => !ignored.has(rule));
-  const earlierBlocks = blocks.filter((rule) => !ignored.has(rule));
-  const leadOk = emailableLead(company, earlierBlocks.map((rule) => cocoBlockCopy(rule)));
-  if (!leadOk || earlier.length > 0 || earlierBlocks.length > 0) {
-    gates.qualifying = false;
-    const rules = earlier.length > 0 ? earlier : earlierBlocks;
-    return finish("refused", "qualifying", leadOk ? rules : rules.length > 0 ? rules : ["emailable"]);
-  }
-  gates.qualifying = true;
-
-  if (dncBlocks(dnc, company.domain, company.email, today)) {
-    gates.dnc = false;
-    return finish("refused", "do-not-contact");
-  }
-  gates.dnc = true;
-
-  if (!link) {
-    gates.unsubscribe = false;
-    return finish("refused", "unsubscribe");
-  }
-  const rendered = renderOutreachParts({
-    to: formatTo(company),
-    subject: copy.subject,
-    letter: copy.body,
-    unsubscribeUrl: link,
+  const assessed = await assessOutreachSend({
+    redis,
+    cardId: input.cardId,
+    touch: input.touch,
+    contentHash: input.contentHash,
+    accountEmail: input.sender.accountEmail,
+    gates,
   });
-  if (!rendered || !rendered.text.includes(link) || !rendered.html.includes(link)) {
-    gates.unsubscribe = false;
-    return finish("refused", "unsubscribe");
-  }
-  gates.unsubscribe = true;
-
-  const touchReason = touchRefusal(record, input.touch);
-  if (touchReason) {
-    gates.touch = false;
-    return finish("refused", touchReason);
-  }
-  gates.touch = true;
-
-  let preview: OutreachPreview;
-  try {
-    preview = await previewOutreach(input.cardId, input.touch);
-  } catch (error) {
-    gates.contentHash = false;
-    const reason = error instanceof OutreachPreviewError ? error.reason : "draft";
-    return finish("refused", reason);
-  }
-  if (!sameHash(preview.contentHash, input.contentHash) || preview.html !== rendered.html || preview.text !== rendered.text) {
-    gates.contentHash = false;
-    return finish("refused", "content-hash");
-  }
-  gates.contentHash = true;
-  entry.contentHash = preview.contentHash;
-
-  if (input.sender.accountEmail.trim().toLowerCase() !== HUMAN_SEND_ACCOUNT) {
-    gates.account = false;
-    return finish("refused", "sender-account");
-  }
-  gates.account = true;
+  entry.recipient = assessed.recipient;
+  entry.subject = assessed.subject;
+  if (!assessed.ok) return finish("refused", assessed.reason, assessed.rules);
+  if (!redis || typeof redis.rpush !== "function") return finish("refused", "unavailable");
+  entry.contentHash = assessed.preview.contentHash;
+  const { company, record, copy, link, preview, today } = assessed;
 
   const claimKey = humanSendClaimKey(input.cardId, input.touch);
   const claimed = await redis.set(claimKey, JSON.stringify({ at: new Date().toISOString(), actor: input.actor }), { nx: true });
