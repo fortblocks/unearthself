@@ -249,6 +249,16 @@ describe("hunter predraft funnel counts", { concurrency: 1 }, () => {
       "capped",
       "drafted",
       "cocoWoken",
+      "rewakeCandidates",
+      "rewakeWoken",
+      "rewakeSkippedChecked",
+      "rewakeSkippedSent",
+      "rewakeSkippedOptedOut",
+      "rewakeSkippedDnc",
+      "rewakeSkippedArchived",
+      "rewakeSkippedBlocked",
+      "rewakeSkippedAlready",
+      "rewakeSkippedFailed",
     ]);
     assert.equal(printed.funnel, "hunter-predraft");
     assert.equal(printed.day, TODAY);

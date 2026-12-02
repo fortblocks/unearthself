@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { rewakeUncheckedCocoDrafts } from "@/lib/coco-rewake";
 import { predraftFiledLeads, predraftFollowsHunter } from "@/lib/coco-predraft";
 import { emptyHunterPredraftFunnel, logHunterPredraftFunnel } from "@/lib/hunter-predraft-funnel";
 import { clearLeakedDrafts, clearUnsourcedSitePredrafts } from "@/lib/hunter-outreach";
@@ -31,6 +32,13 @@ export const Route = createFileRoute("/api/cron/leads-hunter")({
             await clearUnsourcedSitePredrafts();
           } catch {
             console.info(JSON.stringify({ coco: "cleared-unsourced-predrafts", error: "failed" }));
+          }
+          // Drafted letters that are not checked. 7:00 and 7:30 Edmonton only.
+          // The hunt's pause and working-hours gate do not apply. The kill switch does. Nothing here sends.
+          try {
+            await rewakeUncheckedCocoDrafts({ now, funnel });
+          } catch {
+            console.info(JSON.stringify({ coco: "rewake", error: "failed" }));
           }
           const result = await runHunterBatch(now, { hunterGates: funnel });
           if (predraftFollowsHunter(result)) {
