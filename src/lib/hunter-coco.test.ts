@@ -982,6 +982,10 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(sentRecord.sendApproved?.body.includes("chris@badlandsbootcamp.com"), false);
     assert.equal(
       sentRecord.sendApproved?.body.includes("Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited."),
+      false,
+    );
+    assert.equal(
+      sentRecord.sendApproved?.body.includes("Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited"),
       true,
     );
     assert.equal(sentRecord.sendApproved?.body.includes("Unearthself"), false);
