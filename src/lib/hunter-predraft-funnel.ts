@@ -14,6 +14,17 @@ export type HunterPredraftFunnel = PredraftFunnelCounts & {
   revealed: number;
   verifiedEmail: number;
   contactReady: number;
+  /** Morning re-wake. Zero outside the 7:00 and 7:30 Edmonton slots. */
+  rewakeCandidates: number;
+  rewakeWoken: number;
+  rewakeSkippedChecked: number;
+  rewakeSkippedSent: number;
+  rewakeSkippedOptedOut: number;
+  rewakeSkippedDnc: number;
+  rewakeSkippedArchived: number;
+  rewakeSkippedBlocked: number;
+  rewakeSkippedAlready: number;
+  rewakeSkippedFailed: number;
 };
 
 function count(value: number) {
@@ -57,6 +68,16 @@ export function emptyHunterPredraftFunnel(day: string): HunterPredraftFunnel {
     capped: 0,
     drafted: 0,
     cocoWoken: 0,
+    rewakeCandidates: 0,
+    rewakeWoken: 0,
+    rewakeSkippedChecked: 0,
+    rewakeSkippedSent: 0,
+    rewakeSkippedOptedOut: 0,
+    rewakeSkippedDnc: 0,
+    rewakeSkippedArchived: 0,
+    rewakeSkippedBlocked: 0,
+    rewakeSkippedAlready: 0,
+    rewakeSkippedFailed: 0,
   };
 }
 
@@ -92,6 +113,16 @@ export function hunterPredraftFunnelLine(line: HunterPredraftFunnel): HunterPred
     capped: count(line.capped),
     drafted: count(line.drafted),
     cocoWoken: count(line.cocoWoken),
+    rewakeCandidates: count(line.rewakeCandidates),
+    rewakeWoken: count(line.rewakeWoken),
+    rewakeSkippedChecked: count(line.rewakeSkippedChecked),
+    rewakeSkippedSent: count(line.rewakeSkippedSent),
+    rewakeSkippedOptedOut: count(line.rewakeSkippedOptedOut),
+    rewakeSkippedDnc: count(line.rewakeSkippedDnc),
+    rewakeSkippedArchived: count(line.rewakeSkippedArchived),
+    rewakeSkippedBlocked: count(line.rewakeSkippedBlocked),
+    rewakeSkippedAlready: count(line.rewakeSkippedAlready),
+    rewakeSkippedFailed: count(line.rewakeSkippedFailed),
   };
 }
 

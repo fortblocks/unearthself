@@ -60,3 +60,16 @@ export function nightlySkip(now: Date, lastSweptOn: string): "not-4am" | "alread
 export function nightlyDue(now: Date, lastSweptOn: string) {
   return nightlySkip(now, lastSweptOn) == null;
 }
+
+/** The two cron slots before 8:00. 0700 is 7:00 through 7:29. 0730 is 7:30 through 7:59. */
+export type CocoRewakeSlot = "0700" | "0730";
+
+/**
+ * 7:00 and 7:30 America/Edmonton. Every other clock time is null, including 6:30 and 8:00.
+ * The morning Coco re-wake uses this. Working hours are a separate gate.
+ */
+export function cocoRewakeSlot(now = new Date()): CocoRewakeSlot | null {
+  const clock = edmontonClock(now);
+  if (clock.hour !== 7) return null;
+  return clock.minute < 30 ? "0700" : "0730";
+}
