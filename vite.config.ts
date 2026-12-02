@@ -6,6 +6,22 @@ import { nitro } from "nitro/vite";
 
 export default defineConfig(({ command, isPreview }) => ({
   resolve: { tsconfigPaths: true },
+  environments: {
+    ssr: {
+      build: {
+        rollupOptions: {
+          output: {
+            // Keep the app in one server chunk. A split router chunk calls
+            // Route.update before the other half of the cycle has exported it,
+            // and every request 500s.
+            manualChunks(id: string) {
+              if (id.includes("/src/") || id.includes("/data/")) return "app";
+            },
+          },
+        },
+      },
+    },
+  },
   plugins: [
     tailwindcss(),
     tanstackStart(),

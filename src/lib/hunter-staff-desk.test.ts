@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SignJWT } from "jose";
 import {
@@ -398,6 +398,23 @@ describe("staff desk test card", { concurrency: 1 }, () => {
         }
         const leaks = clientBundleHits(texts).map((hit) => `${hit.kind} ${hit.file} ${hit.detail}`);
         assert.deepEqual(leaks, []);
+        const server = await import(
+          pathToFileURL(join(root, ".vercel/output/functions/__server.func/index.mjs")).href
+        );
+        for (const [path, status, location] of [
+          ["/", 200, null],
+          ["/login", 200, null],
+          ["/admin/bots", 307, "/login"],
+          ["/admin/leads", 307, "/login"],
+        ] as const) {
+          const response = await server.default.fetch(
+            new Request(`https://preview.local${path}`, { redirect: "manual" }),
+          );
+          const body = await response.text();
+          assert.equal(response.status, status, path);
+          assert.equal(response.headers.get("location"), location, path);
+          assert.equal(body.includes("Buffer is not defined"), false, path);
+        }
       } finally {
         writeFileSync(routeTree, routeTreeBefore);
       }
