@@ -14,7 +14,7 @@ export const NO_HOOK_CAME_ACROSS_LINE =
 
 export const NO_HOOK_TEMPLATE = `Hi {first_name},
 
-I'm Christopher, one of the founders of Unearth Self. We run team retreats in the Canadian Badlands, near Drumheller, Alberta.
+I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
 ${NO_HOOK_CAME_ACROSS_LINE}
 
