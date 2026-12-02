@@ -12,7 +12,7 @@ export const BULK_SELECT_ALL = "Select all";
 export const BULK_CONFIRM_TITLE = "Send these emails";
 export const BULK_CONFIRM_BUTTON = "Send these";
 export const BULK_CANCEL_BUTTON = "Cancel";
-export const BULK_CONSENT_LINE = "Every card has a complete row in the consent sheet.";
+export const BULK_CONSENT_LINE = "Every card has a complete consent record.";
 
 export type BulkSelection = "none" | "some" | "all";
 

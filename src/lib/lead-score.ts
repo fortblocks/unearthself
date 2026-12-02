@@ -57,6 +57,36 @@ export type EnrichmentState = "not-enriched" | "enriched" | "no-signal";
 /** Where the name, title, and email on a card came from. */
 export type ContactSource = "Apollo" | "Public page";
 
+/** yes means the published page has no "no unsolicited email" statement. */
+export type ConsentYesNo = "yes" | "no";
+
+/**
+ * Legal consent for a Canadian card.
+ * emailSource is the literal "Apollo", or the https page where the email is published.
+ * Records written before emailSource store that page on publishedEmailUrl. Reads treat it as emailSource.
+ * checkedOn is the ISO date the source was checked.
+ * noUnsolicitedStatement is yes only when the source shows no "no unsolicited email" statement.
+ * roleFit is one line on why the role fits.
+ */
+export type CanadaConsent = {
+  country: "Canada";
+  emailSource?: string;
+  /** Legacy field. A page URL written before emailSource. Reads use it as the email source. */
+  publishedEmailUrl?: string;
+  checkedOn: string;
+  noUnsolicitedStatement: ConsentYesNo;
+  roleFit: string;
+};
+
+/** Legal consent for a United States card. state is the full state name. */
+export type UnitedStatesConsent = {
+  country: "United States";
+  state: string;
+};
+
+/** The consent record. Which fields it holds follows the card's country. */
+export type LeadConsent = CanadaConsent | UnitedStatesConsent;
+
 export type Company = {
   id: string;
   org: string;
@@ -161,6 +191,13 @@ export type Company = {
     pulledOn?: string;
     statement?: string;
   };
+  /**
+   * Legal consent required before Send. This is not the Hunter casl basis.
+   * Canada holds the email source (Apollo, or an https page), the date checked, the unsolicited-statement answer, and the role line.
+   * A record that still has publishedEmailUrl is read as that email source.
+   * The United States holds the state. The shape follows the card's country.
+   */
+  consent?: LeadConsent;
   emailMx?: boolean;
   contactLastSeenOn?: string;
   facts?: { sourceUrl: string; fetchedOn: string; snippet: string }[];

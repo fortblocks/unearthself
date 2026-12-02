@@ -12,6 +12,11 @@
  * { cardId, noFact: true, reason, checkedOn } marks the card researched-no-fact and files noHookLetter.
  * When the pack passes isSourcedFact and the existing letter gate, the card is handed to Coco
  * through predraftWakeTarget. Copy Humanizer and cocoDraft === "checked" are unchanged.
+ * A consent write uses this same route and the same Bearer token. It does not wake Coco.
+ * Canada: { cardId, consent: { country, emailSource, checkedOn, noUnsolicitedStatement, roleFit } }.
+ * emailSource is the literal "Apollo" or an https page URL. A stored publishedEmailUrl is still read as the email source.
+ * United States: { cardId, consent: { country, state } }.
+ * checkedOn must be a real YYYY-MM-DD. The country must match the card.
  * This file does not set the token.
  *
  * {
@@ -44,6 +49,7 @@ import {
   type WakeFetch,
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
+import { readConsentWrite } from "./lead-consent.ts";
 import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import type { CardHook, Company, DatedSignal, PackMeta, SignalKind } from "./lead-score.ts";
@@ -270,6 +276,16 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
     const company = loaded.book.companies.find((item) => item.id === cardId);
     if (!company) return finish(404, { error: "unknown-card" });
     if (isTestCard(company)) return finish(200, { ok: true, skipped: "test-card" });
+    if ("consent" in row) {
+      if (row.noFact != null || row.hook != null || row.signals != null || row.facts != null) {
+        return finish(400, { error: "invalid", field: "consent" });
+      }
+      const written = readConsentWrite(company, row.consent);
+      if (!written.ok) return finish(400, { error: "invalid", field: written.field });
+      const next = { ...company, consent: written.consent };
+      await saveBook({ ...loaded.book, companies: loaded.book.companies.map((item) => (item.id === cardId ? next : item)) });
+      return finish(200, { ok: true, cardId, consent: written.consent });
+    }
     if (row.noFact === true) {
       const reason = noFactReason(row.reason);
       if (!reason) return finish(400, { error: "invalid", field: "reason" });

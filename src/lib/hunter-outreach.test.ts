@@ -13,6 +13,7 @@ import {
   BOT_SEND_RECORD_ERROR,
   handleOutreach,
   handleUnsubscribe,
+  recordOptOut,
   recordHumanOutreachSend,
   outreachLockKey,
   readUnsubscribeCardId,
@@ -25,7 +26,7 @@ import {
 } from "./hunter-outreach.ts";
 import { resetMayTouch, slotWeights } from "./hunter-phase.ts";
 import { LEADS_KEY, emptyBook, saveBook, upsertCompany, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
-import { persistCompanies } from "./leads-hunter.ts";
+import { appendDoNotContact, loadDoNotContact, persistCompanies, useConsentLookupForTests } from "./leads-hunter.ts";
 import type { Company } from "./lead-score.ts";
 import { HUMAN_SEND_MODE } from "./outreach-send.ts";
 
@@ -149,6 +150,7 @@ function company(partial: Partial<Company> & { id: string }): Company {
     profileHits: partial.profileHits,
     hunterRegion: partial.hunterRegion,
     reviewedOn: partial.reviewedOn,
+    consent: partial.consent,
   };
 }
 
@@ -222,6 +224,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
   });
 
   afterEach(() => {
+    useConsentLookupForTests(null);
     useRedisClientForTests(null);
     for (const [key, value] of Object.entries(previous)) {
       if (value == null) delete process.env[key];
@@ -575,6 +578,228 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(failed.status, 503);
     assert.equal(((await failed.json()) as { retryable: boolean }).retryable, true);
     assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[broken.id], undefined);
+  });
+
+  test("opt-out and do-not-contact keep the consent record beside the entry", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const consent = {
+      country: "Canada" as const,
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const legacy = {
+      country: "Canada" as const,
+      publishedEmailUrl: "https://northwind.example/team",
+      checkedOn: "2026-11-20",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const person = company({ id: "card-consent-opt", consent });
+    const other = company({
+      id: "card-consent-other",
+      domain: "northwind.example",
+      email: "bea@northwind.example",
+      emailSource: "https://northwind.example/team",
+      consent: legacy,
+    });
+    await seed(redis, [person, other]);
+    const response = await post({
+      eventId: randomUUID(),
+      cardId: person.id,
+      type: "opted_out",
+      at: new Date().toISOString(),
+      optOutScope: "person",
+    });
+    assert.equal(response.status, 200);
+    const listed = await loadDoNotContact(redis as never);
+    const entry = listed.find((item) => item.email === "ada@northwind.example");
+    assert.deepEqual(entry?.consent, consent);
+    assert.equal(Array.isArray(entry?.consent) ? "" : entry?.consent?.checkedOn, "2026-12-01");
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.deepEqual(book?.companies.find((item) => item.id === person.id)?.consent, consent);
+
+    const domain = await appendDoNotContact({ domain: "northwind.example", reason: "dont-contact", today: "2026-12-02" });
+    const wide = domain.find((item) => item.domain === "northwind.example" && item.email === "");
+    assert.deepEqual(wide?.consent, [consent, legacy]);
+
+    await redis.set(LEADS_KEY, {
+      ...emptyBook(),
+      companies: (book?.companies ?? []).filter((item) => item.id !== person.id),
+    });
+    const afterRemoval = await loadDoNotContact(redis as never);
+    assert.deepEqual(afterRemoval.find((item) => item.email === "ada@northwind.example")?.consent, consent);
+    assert.deepEqual(afterRemoval.find((item) => item.email === "")?.consent, [consent, legacy]);
+  });
+
+  test("a company opt-out from a reply and from an unsubscribe link copies every consented card, the same list as Stop", async () => {
+    const ada = {
+      country: "Canada" as const,
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const bea = {
+      country: "Canada" as const,
+      publishedEmailUrl: "https://northwind.example/team",
+      checkedOn: "2026-11-20",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const cy = {
+      country: "United States" as const,
+      state: "Colorado",
+    };
+    const expected = [ada, bea, cy];
+    const cards = (prefix: string) => [
+      company({ id: `${prefix}-ada`, consent: ada }),
+      company({
+        id: `${prefix}-bea`,
+        email: "bea@northwind.example",
+        emailSource: "https://northwind.example/team",
+        consent: bea,
+      }),
+      company({
+        id: `${prefix}-cy`,
+        email: "cy@northwind.example",
+        emailSource: "https://northwind.example/denver",
+        consent: cy,
+      }),
+      company({
+        id: `${prefix}-plain`,
+        email: "plain@northwind.example",
+        emailSource: "https://northwind.example/plain",
+      }),
+      company({
+        id: `${prefix}-other`,
+        domain: "other.example",
+        email: "ada@other.example",
+        emailSource: "https://other.example/contact",
+        consent: ada,
+      }),
+    ];
+
+    const replyRedis = memoryRedis();
+    useRedisClientForTests(replyRedis as unknown as LeadsRedis);
+    const replyCards = cards("reply");
+    await seed(replyRedis, replyCards);
+    const reply = await post({
+      eventId: randomUUID(),
+      cardId: replyCards[0]?.id,
+      type: "opted_out",
+      at: new Date().toISOString(),
+      optOutScope: "company",
+    });
+    assert.equal(reply.status, 200);
+    const replyEntry = (await loadDoNotContact(replyRedis as never)).find((item) => item.domain === "northwind.example" && item.email === "");
+    assert.deepEqual(replyEntry?.consent, expected);
+
+    const linkRedis = memoryRedis();
+    useRedisClientForTests(linkRedis as unknown as LeadsRedis);
+    const linkCards = cards("link");
+    await seed(linkRedis, linkCards);
+    const linked = await recordOptOut({
+      redis: linkRedis as unknown as LeadsRedis,
+      company: linkCards[0]!,
+      record: { cardId: linkCards[0]!.id, touches: 0, events: [] },
+      scope: "company",
+      at: new Date().toISOString(),
+      source: "link",
+    });
+    assert.equal(linked.ok, true);
+    const linkEntry = (await loadDoNotContact(linkRedis as never)).find((item) => item.domain === "northwind.example" && item.email === "");
+    assert.deepEqual(linkEntry?.consent, expected);
+    assert.equal(linkEntry?.reason, "unsubscribe");
+
+    const deskRedis = memoryRedis();
+    useRedisClientForTests(deskRedis as unknown as LeadsRedis);
+    await seed(deskRedis, cards("desk"));
+    const desk = await appendDoNotContact({ domain: "northwind.example", reason: "unsubscribe", today: "2026-12-02" });
+    const deskEntry = desk.find((item) => item.domain === "northwind.example" && item.email === "");
+    assert.deepEqual(deskEntry?.consent, expected);
+    assert.deepEqual(replyEntry?.consent, deskEntry?.consent);
+    assert.deepEqual(linkEntry?.consent, deskEntry?.consent);
+  });
+
+  test("a failed consent copy still writes the do-not-contact entry", async () => {
+    assert.equal(HUNTER_DNC_KEY, "unearth:hunter:dnc:v1");
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const consent = {
+      country: "Canada" as const,
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const card = company({
+      id: "card-copy-fail",
+      domain: "copyfail.example",
+      email: "ada@copyfail.example",
+      emailSource: "https://copyfail.example/contact",
+      consent,
+    });
+    await seed(redis, [card]);
+    useConsentLookupForTests(async () => {
+      throw new Error("book down");
+    });
+    const thrown = await post({
+      eventId: randomUUID(),
+      cardId: card.id,
+      type: "opted_out",
+      at: new Date().toISOString(),
+      optOutScope: "company",
+    });
+    assert.equal(thrown.status, 200);
+    const thrownEntry = JSON.parse(redis.hashes.get(HUNTER_DNC_KEY)?.["copyfail.example|"] ?? "{}") as {
+      reason?: string;
+      email?: string;
+      until?: string;
+      consent?: unknown;
+    };
+    assert.equal(thrownEntry.reason, "unsubscribe");
+    assert.equal(thrownEntry.email, "");
+    assert.equal(thrownEntry.until, "never");
+    assert.equal("consent" in thrownEntry, false);
+    const thrownRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { optedOutAt?: string; optOutSource?: string };
+    assert.ok(thrownRecord.optedOutAt);
+    assert.equal(thrownRecord.optOutSource, "reply");
+
+    const garbageCard = company({
+      id: "card-copy-garbage",
+      domain: "garbage.example",
+      email: "ada@garbage.example",
+      emailSource: "https://garbage.example/contact",
+      consent,
+    });
+    await seed(redis, [card, garbageCard]);
+    useConsentLookupForTests(async () => ({ nope: true, companies: "not-a-list" }));
+    const garbage = await post({
+      eventId: randomUUID(),
+      cardId: garbageCard.id,
+      type: "opted_out",
+      at: new Date().toISOString(),
+      optOutScope: "company",
+    });
+    assert.equal(garbage.status, 200);
+    const garbageEntry = JSON.parse(redis.hashes.get(HUNTER_DNC_KEY)?.["garbage.example|"] ?? "{}") as { reason?: string; consent?: unknown };
+    assert.equal(garbageEntry.reason, "unsubscribe");
+    assert.equal("consent" in garbageEntry, false);
+    const garbageRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[garbageCard.id] ?? "{}") as { optedOutAt?: string };
+    assert.ok(garbageRecord.optedOutAt);
+
+    useConsentLookupForTests(async () => {
+      throw new Error("book down");
+    });
+    const desk = await appendDoNotContact({ domain: "deskfail.example", reason: "unsubscribe", today: "2026-12-02" });
+    const deskEntry = desk.find((item) => item.domain === "deskfail.example");
+    assert.equal(deskEntry?.reason, "unsubscribe");
+    assert.equal(deskEntry?.email, "");
+    assert.equal(deskEntry?.consent, undefined);
+    assert.ok(redis.hashes.get(HUNTER_DNC_KEY)?.["deskfail.example|"]);
   });
 
   test("9. a bounce leaves both views until the email changes", async () => {

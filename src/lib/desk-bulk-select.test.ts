@@ -141,7 +141,9 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(ready, new RegExp(BULK_CONFIRM_TITLE));
   assert.match(ready, new RegExp(bulkConfirmCount(2)));
   assert.match(ready, /data-bulk-count="2"/);
+  assert.equal(BULK_CONSENT_LINE, "Every card has a complete consent record.");
   assert.equal(ready.includes(BULK_CONSENT_LINE), true);
+  assert.equal(ready.includes("consent sheet"), false);
   assert.match(ready, /To Ada North &lt;ada@northwind\.example&gt;/);
   assert.match(ready, /ada@northwind\.example/);
   assert.match(ready, /bea@northwind\.example/);

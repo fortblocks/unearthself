@@ -4,7 +4,7 @@
  * what may be filed, and what Rex sees.
  */
 
-import { daysBetween, normalizeDomain, type CardHook } from "./lead-score.ts";
+import { daysBetween, normalizeDomain, type CardHook, type LeadConsent } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { readXaiUsage, XAI_USD_TICKS } from "./xai-search.ts";
 import {
@@ -82,6 +82,12 @@ export type DncEntry = {
   reason: DncReason;
   addedOn: string;
   until: string;
+  /**
+   * Consent copied from the card when this entry is written.
+   * The card keeps its own copy. This one remains if the card is later removed.
+   * A domain-wide entry that covers more than one consented card stores the list.
+   */
+  consent?: LeadConsent | LeadConsent[];
 };
 
 export type SkipReason = "wrong-size" | "wrong-sector" | "no-retreat-signal" | "bad-contact" | "duplicate" | "other";
@@ -254,21 +260,83 @@ export function dncNeverExpires(reason: DncReason) {
   return reason === "unsubscribe" || reason === "dont-contact";
 }
 
+function isStoredConsent(value: unknown): value is LeadConsent {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const country = (value as { country?: unknown }).country;
+  return country === "Canada" || country === "United States";
+}
+
+/**
+ * Consented cards that travel with a do-not-contact entry.
+ * An empty email is every consented card on the domain. A set email is that address only.
+ * The desk Stop button and a company opt-out both use this list.
+ */
+export function consentsBesideDoNotContact(companies: unknown, domain: string, email: string): LeadConsent | LeadConsent[] | undefined {
+  if (!Array.isArray(companies)) return undefined;
+  const host = normalizeDomain(typeof domain === "string" ? domain : "");
+  const address = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const matches: LeadConsent[] = [];
+  for (const company of companies) {
+    try {
+      if (!company || typeof company !== "object") continue;
+      const row = company as { domain?: unknown; email?: unknown; consent?: unknown };
+      if (!isStoredConsent(row.consent)) continue;
+      const companyHost = normalizeDomain(typeof row.domain === "string" ? row.domain : "");
+      if (companyHost !== host) continue;
+      if (address) {
+        const companyEmail = typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
+        if (companyEmail !== address) continue;
+      }
+      matches.push(row.consent);
+    } catch {
+      continue;
+    }
+  }
+  if (matches.length === 0) return undefined;
+  if (matches.length === 1) return matches[0];
+  return matches;
+}
+
+/** A copy safe to store. Anything that is not a consent record, or that will not serialize, is dropped. */
+export function consentCopyForDnc(raw: unknown): LeadConsent | LeadConsent[] | undefined {
+  if (raw == null) return undefined;
+  const list = (Array.isArray(raw) ? raw : [raw]).filter(isStoredConsent);
+  if (list.length === 0) return undefined;
+  const copy = list.length === 1 && !Array.isArray(raw) ? { ...list[0] } : list.map((item) => ({ ...item }));
+  JSON.stringify(copy);
+  return copy;
+}
+
+function copiedConsent(consent: LeadConsent | LeadConsent[]): LeadConsent | LeadConsent[] {
+  if (Array.isArray(consent)) return consent.map((record) => ({ ...record }));
+  return { ...consent };
+}
+
 export function makeDncEntry(input: {
   domain: string;
   email?: string;
   reason: DncReason;
   today: string;
   cooldownDays?: number;
+  consent?: LeadConsent | LeadConsent[] | null;
 }): DncEntry {
   const addedOn = input.today;
-  return {
+  const entry: DncEntry = {
     domain: normalizeDomain(input.domain),
     email: (input.email ?? "").trim().toLowerCase(),
     reason: input.reason,
     addedOn,
     until: dncNeverExpires(input.reason) ? "never" : addDays(addedOn, input.cooldownDays ?? hunterDncCooldownDays()),
   };
+  if (!input.consent || (Array.isArray(input.consent) && input.consent.length === 0)) return entry;
+  entry.consent = copiedConsent(input.consent);
+  return entry;
+}
+
+/** A later write must not drop a consent copy the earlier entry already holds. */
+function keepConsent(prior: DncEntry | undefined, next: DncEntry): DncEntry {
+  if (next.consent || !prior?.consent) return next;
+  return { ...next, consent: prior.consent };
 }
 
 export function dncBlocks(entries: DncEntry[], domain: string, email: string, today: string) {
@@ -300,12 +368,24 @@ function dncCovers(entry: DncEntry, next: DncEntry) {
 export function dncUpsertPlan(entries: DncEntry[], next: DncEntry, today: string): DncEntry[] {
   if (!dncNeverExpires(next.reason)) {
     if (dncBlocks(entries, next.domain, next.email, today)) return [];
-    return [next];
+    const prior = entries.find((entry) => dncField(entry) === dncField(next));
+    return [keepConsent(prior, next)];
   }
   const upgraded = entries
     .filter((entry) => dncCovers(entry, next) && !dncNeverExpires(entry.reason))
-    .map((entry) => ({ ...entry, reason: next.reason, until: "never", addedOn: next.addedOn }));
-  if (!upgraded.some((entry) => dncField(entry) === dncField(next))) upgraded.push(next);
+    .map((entry) =>
+      keepConsent(entry, {
+        ...entry,
+        reason: next.reason,
+        until: "never",
+        addedOn: next.addedOn,
+        ...(next.consent ? { consent: next.consent } : {}),
+      }),
+    );
+  if (!upgraded.some((entry) => dncField(entry) === dncField(next))) {
+    const prior = entries.find((entry) => dncField(entry) === dncField(next));
+    upgraded.push(keepConsent(prior, next));
+  }
   return upgraded;
 }
 

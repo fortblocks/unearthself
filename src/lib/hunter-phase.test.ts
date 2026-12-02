@@ -655,6 +655,25 @@ test("a permanent do-not-contact replaces a temporary entry for the same domain 
   const domainWide = dncUpsertPlan([lost], noEmail, "2026-11-19");
   assert.equal(domainWide.some((entry) => entry.email === "" && entry.until === "never"), true);
   assert.equal(domainWide.some((entry) => entry.email === "ada@acme.example" && entry.until === "never"), true);
+  const consent = {
+    country: "Canada" as const,
+    emailSource: "Apollo",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes" as const,
+    roleFit: "People Lead books team offsites.",
+  };
+  const recorded = makeDncEntry({
+    domain: "acme.example",
+    email: "ada@acme.example",
+    reason: "unsubscribe",
+    today: "2026-12-01",
+    consent,
+  });
+  const later = makeDncEntry({ domain: "acme.example", email: "ada@acme.example", reason: "dont-contact", today: "2026-12-02" });
+  const kept = dncUpsertPlan([recorded], later, "2026-12-02");
+  assert.equal(kept[0]?.reason, "dont-contact");
+  assert.deepEqual(kept[0]?.consent, consent);
+  assert.equal(Array.isArray(kept[0]?.consent) ? "" : kept[0]?.consent?.checkedOn, "2026-12-01");
 });
 
 test("a missing model cost still moves the monthly cap, and ticks are not whole cents", async () => {
