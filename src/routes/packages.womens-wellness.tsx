@@ -3,11 +3,13 @@ import type { ReactNode } from "react";
 import { PackagesHero } from "@/components/site/PackagesHero";
 import { getPackage } from "@/lib/packages";
 
-const pkg = getPackage("womens-wellness")!;
+function womensPackage() {
+  return getPackage("womens-wellness")!;
+}
 
 export const Route = createFileRoute("/packages/womens-wellness")({
   head: () => ({
-    meta: [{ title: "Women's Wellness Retreat — Unearth Self" }, { name: "description", content: pkg.line }],
+    meta: [{ title: "Women's Wellness Retreat — Unearth Self" }, { name: "description", content: womensPackage().line }],
   }),
   component: WomensWellness,
 });
@@ -27,6 +29,7 @@ function Block({ label, title, children }: { label: string; title: string; child
 }
 
 function WomensWellness() {
+  const pkg = womensPackage();
   return (
     <main className="overflow-hidden bg-coal text-fossil">
       <PackagesHero eyebrow="Packages · Women only" word="Women's Wellness" lede={pkg.line} image={pkg.image} />
