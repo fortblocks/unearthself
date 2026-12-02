@@ -46,3 +46,13 @@ export const sendDeskOutreach = createServerFn({ method: "POST" })
     const { runSendDeskOutreach } = await import("./desk-outreach.ts");
     return runSendDeskOutreach(data);
   });
+
+export const sendDeskOutreachAll = createServerFn({ method: "POST" })
+  .validator((data: { cardIds?: unknown; csrfToken?: unknown }) => ({
+    cardIds: Array.isArray(data?.cardIds) ? data.cardIds.filter((id): id is string => typeof id === "string") : [],
+    csrfToken: typeof data?.csrfToken === "string" ? data.csrfToken : "",
+  }))
+  .handler(async ({ data }) => {
+    const { runSendDeskOutreachAll } = await import("./desk-outreach.ts");
+    return runSendDeskOutreachAll(data);
+  });

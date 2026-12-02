@@ -11,15 +11,25 @@ import {
 const outlineClass =
   "inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xs border border-line-strong px-4 text-sm font-semibold text-coal hover:border-coal";
 
-export function ChrisGmailStatus({ compact = false }: { compact?: boolean }) {
+export function ChrisGmailStatus({
+  compact = false,
+  onStatus,
+}: {
+  compact?: boolean;
+  onStatus?: (status: ChrisGmailDeskStatus) => void;
+}) {
   const [status, setStatus] = useState<ChrisGmailDeskStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function reload() {
     try {
-      setStatus(await getChrisGmailDeskStatus());
+      const next = await getChrisGmailDeskStatus();
+      setStatus(next);
+      onStatus?.(next);
     } catch {
-      setStatus({ state: "not-connected", label: "Not connected" });
+      const next = { state: "not-connected" as const, label: "Not connected" as const };
+      setStatus(next);
+      onStatus?.(next);
     }
   }
 

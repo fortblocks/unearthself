@@ -467,6 +467,31 @@ export async function previewOutreach(cardId: string, touch: number): Promise<Ou
 }
 
 /**
+ * Bulk send uses this so each item is previewed at send time.
+ * The fresh preview hash is handed to sendOutreachNow, which runs the gates and records that hash.
+ */
+export async function sendOutreachCurrent(input: {
+  cardId: string;
+  touch: number;
+  sender: GmailSender;
+  actor: string;
+}): Promise<OutreachSendResult> {
+  let contentHash = "";
+  try {
+    contentHash = (await previewOutreach(input.cardId, input.touch)).contentHash;
+  } catch {
+    contentHash = "";
+  }
+  return sendOutreachNow({
+    cardId: input.cardId,
+    touch: input.touch,
+    contentHash,
+    sender: input.sender,
+    actor: input.actor,
+  });
+}
+
+/**
  * Sends one touch. Every refusal, the attempt, and the result are appended to the send log.
  * sendRaw is called at most once. A timeout or any other non-definite error is unknown and is not retried.
  */

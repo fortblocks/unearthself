@@ -4,6 +4,7 @@
  * This file does not call a mail host. sendOutreachNow is the only caller of sendRaw.
  */
 
+import { edmontonClock } from "./chris-gmail-desk.ts";
 import { getChrisGmailSender } from "./google-gmail-sender.ts";
 import { verifyGoogleCsrf } from "./google-oauth.ts";
 import { readOutreachRecord } from "./hunter-outreach.ts";
@@ -12,6 +13,7 @@ import {
   OutreachPreviewError,
   outreachSendRefusal,
   previewOutreach,
+  sendOutreachCurrent,
   sendOutreachNow,
   type OutreachSendResult,
 } from "./outreach-send.ts";
@@ -110,4 +112,134 @@ export async function runSendDeskOutreach(input: {
   const redis = await getRedisClient();
   const record = redis ? await readOutreachRecord(redis, input.cardId) : null;
   return { ...result, sentAt: record?.lastSentAt ?? "" };
+}
+
+const BULK_LIMIT = 200;
+const BULK_STOP = new Set(["halt", "cap", "reconnect"]);
+
+export type DeskBulkItem = {
+  cardId: string;
+  ok: boolean;
+  result: "sent" | "refused" | "failed" | "unknown" | "stopped";
+  reason: string;
+  id: string;
+  threadId: string;
+  notice: string;
+  sentAt: string;
+  line: string;
+};
+
+export type DeskBulkResult = {
+  ok: boolean;
+  stopped: boolean;
+  stopReason: string;
+  notice: string;
+  results: DeskBulkItem[];
+};
+
+function uniqueCardIds(ids: string[]) {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    const clean = id.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    unique.push(clean);
+    if (unique.length >= BULK_LIMIT) break;
+  }
+  return unique;
+}
+
+function bulkLine(item: Pick<DeskBulkItem, "result" | "reason" | "id" | "notice" | "sentAt">) {
+  if (item.result === "sent") {
+    const clock = edmontonClock(new Date(item.sentAt));
+    if (clock && item.id) return `Sent ${clock} ${item.id}`;
+    if (item.id) return `Sent ${item.id}`;
+    return "Sent";
+  }
+  if (item.result === "stopped" && item.reason === "halt") return "not sent (halt)";
+  return item.notice || item.reason;
+}
+
+function bulkItem(
+  cardId: string,
+  result: OutreachSendResult["result"] | "stopped",
+  reason: string,
+  extra: { id?: string; threadId?: string; sentAt?: string; notice?: string } = {},
+): DeskBulkItem {
+  const notice = extra.notice ?? (reason === "reconnect" ? RECONNECT_GOOGLE : "");
+  const item: DeskBulkItem = {
+    cardId,
+    ok: result === "sent",
+    result,
+    reason,
+    id: extra.id ?? "",
+    threadId: extra.threadId ?? "",
+    notice,
+    sentAt: result === "sent" ? (extra.sentAt ?? "") : "",
+    line: "",
+  };
+  item.line = bulkLine(item);
+  return item;
+}
+
+/**
+ * Sends the selected cards one at a time through sendOutreachCurrent, which calls sendOutreachNow.
+ * Halt, the daily cap, and a revoked or expired Google grant stop the rest.
+ * Any other refusal is recorded on that card and the batch continues.
+ */
+export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfToken: string }): Promise<DeskBulkResult> {
+  const ids = uniqueCardIds(input.cardIds);
+  const finish = (reason: string, results: DeskBulkItem[]): DeskBulkResult => ({
+    ok: results.some((item) => item.ok),
+    stopped: BULK_STOP.has(reason),
+    stopReason: reason,
+    notice: reason === "reconnect" ? RECONNECT_GOOGLE : "",
+    results,
+  });
+  const session = await staffEmail();
+  if (!session.ok) return finish(session.reason, ids.map((cardId) => bulkItem(cardId, "stopped", session.reason)));
+  const csrf = await verifyGoogleCsrf(input.csrfToken);
+  if (!csrf.ok) {
+    const reason = csrf.error === "unauthorized" ? "unauthorized" : "csrf";
+    return finish(reason, ids.map((cardId) => bulkItem(cardId, "stopped", reason)));
+  }
+
+  const results: DeskBulkItem[] = [];
+  let stopReason = "";
+  for (const cardId of ids) {
+    if (stopReason) {
+      results.push(bulkItem(cardId, "stopped", stopReason));
+      continue;
+    }
+    const sender = await getChrisGmailSender({ email: session.email });
+    if (!sender.ok) {
+      stopReason = sender.error === "reconnect" ? "reconnect" : sender.error;
+      results.push(bulkItem(cardId, "stopped", stopReason));
+      continue;
+    }
+    const picked = await resolveDeskTouch(cardId);
+    const touch = picked.touch != null ? picked.touch : picked.reason === "touch" ? 3 : 0;
+    const sent = await sendOutreachCurrent({
+      cardId,
+      touch,
+      sender: sender.sender,
+      actor: session.email,
+    });
+    let sentAt = "";
+    if (sent.ok) {
+      const redis = await getRedisClient();
+      const record = redis ? await readOutreachRecord(redis, cardId) : null;
+      sentAt = record?.lastSentAt ?? "";
+    }
+    if (sent.reason === "halt" || sent.reason === "cap") stopReason = sent.reason;
+    results.push(
+      bulkItem(cardId, sent.result, sent.reason, {
+        id: sent.id,
+        threadId: sent.threadId,
+        sentAt,
+      }),
+    );
+  }
+  return finish(stopReason, results);
 }

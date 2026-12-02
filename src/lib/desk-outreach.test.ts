@@ -7,7 +7,7 @@ import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { chrisGmailConnectedLabel, edmontonClock } from "./chris-gmail-desk.ts";
 import { readChrisGmailDeskStatus } from "./chris-gmail-desk-server.ts";
-import { RECONNECT_GOOGLE, runPreviewDeskOutreach, runSendDeskOutreach } from "./desk-outreach.ts";
+import { RECONNECT_GOOGLE, runPreviewDeskOutreach, runSendDeskOutreach, runSendDeskOutreachAll } from "./desk-outreach.ts";
 import {
   CHRIS_GMAIL_ACCOUNT,
   GOOGLE_GMAIL_GRANT_KEY,
@@ -17,9 +17,12 @@ import {
   useGoogleClockForTests,
   useGoogleFetchForTests,
 } from "./google-oauth.ts";
+import { HUMAN_SEND_HALT_KEY, HUMAN_SEND_LOG_KEY, HUNTER_DNC_KEY } from "./hunter-config.ts";
+import { dncField, makeDncEntry } from "./hunter-phase.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
-import { HUMAN_SEND_ACCOUNT, setHumanSendModeForTests } from "./outreach-send.ts";
+import { edmontonToday } from "./lead-score.ts";
+import { HUMAN_SEND_ACCOUNT, humanSendCapKey, humanSendClaimKey, previewOutreach, setHumanSendModeForTests } from "./outreach-send.ts";
 import { STAFF_EMAIL } from "./staff.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -157,15 +160,58 @@ function company(partial: Partial<Company> & { id: string }): Company {
 }
 
 async function seed(redis: ReturnType<typeof memoryRedis>, card: Company, body: string, subject: string) {
-  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
-  await redis.hset(HUNTER_OUTREACH_KEY, {
-    [card.id]: JSON.stringify({
-      cardId: card.id,
+  await seedBook(redis, [{ card, body, subject }]);
+}
+
+async function seedBook(
+  redis: ReturnType<typeof memoryRedis>,
+  cards: Array<{ card: Company; body: string; subject: string }>,
+) {
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: cards.map((item) => item.card) });
+  const fields: Record<string, string> = {};
+  for (const item of cards) {
+    fields[item.card.id] = JSON.stringify({
+      cardId: item.card.id,
       touches: 0,
       events: [],
-      drafts: { "1": { subject, body, experimentId: "exp-1", variantId: "var-a" } },
-    }),
+      drafts: { "1": { subject: item.subject, body: item.body, experimentId: "exp-1", variantId: "var-a" } },
+    });
+  }
+  await redis.hset(HUNTER_OUTREACH_KEY, fields);
+}
+
+function chrisCard(id: string, org: string) {
+  return company({
+    id,
+    org,
+    domain: `${id}.example`,
+    email: HUMAN_SEND_ACCOUNT,
+    buyerName: "Ada North",
+    sourceUrl: `https://${id}.example/about`,
+    emailSource: `https://${id}.example/contact`,
+    whySources: [{ url: `https://${id}.example/about`, label: "About" }],
   });
+}
+
+async function readyCards(redis: ReturnType<typeof memoryRedis>, specs: Array<{ id: string; org: string; email?: string }>) {
+  const cards = specs.map((spec) => {
+    const card = spec.email ? company({ ...chrisCard(spec.id, spec.org), email: spec.email }) : chrisCard(spec.id, spec.org);
+    const letter = passingLetter(card);
+    return { card, body: letter.body, subject: letter.subject };
+  });
+  await seedBook(redis, cards);
+  return cards.map((item) => item.card);
+}
+
+async function sendLog(redis: ReturnType<typeof memoryRedis>) {
+  const lines = await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1);
+  return lines.map((line) => JSON.parse(line) as { card: string; reason: string; result: string; contentHash: string; gmailId: string });
+}
+
+async function touchCount(redis: ReturnType<typeof memoryRedis>, id: string) {
+  const raw = await redis.hget(HUNTER_OUTREACH_KEY, id);
+  if (!raw) return 0;
+  return (JSON.parse(String(raw)) as { touches?: number }).touches ?? 0;
 }
 
 function passingLetter(card: Company) {
@@ -454,5 +500,296 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(OUTREACH_SEND_ENABLED, false);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     assert.match(outreach, /Preview the letter, then use Send now/);
+  });
+
+  test("Send All calls sendOutreachNow once per selected card and records the fresh preview hash", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [first, second, held] = await readyCards(redis, [
+      { id: "bulk-one", org: "Northwind One" },
+      { id: "bulk-two", org: "Northwind Two" },
+      { id: "bulk-held", org: "Northwind Held" },
+    ]);
+    assert.ok(first && second && held);
+    const hashes = new Map<string, string>();
+    for (const card of [first, second]) {
+      hashes.set(card.id, (await previewOutreach(card.id, 1)).contentHash);
+    }
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.stopped, false);
+    assert.equal(gmailPosts.length, 2);
+    assert.deepEqual(
+      result.results.map((item) => item.cardId),
+      [first.id, second.id],
+    );
+    assert.match(result.results[0]?.line ?? "", /^Sent \d{2}:\d{2} msg-1$/);
+    assert.match(result.results[1]?.line ?? "", /^Sent \d{2}:\d{2} msg-2$/);
+    assert.equal(await touchCount(redis, held.id), 0);
+    const logs = await sendLog(redis);
+    assert.deepEqual(
+      logs.map((item) => item.card),
+      [first.id, second.id],
+    );
+    assert.equal(logs[0]?.contentHash, hashes.get(first.id));
+    assert.equal(logs[1]?.contentHash, hashes.get(second.id));
+    assert.equal(logs[0]?.result, "sent");
+    assert.match(gmailPosts[0] ?? "", /Unsubscribe/);
+    assert.equal(OUTREACH_SEND_ENABLED, false);
+    const desk = readFileSync(new URL("./desk-outreach.ts", import.meta.url), "utf8");
+    const sendSource = readFileSync(new URL("./outreach-send.ts", import.meta.url), "utf8");
+    const bulkStart = desk.indexOf("export async function runSendDeskOutreachAll");
+    assert.ok(bulkStart > 0);
+    const bulk = desk.slice(bulkStart);
+    const current = sendSource.slice(
+      sendSource.indexOf("export async function sendOutreachCurrent"),
+      sendSource.indexOf("export async function sendOutreachNow"),
+    );
+    const now = sendSource.slice(sendSource.indexOf("export async function sendOutreachNow"));
+    assert.equal(bulk.includes("createServerFn"), false);
+    assert.match(bulk, /sendOutreachCurrent\(/);
+    assert.equal(bulk.includes("sendRaw"), false);
+    assert.equal(bulk.includes("sendOutreachNow("), false);
+    assert.equal(bulk.includes("assessOutreachSend"), false);
+    assert.match(current, /return sendOutreachNow\(/);
+    assert.match(now, /assessOutreachSend\(/);
+  });
+
+  test("the daily cap stops Send All at 48 and does not send the rest", async () => {
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [first, second, third] = await readyCards(redis, [
+      { id: "cap-one", org: "Cap One" },
+      { id: "cap-two", org: "Cap Two" },
+      { id: "cap-three", org: "Cap Three" },
+    ]);
+    assert.ok(first && second && third);
+    const capKey = humanSendCapKey(edmontonToday());
+    await redis.set(capKey, 47);
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id, third.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.stopped, true);
+    assert.equal(result.stopReason, "cap");
+    assert.equal(result.results[0]?.ok, true, result.results[0]?.reason);
+    assert.equal(result.results[1]?.reason, "cap");
+    assert.equal(result.results[1]?.result, "refused");
+    assert.equal(result.results[2]?.result, "stopped");
+    assert.equal(result.results[2]?.reason, "cap");
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await redis.get(capKey), 48);
+    assert.equal(await touchCount(redis, first.id), 1);
+    assert.equal(await touchCount(redis, second.id), 0);
+    assert.equal(await touchCount(redis, third.id), 0);
+    const logs = await sendLog(redis);
+    assert.deepEqual(
+      logs.map((item) => item.card),
+      [first.id, second.id],
+    );
+  });
+
+  test("a halt stops Send All and a duplicate claim is skipped", async () => {
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [claimed, open] = await readyCards(redis, [
+      { id: "idem-one", org: "Idem One" },
+      { id: "idem-two", org: "Idem Two" },
+    ]);
+    assert.ok(claimed && open);
+    await redis.set(humanSendClaimKey(claimed.id, 1), "held");
+    const skipped = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [claimed.id, open.id], csrfToken: issued.token }),
+    );
+    assert.equal(skipped.stopped, false);
+    assert.equal(skipped.results[0]?.reason, "idempotency");
+    assert.equal(skipped.results[0]?.ok, false);
+    assert.equal(skipped.results[1]?.ok, true, skipped.results[1]?.reason);
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await touchCount(redis, claimed.id), 0);
+    assert.equal(await touchCount(redis, open.id), 1);
+
+    const [halted, later] = await readyCards(redis, [
+      { id: "halt-one", org: "Halt One" },
+      { id: "halt-two", org: "Halt Two" },
+    ]);
+    assert.ok(halted && later);
+    await redis.set(HUMAN_SEND_HALT_KEY, "1");
+    const stopped = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [halted.id, later.id], csrfToken: issued.token }),
+    );
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.stopReason, "halt");
+    assert.equal(stopped.results[0]?.reason, "halt");
+    assert.equal(stopped.results[1]?.result, "stopped");
+    assert.equal(stopped.results[1]?.reason, "halt");
+    assert.equal(stopped.results[1]?.line, "not sent (halt)");
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await touchCount(redis, halted.id), 0);
+    assert.equal(await touchCount(redis, later.id), 0);
+    const logs = await sendLog(redis);
+    assert.equal(logs.some((item) => item.card === later.id), false);
+  });
+
+  test("test-only blocks another recipient and a stale Google grant stops with Reconnect Google", async () => {
+    setHumanSendModeForTests("test-only");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [other, allowed] = await readyCards(redis, [
+      { id: "other-to", org: "Other Recipient", email: "ada@northwind.example" },
+      { id: "chris-to", org: "Chris Recipient" },
+    ]);
+    assert.ok(other && allowed);
+    const mixed = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [other.id, allowed.id], csrfToken: issued.token }),
+    );
+    assert.equal(mixed.stopped, false);
+    assert.equal(mixed.results[0]?.reason, "test-only");
+    assert.equal(mixed.results[0]?.ok, false);
+    assert.equal(mixed.results[1]?.ok, true, mixed.results[1]?.reason);
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await touchCount(redis, other.id), 0);
+
+    const [staleOne, staleTwo] = await readyCards(redis, [
+      { id: "stale-one", org: "Stale One" },
+      { id: "stale-two", org: "Stale Two" },
+    ]);
+    assert.ok(staleOne && staleTwo);
+    await storeGrant(redis, new Date(GRANTED - 31 * 60 * 1000).toISOString());
+    const stale = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [staleOne.id, staleTwo.id], csrfToken: issued.token }),
+    );
+    assert.equal(stale.stopped, true);
+    assert.equal(stale.stopReason, "reconnect");
+    assert.equal(stale.notice, RECONNECT_GOOGLE);
+    assert.equal(stale.results[0]?.line, RECONNECT_GOOGLE);
+    assert.equal(stale.results[1]?.line, RECONNECT_GOOGLE);
+    assert.equal(stale.results[1]?.result, "stopped");
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await touchCount(redis, staleOne.id), 0);
+    assert.equal(await touchCount(redis, staleTwo.id), 0);
+    const logs = await sendLog(redis);
+    assert.equal(logs.some((item) => item.card === staleOne.id || item.card === staleTwo.id), false);
+  });
+
+  test("a failed gate is skipped and listed, and the next card still sends", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [blocked, open] = await readyCards(redis, [
+      { id: "gate-blocked", org: "Blocked Gate" },
+      { id: "gate-open", org: "Open Gate" },
+    ]);
+    assert.ok(blocked && open);
+    const entry = makeDncEntry({
+      domain: blocked.domain,
+      email: blocked.email,
+      reason: "dont-contact",
+      today: edmontonToday(),
+    });
+    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [blocked.id, open.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.stopped, false);
+    assert.equal(result.results[0]?.ok, false);
+    assert.equal(result.results[0]?.reason, "do-not-contact");
+    assert.equal(result.results[0]?.line, "do-not-contact");
+    assert.equal(result.results[1]?.ok, true, result.results[1]?.reason);
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await touchCount(redis, blocked.id), 0);
+    assert.equal(await touchCount(redis, open.id), 1);
+  });
+
+  test("single Send and Send All share the Edmonton cap and the batch stops at 48", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [single, first, second] = await readyCards(redis, [
+      { id: "shared-single", org: "Shared Single" },
+      { id: "shared-one", org: "Shared One" },
+      { id: "shared-two", org: "Shared Two" },
+    ]);
+    assert.ok(single && first && second);
+    const capKey = humanSendCapKey(edmontonToday());
+    await redis.set(capKey, 47);
+    const preview = await previewOutreach(single.id, 1);
+    const sent = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreach({ cardId: single.id, contentHash: preview.contentHash, csrfToken: issued.token }),
+    );
+    assert.equal(sent.ok, true, sent.reason);
+    assert.equal(await redis.get(capKey), 48);
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.stopped, true);
+    assert.equal(result.stopReason, "cap");
+    assert.equal(result.results[0]?.ok, false);
+    assert.equal(result.results[0]?.reason, "cap");
+    assert.equal(result.results[1]?.result, "stopped");
+    assert.equal(result.results[1]?.reason, "cap");
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await redis.get(capKey), 48);
+    assert.equal(await touchCount(redis, first.id), 0);
+    assert.equal(await touchCount(redis, second.id), 0);
+  });
+
+  test("the halt key is re-checked before each card and the rest are not sent", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [first, second, third] = await readyCards(redis, [
+      { id: "halt-mid-one", org: "Halt Mid One" },
+      { id: "halt-mid-two", org: "Halt Mid Two" },
+      { id: "halt-mid-three", org: "Halt Mid Three" },
+    ]);
+    assert.ok(first && second && third);
+    useGoogleFetchForTests(async (input, init) => {
+      const url = String(input);
+      if (url !== GMAIL_SEND) throw new Error(`unexpected fetch ${url}`);
+      const body = typeof init?.body === "string" ? init.body : "";
+      const raw = JSON.parse(body) as { raw?: string };
+      gmailPosts.push(Buffer.from(raw.raw ?? "", "base64url").toString("utf8"));
+      await redis.set(HUMAN_SEND_HALT_KEY, "1");
+      return Response.json({ id: `msg-${gmailPosts.length}`, threadId: "thread-1" });
+    });
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id, third.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.results[0]?.ok, true, result.results[0]?.reason);
+    assert.equal(result.stopped, true);
+    assert.equal(result.stopReason, "halt");
+    assert.equal(result.results[1]?.ok, false);
+    assert.equal(result.results[1]?.reason, "halt");
+    assert.equal(result.results[2]?.result, "stopped");
+    assert.equal(result.results[2]?.reason, "halt");
+    assert.equal(result.results[2]?.line, "not sent (halt)");
+    assert.equal(gmailPosts.length, 1);
+    assert.equal(await touchCount(redis, second.id), 0);
+    assert.equal(await touchCount(redis, third.id), 0);
+    assert.equal(HUMAN_SEND_HALT_KEY, "unearth:hunter:send-halt:v1");
   });
 });
