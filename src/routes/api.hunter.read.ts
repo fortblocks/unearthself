@@ -7,7 +7,8 @@ import { handleHunterRead } from "@/lib/hunter-read";
  * This route writes nothing.
  *
  * Snapshot params apply when `view` is omitted or `view=snapshot`. With none of them,
- * the body keeps its existing shape and `cards` is the first 40, contact-ready first.
+ * `cards` stays the first 40, contact-ready first, and each card includes `id`.
+ * `id` is the book id. POST /api/hunter/archer accepts that same value as `cardId`.
  * `limit` — page size, an integer from 1 to 200. Defaults to 40.
  * `cursor` — the previous page's `nextCursor`. Follow it to read every matching card once.
  * `offset` — zero-based start index. Do not send `cursor` and `offset` together (400, field `offset`).
