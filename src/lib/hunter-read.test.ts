@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { edmontonToday } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests } from "./leads-book.ts";
 import { HUNTER_KEY } from "./leads-hunter.ts";
 import { HUNTER_CAMPAIGN_KEY, freshCampaign } from "./hunter-campaign.ts";
@@ -23,13 +24,17 @@ import type { Company } from "./lead-score.ts";
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const lists = new Map<string, unknown[]>();
   return {
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
-    async set(key: string, value: unknown) {
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del() {
@@ -47,8 +52,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval() {
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async lpush() {
       return 1;

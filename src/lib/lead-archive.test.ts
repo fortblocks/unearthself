@@ -17,6 +17,7 @@ import {
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
 import { expiredUnreviewedAlarmCount, readHunterDesk } from "./leads-hunter.ts";
 import type { Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 
 const TODAY = "2026-11-30";
 const YESTERDAY = "2026-11-29";
@@ -54,6 +55,7 @@ function card(partial: Partial<Company> & { id: string }): Company {
 
 function memoryRedis(onBackup?: (book: LeadsBook) => LeadsBook) {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, unknown>>();
   const lists = new Map<string, unknown[]>();
   const written: string[] = [];
@@ -63,10 +65,11 @@ function memoryRedis(onBackup?: (book: LeadsBook) => LeadsBook) {
     written,
     deleted,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       if (!patched && onBackup && key.startsWith(ARCHIVE_BACKUP_PREFIX)) {
         patched = true;
         const current = values.get(LEADS_KEY) as LeadsBook;
@@ -74,6 +77,7 @@ function memoryRedis(onBackup?: (book: LeadsBook) => LeadsBook) {
       }
       written.push(key);
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -99,8 +103,8 @@ function memoryRedis(onBackup?: (book: LeadsBook) => LeadsBook) {
     async expire() {
       return 1;
     },
-    async eval() {
-      return 1;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async hset(key: string, field: string | Record<string, unknown>) {
       const hash = hashes.get(key) ?? {};

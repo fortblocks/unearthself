@@ -17,6 +17,7 @@ import {
 } from "./hunter-staff-test.ts";
 import { runStaffTestCardOnDesk } from "./hunter-staff-desk-server.ts";
 import { type Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 import {
   LEADS_KEY,
   emptyBook,
@@ -33,15 +34,18 @@ const COOKIE = "us_desk";
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   let writes = 0;
   const redis = {
     writes: () => writes,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       writes += 1;
       return "OK";
     },
@@ -67,8 +71,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval() {
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async lpush() {
       return 1;
@@ -224,8 +228,8 @@ describe("staff desk test card", { concurrency: 1 }, () => {
       true,
     );
     const writesAfterCreate = redis.writes();
-    // The book write takes the lock and releases it, so one create is three sets.
-    assert.equal(writesAfterCreate, writesAfterSeed + 3);
+    // One set takes the lock and one set writes the book. Release is a compare-and-delete.
+    assert.equal(writesAfterCreate, writesAfterSeed + 2);
 
     const second = await asDesk(cookie, () => runStaffTestCardOnDesk());
     assert.deepEqual(second, first);

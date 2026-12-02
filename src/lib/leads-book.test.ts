@@ -3,14 +3,18 @@ import test from "node:test";
 import type { Company } from "./lead-score.ts";
 import {
   LEADS_KEY,
+  LEADS_LOCK_KEY,
   LEADS_REMOVED_KEY,
+  acquireBookLock,
   emptyBook,
   mergeSavedCompanies,
+  releaseBookLock,
   saveBook,
   useRedisClientForTests,
   type LeadsBook,
   type LeadsRedis,
 } from "./leads-book.ts";
+import { redisLockStore } from "./redis-fake.ts";
 
 function card(id: string, domain: string, extra: Partial<Company> = {}): Company {
   return {
@@ -29,16 +33,19 @@ function book(companies: Company[], extra: Partial<LeadsBook> = {}): LeadsBook {
   return { ...emptyBook(), ...extra, companies };
 }
 
-function memoryRedis() {
+function memoryRedis(now: () => number = () => 0) {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values, now);
   return {
     values,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -57,8 +64,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval() {
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async lpush() {
       return 1;
@@ -193,4 +200,36 @@ test("the read-back logs a filed id that is missing after the write", async () =
     console.error = original;
     useRedisClientForTests(null);
   }
+});
+
+test("two concurrent acquirers, only one holds the lock", async () => {
+  const redis = memoryRedis();
+  const [first, second] = await Promise.all([
+    acquireBookLock(redis as unknown as LeadsRedis, "owner-a"),
+    acquireBookLock(redis as unknown as LeadsRedis, "owner-b"),
+  ]);
+  assert.equal(Number(first) + Number(second), 1);
+  assert.equal(await redis.get(LEADS_LOCK_KEY), first ? "owner-a" : "owner-b");
+});
+
+test("a release by a non-owner does not free the lock", async () => {
+  const redis = memoryRedis();
+  assert.equal(await acquireBookLock(redis as unknown as LeadsRedis, "owner"), true);
+  await releaseBookLock(redis as unknown as LeadsRedis, "other");
+  assert.equal(await redis.get(LEADS_LOCK_KEY), "owner");
+  await releaseBookLock(redis as unknown as LeadsRedis, "owner");
+  assert.equal(await redis.get(LEADS_LOCK_KEY), null);
+});
+
+test("an expired lock can be taken again, and the old token cannot clear the new one", async () => {
+  const clock = { now: 1_000 };
+  const redis = memoryRedis(() => clock.now);
+  assert.equal(await acquireBookLock(redis as unknown as LeadsRedis, "old"), true);
+  clock.now += 15_000;
+  assert.equal(await acquireBookLock(redis as unknown as LeadsRedis, "new"), true);
+  assert.equal(await redis.get(LEADS_LOCK_KEY), "new");
+  await releaseBookLock(redis as unknown as LeadsRedis, "old");
+  assert.equal(await redis.get(LEADS_LOCK_KEY), "new");
+  await releaseBookLock(redis as unknown as LeadsRedis, "new");
+  assert.equal(await redis.get(LEADS_LOCK_KEY), null);
 });

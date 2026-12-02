@@ -16,6 +16,7 @@ import { companiesOnDesk, leadOnDesk } from "./lead-card-view.ts";
 import { companiesForLeadCounts } from "./lead-list.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 import type { GmailSender } from "./gmail-sender.ts";
 import { outreachSendRefusal, sendOutreachCurrent, sendOutreachNow } from "./outreach-send.ts";
 
@@ -23,14 +24,21 @@ const TODAY = "2026-12-02";
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
   const redis = {
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
-    async set(key: string, value: unknown) {
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
+    },
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async del(key: string) {
       values.delete(key);

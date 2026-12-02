@@ -15,6 +15,7 @@ import {
 import { STALE_NO_HOOK_BY } from "./hunter-outreach.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 import { NO_HOOK_SUBJECT } from "./coco-no-hook.ts";
 import { noHookTemplateMatches } from "./no-hook-match.ts";
 
@@ -54,14 +55,17 @@ function company(partial: Partial<Company> & { id: string }): Company {
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
   return {
     async get<T>(key: string) {
+      if (!lock.unexpired(key)) return null;
       return (values.get(key) as T) ?? null;
     },
-    async set(key: string, value: unknown, options?: { nx?: boolean }) {
-      if (options?.nx && values.has(key)) return null;
+    async set(key: string, value: unknown, options?: { nx?: boolean; ex?: number }) {
+      if (options?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, options);
       return "OK";
     },
     async del(key: string) {
@@ -76,12 +80,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval(script: string, keys: string[], args: string[]) {
-      if (values.get(keys[0] ?? "") === args[0]) {
-        values.delete(keys[0] ?? "");
-        return 1;
-      }
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async hset(key: string, field: string | Record<string, string>, value?: string) {
       const hash = hashes.get(key) ?? {};

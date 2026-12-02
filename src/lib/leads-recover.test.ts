@@ -6,6 +6,7 @@ import type { ApolloOrganization } from "./apollo.ts";
 import { LEADS_KEY, LEADS_REMOVED_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { applyLostCardRecovery, planLostCardRecovery, recoverLostCampaignCards } from "./leads-recover.ts";
 import type { Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 
 function org(over: Partial<ApolloOrganization> = {}): ApolloOrganization {
   return {
@@ -35,14 +36,17 @@ function worked(rows: RankedCompany[]): RankedCompany[] {
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   return {
     values,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -61,8 +65,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval() {
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async lpush() {
       return 1;

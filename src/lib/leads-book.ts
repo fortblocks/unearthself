@@ -108,10 +108,15 @@ async function withOutreachMarks(redis: LeadsRedis, companies: Company[]): Promi
 /** Card ids removed on purpose. A later stale save must not put them back. */
 export const LEADS_REMOVED_KEY = "unearth:leads:removed:v1";
 /** Short lock around the re-read and the write. Not held during MX, search, or Apollo. */
-const LEADS_LOCK_KEY = "unearth:leads:v1:lock";
+export const LEADS_LOCK_KEY = "unearth:leads:v1:lock";
 const LOCK_TTL_SECONDS = 15;
 const LOCK_ATTEMPTS = 80;
 const LOCK_WAIT_MS = 25;
+/**
+ * Same compare-and-delete the Hunter lock uses. eval is part of LeadsRedis,
+ * and the Upstash client implements it, so the release is one atomic command.
+ */
+const RELEASE_LOCK_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
 export type RemovedCard = { id: string; domain: string };
 export type FiledCardRef = { id: string; domain: string };
@@ -203,22 +208,19 @@ export function mergeSavedCompanies(
   return { companies, removed: [...tombstones.values()] };
 }
 
-async function acquireBookLock(redis: LeadsRedis, token: string) {
+/** One SET NX EX. A null result means another writer holds an unexpired lock. */
+export async function acquireBookLock(redis: LeadsRedis, token: string) {
   for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
-    const current = await redis.get<string>(LEADS_LOCK_KEY);
-    if (typeof current === "string" && current.length > 0) {
-      if (attempt < LOCK_ATTEMPTS - 1) await wait(LOCK_WAIT_MS);
-      continue;
-    }
-    await redis.set(LEADS_LOCK_KEY, token, { ex: LOCK_TTL_SECONDS });
-    if ((await redis.get<string>(LEADS_LOCK_KEY)) === token) return true;
+    const taken = await redis.set(LEADS_LOCK_KEY, token, { nx: true, ex: LOCK_TTL_SECONDS });
+    if (taken === "OK") return true;
     if (attempt < LOCK_ATTEMPTS - 1) await wait(LOCK_WAIT_MS);
   }
   return false;
 }
 
-async function releaseBookLock(redis: LeadsRedis, token: string) {
-  if ((await redis.get<string>(LEADS_LOCK_KEY)) === token) await redis.set(LEADS_LOCK_KEY, "");
+/** Deletes the lock only when the stored token is the caller's. */
+export async function releaseBookLock(redis: LeadsRedis, token: string) {
+  await redis.eval(RELEASE_LOCK_SCRIPT, [LEADS_LOCK_KEY], [token]);
 }
 
 /**

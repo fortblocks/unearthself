@@ -10,6 +10,7 @@ import { qualifyingFailures } from "./hunter-outreach.ts";
 import { FALSE_EMAIL_MX_RECHECK_CAP, HUNTER_KEY, appendDoNotContact, enrichUnderApolloCap, readHunterDesk, recheckStoredEmailMx, runHunterBatch, useMxLookupForTests } from "./leads-hunter.ts";
 import { runNightlyCron } from "./hunter-nightly.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 
 const ABOUT = "https://northwind.example/about";
 const TEAM = "https://northwind.example/team";
@@ -18,16 +19,19 @@ const NIGHT_AT = new Date("2026-11-19T10:00:00.000Z");
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
   const lists = new Map<string, unknown[]>();
   return {
     values,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -53,12 +57,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval(_script: string, keys: string[], args: string[]) {
-      if (values.get(keys[0] ?? "") === args[0]) {
-        values.delete(keys[0] ?? "");
-        return 1;
-      }
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async hset(key: string, field: string | Record<string, string>, value?: string) {
       const hash = hashes.get(key) ?? {};
@@ -584,14 +584,18 @@ test("the next run alarms when a previous run started and never finished", async
 
 test("a stage change can write do-not-contact when that key is already a hash", async () => {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
   const redis = {
     async get<T>(key: string): Promise<T | null> {
       if (hashes.has(key)) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
-    async set(key: string, value: unknown) {
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -620,8 +624,8 @@ test("a stage change can write do-not-contact when that key is already a hash", 
     async expire() {
       return 1;
     },
-    async eval() {
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
   };
   hashes.set(HUNTER_DNC_KEY, {
