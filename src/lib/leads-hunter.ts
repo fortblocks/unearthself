@@ -1137,23 +1137,65 @@ async function lookupMx(host: string) {
   return promises.resolveMx(host);
 }
 
+/** One pass of the 30-minute cron. Above the 49 cards held with a false mailbox and a real email. */
+export const FALSE_EMAIL_MX_RECHECK_CAP = 64;
+
+function withoutEmailMx(company: Company): Company {
+  if (!Object.hasOwn(company, "emailMx")) return company;
+  const { emailMx: _removed, ...rest } = company;
+  return rest;
+}
+
+/** A confirmed missing mailbox. The email is cleared and the card stays held. */
+function clearMissingMailbox(company: Company): Company {
+  return { ...company, email: "", emailSource: "", emailMx: false, caslStatus: undefined, casl: undefined };
+}
+
 async function settleApolloCompany(company: Company, dnc: DncEntry[], today: string): Promise<Company> {
   if (company.contactSource !== "Apollo" || !company.email) return company;
   if (dncBlocks(dnc, company.domain, company.email, today)) {
     return { ...company, email: "", emailSource: "", cardFlags: [...(company.cardFlags ?? []), "Do not contact"] };
   }
   const mx = await checkEmailMx(company.email, lookupMx);
-  if (mx === "no") {
-    return { ...company, email: "", emailSource: "", emailMx: false, caslStatus: undefined, casl: undefined };
-  }
+  if (mx === "no") return clearMissingMailbox(company);
   const pulledOn = company.contactRetrievedOn || today;
-  return {
+  const recorded: Company = {
     ...company,
     emailSource: "Apollo",
-    emailMx: mx === "yes",
     caslStatus: "recorded",
     casl: apolloCaslBasis(pulledOn),
   };
+  // A timeout or a temporary DNS failure is unknown. Unknown is not a missing mailbox.
+  if (mx === "yes") return { ...recorded, emailMx: true };
+  return withoutEmailMx(recorded);
+}
+
+/**
+ * Cards stored with emailMx false and a non-blank email were an unknown lookup written as false.
+ * Check each once. Yes stores true. Unknown drops the flag. A confirmed no clears the email.
+ * Stops at the cap and when the run clock is out. A later cron continues the rest.
+ */
+export async function recheckStoredEmailMx(input: { cap?: number; stopped?: () => boolean } = {}) {
+  const cap = input.cap ?? FALSE_EMAIL_MX_RECHECK_CAP;
+  const stopped = input.stopped ?? (() => false);
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") return { checked: 0 };
+  let checked = 0;
+  const companies: Company[] = [];
+  for (const company of loaded.book.companies) {
+    const held = company.emailMx === false && company.email.trim() !== "";
+    if (!held || checked >= cap || stopped()) {
+      companies.push(company);
+      continue;
+    }
+    checked += 1;
+    const mx = await checkEmailMx(company.email, lookupMx);
+    if (mx === "no") companies.push(clearMissingMailbox(company));
+    else if (mx === "yes") companies.push({ ...company, emailMx: true });
+    else companies.push(withoutEmailMx(company));
+  }
+  if (checked > 0) await saveBook({ ...loaded.book, companies });
+  return { checked };
 }
 
 function revealsOn(state: HunterState, today: string) {
@@ -1841,6 +1883,14 @@ export async function runHunterBatch(
 > {
   const redis = (await getRedisClient()) as HunterRedis | null;
   if (!redis) return { ok: false, error: "Redis is not configured" };
+  const clock = hooks?.clock ?? Date.now;
+  const runClock = makeRunClock(clock);
+  // Before the hour, pause, and daily-target skips, so a skipped cron still clears a false mailbox.
+  try {
+    await recheckStoredEmailMx({ stopped: () => runClock.out() });
+  } catch {
+    console.info(JSON.stringify({ hunter: "email-mx-recheck", error: "failed" }));
+  }
   const today = edmontonToday(now);
   let state = await loadHunterState();
   const counts = countsForToday(state, today);
@@ -1936,8 +1986,6 @@ export async function runHunterBatch(
     const expired = applyReviewExpiry(loaded.book.companies, today, hunterReviewDays(), state.reviewEpoch);
     let companies = expired.companies;
     const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
-    const clock = hooks?.clock ?? Date.now;
-    const runClock = makeRunClock(clock);
     const startedAt = now.toISOString();
     const funnel = emptyFunnel();
     const held: string[] = [];
