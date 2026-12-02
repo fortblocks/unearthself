@@ -980,7 +980,12 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(sentRecord.sendApproved?.body.includes("mailto:"), false);
     assert.equal(sentRecord.sendApproved?.body.includes("http://"), false);
     assert.equal(sentRecord.sendApproved?.body.includes("chris@badlandsbootcamp.com"), false);
-    assert.equal(sentRecord.sendApproved?.body.includes("Sent by Christopher Mair on behalf of"), false);
+    assert.equal(
+      sentRecord.sendApproved?.body.includes("Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited."),
+      true,
+    );
+    assert.equal(sentRecord.sendApproved?.body.includes("Unearthself"), false);
+    assert.equal(sentRecord.sendApproved?.body.includes("https://unearthself.xyz"), true);
     assert.equal((sentRecord.sendApproved?.body.match(/<a /g) ?? []).length, 2);
     assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
     assert.equal(sentRecord.drafts["1"].sent?.body.includes("Changed in chat"), true);
