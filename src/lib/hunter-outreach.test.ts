@@ -1093,6 +1093,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const all = (await (await read("/api/hunter/read?view=qualifying&limit=50")).json()) as {
       cards: { id: string }[];
       skipped: Record<string, number>;
+      heldNoEmail: number;
     };
     const ids = all.cards.map((item) => item.id);
     for (const id of ["not-ready", "piped", "blocked", "quiet", "stale", "unverified", "mx", "blank", "bounced-mail"]) {
@@ -1107,7 +1108,8 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.ok(all.skipped.stale >= 1);
     assert.ok(all.skipped["apollo-unverified"] >= 1);
     assert.ok(all.skipped["email-mx"] >= 1);
-    assert.ok(all.skipped["email-blank"] >= 1);
+    assert.equal(all.skipped["email-blank"], 0);
+    assert.equal(all.heldNoEmail, 1);
     assert.ok(all.skipped["bounced-email"] >= 1);
     delete process.env.HUNTER_WRITE_TOKEN;
     const blockedLink = (await (await read("/api/hunter/read?view=qualifying&limit=50")).json()) as { cards: { id: string }[]; skipped: Record<string, number> };
