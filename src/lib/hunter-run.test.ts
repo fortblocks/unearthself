@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LEADS_KEY, emptyBook, useRedisClientForTests } from "./leads-book.ts";
-import { HUNTER_ALARM_KEY, HUNTER_DNC_KEY, HUNTER_RUN_OPEN_KEY } from "./hunter-config.ts";
+import { HUNTER_ALARM_KEY, HUNTER_DNC_KEY, HUNTER_RUN_DEADLINE_MS, HUNTER_RUN_OPEN_KEY } from "./hunter-config.ts";
 import { useBuyerJudgeForTests } from "./buyer-judgment-server.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import { hunterBotsTodayLine } from "./hunter-cap.ts";
 import { HUNTER_RUNS_KEY, hunterRunEntry } from "./hunter-runs.ts";
-import { HUNTER_KEY, appendDoNotContact, enrichUnderApolloCap, readHunterDesk, runHunterBatch, useMxLookupForTests } from "./leads-hunter.ts";
+import { qualifyingFailures } from "./hunter-outreach.ts";
+import { FALSE_EMAIL_MX_RECHECK_CAP, HUNTER_KEY, appendDoNotContact, enrichUnderApolloCap, readHunterDesk, recheckStoredEmailMx, runHunterBatch, useMxLookupForTests } from "./leads-hunter.ts";
 import { runNightlyCron } from "./hunter-nightly.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 
@@ -355,6 +356,7 @@ test("the nightly route and Apollo both honour do-not-contact", async () => {
     assert.equal(apolloUrls.some((url) => url.includes("blocked.example")), false);
     const open = enriched.companies.find((company) => company.domain === "open.example");
     assert.equal(open?.email, "ada@northwind.test");
+    assert.equal(open?.emailMx, true);
     assert.equal(open?.caslStatus, "recorded");
     assert.equal(open?.casl?.provider, "Apollo");
     assert.equal(open?.casl?.publishedOn, "Apollo");
@@ -645,5 +647,245 @@ test("a stage change can write do-not-contact when that key is already a hash", 
     assert.equal(values.has(HUNTER_DNC_KEY), false);
   } finally {
     useRedisClientForTests(null);
+  }
+});
+
+function heldCard(id: string, domain: string): Company {
+  return {
+    ...oldCompany(),
+    id,
+    org: "Held Co",
+    domain,
+    email: `ada@${domain}`,
+    emailSource: "Apollo",
+    emailMx: false,
+    review: "approved",
+    contactSource: "Apollo",
+  };
+}
+
+function timeoutLookup(): Promise<{ exchange?: string }[]> {
+  const error = new Error("timed out");
+  (error as { code?: string }).code = "ETIMEOUT";
+  return Promise.reject(error);
+}
+
+async function revealHeld(lookup: (host: string) => Promise<{ exchange?: string }[]>) {
+  const redis = memoryRedis();
+  const previousFetch = globalThis.fetch;
+  const env = { APOLLO_API_KEY: process.env.APOLLO_API_KEY, HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  process.env.APOLLO_API_KEY = "apollo-test-key";
+  install(redis);
+  useMxLookupForTests(lookup);
+  const domain = "held.test";
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("people/match")) {
+      return Response.json({
+        person: {
+          id: "person-1",
+          name: "Ada North",
+          title: "Head of People",
+          email: "ada@held.test",
+          email_status: "verified",
+          organization: { name: "Held Co", primary_domain: domain },
+        },
+      });
+    }
+    if (url.includes("apollo.io")) {
+      return Response.json({ people: [{ id: "person-1", first_name: "Ada", title: "Head of People", has_email: true }] });
+    }
+    return new Response("missing", { status: 404 });
+  };
+  try {
+    const enriched = await enrichUnderApolloCap({
+      companies: [{
+        ...oldCompany(),
+        id: "C-held",
+        org: "Held Co",
+        domain,
+        email: "",
+        buyerName: "",
+        buyerTitle: "",
+        emailSource: "",
+        apolloCheckedOn: "",
+        apolloPersonId: "",
+      }],
+      domains: [domain],
+      today: "2026-11-19",
+      limit: 4,
+    });
+    return enriched.companies.find((company) => company.domain === domain);
+  } finally {
+    await restore(previousFetch, env);
+  }
+}
+
+test("an unknown mailbox is not stored as false", async () => {
+  const card = await revealHeld(() => timeoutLookup());
+  assert.equal(card?.email, "ada@held.test");
+  assert.equal(card?.emailMx, undefined);
+  assert.equal(card ? Object.hasOwn(card, "emailMx") : false, false);
+  assert.equal(card ? qualifyingFailures(card, null, [], "2026-11-19").includes("email-mx") : true, false);
+});
+
+test("a confirmed missing mailbox still blanks the email and holds the card", async () => {
+  const card = await revealHeld(async () => []);
+  assert.equal(card?.email, "");
+  assert.equal(card?.emailMx, false);
+  const failures = card ? qualifyingFailures(card, null, [], "2026-11-19") : [];
+  assert.equal(failures.includes("email-mx"), true);
+  assert.equal(failures.includes("email-blank"), true);
+});
+
+test("a stored false mailbox with an email recovers on yes, and a second pass does nothing", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  useMxLookupForTests(async (host) => (host === "held.test" ? [{ exchange: "mail.held.test" }] : []));
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [heldCard("C-held", "held.test"), { ...heldCard("C-blank", "blank.test"), email: "" }],
+  });
+  try {
+    assert.ok(FALSE_EMAIL_MX_RECHECK_CAP >= 49);
+    const first = await recheckStoredEmailMx();
+    assert.equal(first.checked, 1);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((company) => company.id === "C-held");
+    const blank = book?.companies.find((company) => company.id === "C-blank");
+    assert.equal(stored?.email, "ada@held.test");
+    assert.equal(stored?.emailMx, true);
+    assert.equal(stored ? qualifyingFailures(stored, null, [], "2026-11-19").includes("email-mx") : true, false);
+    assert.equal(blank?.email, "");
+    assert.equal(blank?.emailMx, false);
+    const second = await recheckStoredEmailMx();
+    assert.equal(second.checked, 0);
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
+test("a stored false mailbox stays with the email when the recheck is unknown", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  useMxLookupForTests(() => timeoutLookup());
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [heldCard("C-held", "held.test")] });
+  try {
+    const result = await recheckStoredEmailMx();
+    assert.equal(result.checked, 1);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((company) => company.id === "C-held");
+    assert.equal(stored?.email, "ada@held.test");
+    assert.equal(stored?.emailMx, undefined);
+    assert.equal(stored ? Object.hasOwn(stored, "emailMx") : false, false);
+    assert.equal(stored ? qualifyingFailures(stored, null, [], "2026-11-19").includes("email-mx") : true, false);
+    const again = await recheckStoredEmailMx();
+    assert.equal(again.checked, 0);
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
+test("a stored false mailbox is blanked when the recheck confirms no mail server", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  useMxLookupForTests(async () => []);
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [heldCard("C-held", "held.test")] });
+  try {
+    const result = await recheckStoredEmailMx();
+    assert.equal(result.checked, 1);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((company) => company.id === "C-held");
+    assert.equal(stored?.email, "");
+    assert.equal(stored?.emailSource, "");
+    assert.equal(stored?.emailMx, false);
+    const failures = stored ? qualifyingFailures(stored, null, [], "2026-11-19") : [];
+    assert.equal(failures.includes("email-mx"), true);
+    assert.equal(failures.includes("email-blank"), true);
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
+test("the mailbox recheck stops at the cap and when the run clock is out", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  let lookups = 0;
+  useMxLookupForTests(async () => {
+    lookups += 1;
+    return [{ exchange: "mail.test" }];
+  });
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [heldCard("C-a", "a.test"), heldCard("C-b", "b.test")],
+  });
+  try {
+    const capped = await recheckStoredEmailMx({ cap: 1 });
+    assert.equal(capped.checked, 1);
+    assert.equal(lookups, 1);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "C-a")?.emailMx, true);
+    assert.equal(book?.companies.find((company) => company.id === "C-b")?.emailMx, false);
+    const stopped = await recheckStoredEmailMx({ stopped: () => true });
+    assert.equal(stopped.checked, 0);
+    assert.equal(lookups, 1);
+    const still = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(still?.companies.find((company) => company.id === "C-b")?.email, "ada@b.test");
+    assert.equal(still?.companies.find((company) => company.id === "C-b")?.emailMx, false);
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
+test("the cron rechecks a false mailbox before it skips for hours", async () => {
+  const redis = memoryRedis();
+  const env = { HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  install(redis);
+  useMxLookupForTests(async () => [{ exchange: "mail.held.test" }]);
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [heldCard("C-held", "held.test")] });
+  try {
+    const result = await runHunterBatch(NIGHT_AT);
+    assert.equal(result.ok, true);
+    assert.equal("skipped" in result && result.skipped, "hours");
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((company) => company.id === "C-held");
+    assert.equal(stored?.email, "ada@held.test");
+    assert.equal(stored?.emailMx, true);
+  } finally {
+    await restore(globalThis.fetch, env);
+  }
+});
+
+test("a run clock that is already out leaves a stored false mailbox for the next cron", async () => {
+  const redis = memoryRedis();
+  const env = { HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  install(redis);
+  let lookups = 0;
+  useMxLookupForTests(async () => {
+    lookups += 1;
+    return [{ exchange: "mail.held.test" }];
+  });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [heldCard("C-held", "held.test")] });
+  let ticks = 0;
+  const start = NIGHT_AT.getTime();
+  try {
+    const result = await runHunterBatch(NIGHT_AT, {
+      clock: () => {
+        ticks += 1;
+        return ticks === 1 ? start : start + HUNTER_RUN_DEADLINE_MS;
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal("skipped" in result && result.skipped, "hours");
+    assert.equal(lookups, 0);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = book?.companies.find((company) => company.id === "C-held");
+    assert.equal(stored?.email, "ada@held.test");
+    assert.equal(stored?.emailMx, false);
+  } finally {
+    await restore(globalThis.fetch, env);
   }
 });
