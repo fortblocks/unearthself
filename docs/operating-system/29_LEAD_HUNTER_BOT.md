@@ -415,11 +415,11 @@ Settings Chris has not set, with the defaults in code:
   "today": { "date": "2026-11-19", "calls": 0, "contactReadyToday": 0, "newCardsFiled": 0, "cardsFiled": 0, "cardsFiledToday": 0, "spendActual": 0, "spendEstimated": 0, "spendTowardCap": 0 },
   "month": { "spendActual": 0, "spendEstimated": 0, "spendTowardCap": 0 },
   "runs": [],
-  "cards": [{ "org": "", "domain": "", "status": "unreviewed", "score": null, "filedOn": "", "pipeline": "", "reason": "", "fitBand": "", "segment": "", "queue": "", "contactStatus": "no-contact", "scoreParts": null }]
+  "cards": [{ "id": "", "org": "", "domain": "", "status": "unreviewed", "score": null, "filedOn": "", "pipeline": "", "reason": "", "fitBand": "", "segment": "", "queue": "", "contactStatus": "no-contact", "scoreParts": null }]
 }
 ```
 
-`today.contactReadyToday` is the day's contact-ready gains. `today.newCardsFiled` is the sum of that Edmonton day's run `cardsFiled` values, and those are new rows. `today.cardsFiled` is a deprecated alias of `contactReadyToday` for one release. `today.cardsFiledToday` is company rows dated today. `runs` entries include the outcome, funnel, alarms, actual dollars, and estimated dollars. Cards do not include email addresses. The response sends `cache-control: no-store`. A missing or wrong token is 401. Any method other than GET is 405.
+`cards[].id` is the book id. `POST /api/hunter/archer` accepts that same value as `cardId`. `today.contactReadyToday` is the day's contact-ready gains. `today.newCardsFiled` is the sum of that Edmonton day's run `cardsFiled` values, and those are new rows. `today.cardsFiled` is a deprecated alias of `contactReadyToday` for one release. `today.cardsFiledToday` is company rows dated today. `runs` entries include the outcome, funnel, alarms, actual dollars, and estimated dollars. Cards do not include email addresses. The response sends `cache-control: no-store`. A missing or wrong token is 401. Any method other than GET is 405.
 
 ## Build notes
 

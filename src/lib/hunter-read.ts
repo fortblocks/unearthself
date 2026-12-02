@@ -2,8 +2,8 @@
  * Read-only view for the Hunter bot in Grok Bot.
  * GET /api/hunter/read with Authorization: Bearer $HUNTER_READ_TOKEN.
  * The token is not logged. The response has no secrets and writes nothing.
- * With no limit, cursor, offset, or date, the snapshot stays the first 40 cards in the same shape.
- * Those params page the same list, up to 200 cards a page, and can keep one filedOn day.
+ * With no limit, cursor, offset, or date, the snapshot stays the first 40 cards, and each card includes its book id.
+ * limit, cursor, offset, and date page the same list, up to 200 cards a page, and can keep one filedOn day.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -239,8 +239,10 @@ function shownFiledOn(company: { filedOn?: string; scoutBatch?: string }) {
   return company.filedOn ?? company.scoutBatch ?? "";
 }
 
+/** Public card. `id` is the book id POST /api/hunter/archer accepts as `cardId`. */
 function snapshotCard(company: Company) {
   return {
+    id: company.id,
     org: company.org,
     domain: company.domain,
     status: company.review ?? "unreviewed",
@@ -479,6 +481,7 @@ export function tallyOutcomeCards(cards: Company[], start: string, end: string) 
   const byBriefSegment = new Map<string, OutcomeCounts>();
   const bySector = new Map<string, OutcomeCounts>();
   const listed: {
+    id: string;
     org: string;
     domain: string;
     segment: string;
@@ -511,6 +514,7 @@ export function tallyOutcomeCards(cards: Company[], start: string, end: string) 
     addOutcome(sectorRow, card);
     bySector.set(industry, sectorRow);
     listed.push({
+      id: card.id,
       org: card.org,
       domain: card.domain,
       industry,

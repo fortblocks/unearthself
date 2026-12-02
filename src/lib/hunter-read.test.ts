@@ -7,6 +7,7 @@ import { HUNTER_CAMPAIGN_KEY, freshCampaign } from "./hunter-campaign.ts";
 import { HUNTER_RUNS_KEY } from "./hunter-runs.ts";
 import { spendCounterKey } from "./hunter-phase.ts";
 import { handleHunterSegment } from "./hunter-segment.ts";
+import { handleArcherFacts } from "./archer-facts.ts";
 import {
   contactStatus,
   dateInRange,
@@ -509,7 +510,7 @@ test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", 
       byBriefSegment: { weekToDate: { id: string; label: string; cardsFiled: number }[]; lastWeek: { id: string }[] };
       bySector: { weekToDate: { id: string }[] };
       methods: { method: string; filed: number }[];
-      cards: { segment: string; queue: string; briefSegment: string | null; profileHits: string[]; industry: string; contactReady: boolean; email?: string }[];
+      cards: { id?: string; segment: string; queue: string; briefSegment: string | null; profileHits: string[]; industry: string; contactReady: boolean; email?: string }[];
     };
     assert.equal(body.today.date, today);
     assert.equal(typeof body.today.cardsFiledToday, "number");
@@ -533,6 +534,7 @@ test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", 
     assert.equal(body.bySegment.weekToDate[0]?.id, "energy");
     assert.equal(body.byBriefSegment.weekToDate[0]?.id, "unassigned");
     assert.equal(body.bySector.weekToDate[0]?.id, "energy");
+    assert.equal(body.cards[0]?.id, "C-week");
     assert.equal(body.cards[0]?.segment, "energy");
     assert.equal(body.cards[0]?.queue, "");
     assert.equal(body.cards[0]?.briefSegment, null);
@@ -644,6 +646,7 @@ type StoredCard = {
 };
 
 type SnapshotCard = {
+  id: string;
   org: string;
   domain: string;
   status: string;
@@ -815,6 +818,7 @@ const CARD_KEYS = [
   "domain",
   "filedOn",
   "fitBand",
+  "id",
   "org",
   "pipeline",
   "profileHits",
@@ -1015,4 +1019,160 @@ test("snapshot page params keep the read token and reject an oversized page", as
     assert.equal(text.includes(READ_TOKEN), false);
     assert.equal(text.includes("ada@"), false);
   });
+});
+
+test("a read card id is accepted by POST /api/hunter/archer, and a test card filed today stays out", async () => {
+  const previousRead = process.env.HUNTER_READ_TOKEN;
+  const previousWrite = process.env.ARCHER_WRITE_TOKEN;
+  const redis = memoryRedis();
+  const today = edmontonToday();
+  const archerToken = "a".repeat(32);
+  await redis.set(HUNTER_KEY, { paused: false, callsOn: today, callsToday: 0, filedOn: today, filedToday: 0 });
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [
+      {
+        id: "C-round",
+        org: "Northwind Example",
+        domain: "northwind.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 40,
+        filedOn: today,
+      },
+      {
+        id: "C-test-today",
+        org: "Staff Test",
+        domain: "staff-test.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 99,
+        filedOn: today,
+        isTestCard: true,
+      },
+    ],
+  });
+  useRedisClientForTests(redis);
+  process.env.HUNTER_READ_TOKEN = READ_TOKEN;
+  process.env.ARCHER_WRITE_TOKEN = archerToken;
+  try {
+    const missing = await handleHunterRead(new Request("https://unearthself.example/api/hunter/read"));
+    assert.equal(missing.status, 401);
+    assert.equal(missing.headers.get("cache-control"), "no-store");
+    const wrong = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read", { headers: { authorization: "Bearer wrong-token" } }),
+    );
+    assert.equal(wrong.status, 401);
+    const ok = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read", { headers: { authorization: `Bearer ${READ_TOKEN}` } }),
+    );
+    assert.equal(ok.status, 200);
+    const body = (await ok.json()) as {
+      today: { cardsFiledToday: number };
+      cards: {
+        id: string;
+        org: string;
+        domain: string;
+        status: string;
+        score: number | null;
+        filedOn: string;
+        pipeline: string;
+        reason: string;
+        fitBand: string;
+        segment: string;
+        queue: string;
+        briefSegment: string | null;
+        profileHits: string[];
+        contactStatus: string;
+        scoreParts: unknown;
+        email?: string;
+      }[];
+    };
+    assert.equal(body.today.cardsFiledToday, 1);
+    assert.equal(body.cards.length, 1);
+    assert.deepEqual(body.cards[0], {
+      id: "C-round",
+      org: "Northwind Example",
+      domain: "northwind.example",
+      status: "unreviewed",
+      score: 40,
+      filedOn: today,
+      pipeline: "",
+      reason: "",
+      fitBand: "",
+      segment: "",
+      queue: "",
+      briefSegment: null,
+      profileHits: [],
+      contactStatus: "no-contact",
+      scoreParts: null,
+    });
+    assert.equal(body.cards.some((card) => card.id === "C-test-today" || card.domain === "staff-test.example"), false);
+    assert.equal(JSON.stringify(body).includes("staff-test.example"), false);
+    const dated = await handleHunterRead(
+      new Request(`https://unearthself.example/api/hunter/read?date=${today}&limit=10`, {
+        headers: { authorization: `Bearer ${READ_TOKEN}` },
+      }),
+    );
+    assert.equal(dated.status, 200);
+    const page = (await dated.json()) as { cards: { id: string; domain: string }[] };
+    assert.deepEqual(
+      page.cards.map((card) => card.id),
+      ["C-round"],
+    );
+    const weekly = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read?view=weekly", {
+        headers: { authorization: `Bearer ${READ_TOKEN}` },
+      }),
+    );
+    assert.equal(weekly.status, 200);
+    const week = (await weekly.json()) as { cards: { id: string; domain: string }[] };
+    assert.deepEqual(
+      week.cards.map((card) => card.id),
+      ["C-round"],
+    );
+    const denied = await handleArcherFacts(
+      new Request("https://unearthself.example/api/hunter/archer", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cardId: body.cards[0]?.id }),
+      }),
+    );
+    assert.equal(denied.status, 401);
+    const bad = await handleArcherFacts(
+      new Request("https://unearthself.example/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: "Bearer wrong-token", "content-type": "application/json" },
+        body: JSON.stringify({ cardId: body.cards[0]?.id }),
+      }),
+    );
+    assert.equal(bad.status, 401);
+    const posted = await handleArcherFacts(
+      new Request("https://unearthself.example/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${archerToken}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: body.cards[0]?.id,
+          facts: [
+            {
+              sourceUrl: "https://northwind.example/about",
+              fetchedOn: "2026-11-01",
+              snippet: "Northwind Example publishes a short about page for visitors.",
+            },
+          ],
+        }),
+      }),
+    );
+    assert.equal(posted.status, 200);
+    const accepted = (await posted.json()) as { ok?: boolean; cardId?: string; error?: string };
+    assert.equal(accepted.ok, true);
+    assert.equal(accepted.cardId, "C-round");
+    assert.equal(accepted.error, undefined);
+  } finally {
+    useRedisClientForTests(null);
+    if (previousRead == null) delete process.env.HUNTER_READ_TOKEN;
+    else process.env.HUNTER_READ_TOKEN = previousRead;
+    if (previousWrite == null) delete process.env.ARCHER_WRITE_TOKEN;
+    else process.env.ARCHER_WRITE_TOKEN = previousWrite;
+  }
 });
