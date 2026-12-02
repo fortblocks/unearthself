@@ -19,7 +19,6 @@ import {
   LeadCardActions,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
-import { sendingOffDeskLine } from "@/lib/outreach-desk";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -49,7 +48,8 @@ import {
   toggleBulkSelectAll,
   type BulkCard,
 } from "@/lib/desk-bulk-select";
-import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
+import { addDoNotContact, getCocoCard, redraftFlaggedDraft, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
+import { countApolloUnverified } from "@/lib/apollo-unverified";
 import { cardSource } from "@/lib/card-source";
 import { isContactReady } from "@/lib/hunter-cap";
 import { countExpiredBook } from "@/lib/expired-book";
@@ -227,6 +227,7 @@ function LeadsPage() {
   const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
 
   const expiredBook = useMemo(() => (rows ? countExpiredBook(rows, today) : null), [rows, today]);
+  const apolloUnverified = useMemo(() => (rows ? countApolloUnverified(rows) : null), [rows]);
 
   const needsResearch = useMemo(
     () =>
@@ -343,6 +344,11 @@ function LeadsPage() {
       <ChrisGmailStatus compact onStatus={(status) => setGoogleConnected(status.state === "connected")} />
       <Section kicker="Leads">
         {expiredBook ? <ExpiredBookCounts counts={expiredBook} /> : null}
+        {apolloUnverified ? (
+          <p className="text-sm text-shale" data-apollo-unverified="count">
+            Apollo unverified {apolloUnverified.flagged}. Other sourced address {apolloUnverified.withOtherAddress}.
+          </p>
+        ) : null}
         <div className="grid gap-3 border border-line bg-paper p-4 md:grid-cols-2 xl:grid-cols-5">
           <div>
             <Label htmlFor="lead-search">Search</Label>
@@ -735,7 +741,7 @@ function CompanyRow({
           <span className="ml-2 text-xs font-normal tracking-widest text-[#7A5B2B] uppercase">
             {originLabel(cardSource(company))}
           </span>
-          {cocoById[company.id]?.stage === "draft-flagged" ? (
+          {cocoById[company.id]?.draftFlag ? (
             <span className="mt-1 block text-xs font-semibold normal-case tracking-normal text-coal">
               Draft flagged. {cocoById[company.id]?.draftFlag}
             </span>
@@ -939,7 +945,7 @@ function CompanyPanel({
     setClickedRefusal("");
     let stampSubject = subject;
     let stampBody = body;
-    const editable = coco.stage === "draft-ready" || coco.stage === "wording-approved" || coco.stage === "draft-flagged";
+    const editable = coco.stage === "draft-ready" || Boolean(coco.draftFlag);
     if (editable && coco.touch) {
       const saved = await saveCocoDraftEdit({ data: { cardId: company.id, touch: coco.touch, subject, body } });
       if (!saved.ok) {
@@ -1010,17 +1016,6 @@ function CompanyPanel({
   const shownReason = googleReason || gateReason || clickedRefusal;
   const shownRules = previewFresh && letterPreview && !googleReason && gateReason ? letterPreview.sendRules : [];
   const sendEnabled = Boolean(previewFresh && gmail?.state === "connected" && !gateReason && !clickedRefusal && !sending);
-
-  async function markApproved() {
-    await onMutate(company.id, () => {
-      useDesk.setState({
-        companies: useDesk.getState().companies.map((row) =>
-          row.id === company.id ? { ...row, review: "approved", reviewedOn: today } : row,
-        ),
-      });
-      return null;
-    });
-  }
 
   const since = company.lastTouch ? daysBetween(today, company.lastTouch) : null;
   const notes = researchNotes(company);
@@ -1207,6 +1202,7 @@ function CompanyPanel({
         </div>
       </form>
 
+      <p className="text-sm text-shale">Preview the letter, then use Send now.</p>
       <LeadCardActions
         cardId={company.id}
         coco={coco}
@@ -1215,28 +1211,17 @@ function CompanyPanel({
         onSubject={changeSubject}
         onBody={changeBody}
         onApproveDraft={() => {
-          void approveAndQueueForCoco({ data: { cardId: company.id, rewrite: coco.stage === "draft-flagged" } }).then(async (result) => {
+          void redraftFlaggedDraft({ data: { cardId: company.id } }).then(async (result) => {
             if (!result.ok && result.error === "blocked") {
               toast.error(result.reasons?.join(" ") || "This card cannot be queued.");
               return;
             }
-            if (!result.ok && result.error === "draft-flagged") {
-              toast.error("This draft is flagged. It is not ready.");
-              await refreshCoco();
-              return;
-            }
-            if (!result.ok && result.error === "queue") {
-              await markApproved();
-              toast.error("Could not queue, try again.");
-              return;
-            }
             if (!result.ok) {
-              toast.error("Could not queue, try again.");
+              toast.error("Could not ask Coco to redraft.");
               return;
             }
-            await markApproved();
             await refreshCoco();
-            toast(coco.stage === "draft-flagged" ? "Asked Coco to rewrite. Nothing was sent." : "Asked Coco to draft. Nothing was sent.");
+            toast("Asked Coco to redraft. Nothing was sent.");
           });
         }}
         onSkip={(reason) => {
@@ -1257,63 +1242,6 @@ function CompanyPanel({
               toast.error(error instanceof Error ? error.message : "Could not save do-not-contact");
             }
             toast("Marked as not a fit. Nothing was sent.");
-          })();
-        }}
-        onApproveWording={() => {
-          void (async () => {
-            if (company.review !== "approved") {
-              const queued = await approveAndQueueForCoco({ data: { cardId: company.id } });
-              if (!queued.ok && queued.error === "draft-flagged") {
-                toast.error("This draft is flagged. It is not ready.");
-                await refreshCoco();
-                return;
-              }
-              if (!queued.ok) {
-                toast.error(queued.reasons?.join(" ") || "Could not approve this lead.");
-                return;
-              }
-              await markApproved();
-            }
-            const result = await approveWording({ data: { cardId: company.id, subject, body } });
-            if (!result.ok && result.error === "unsubscribe") {
-              toast.error("Approve to send needs the unsubscribe link in the email.");
-              return;
-            }
-            if (!result.ok && result.error === "humanizer") {
-              toast.error(result.reasons?.join(" ") || "The humanizer check failed. There is no override.");
-              return;
-            }
-            if (!result.ok && result.error === "greeting-name") {
-              toast.error("The greeting name is initials, one or two letters, or all capitals.");
-              return;
-            }
-            if (!result.ok && result.error === "internal-text") {
-              toast.error("The draft has internal notes or an unfilled slot.");
-              return;
-            }
-            if (!result.ok && result.error === "tess-and-i") {
-              toast.error('The draft says "Tess and I".');
-              return;
-            }
-            if (!result.ok && (result.error === "em-dash" || result.error === "price")) {
-              toast.error(result.error === "em-dash" ? "The draft has an em dash." : "The draft has a price.");
-              return;
-            }
-            if (!result.ok && result.error === "send-approved") {
-              toast.error("This letter is already approved to send. Take it back before approving again.");
-              return;
-            }
-            if (!result.ok) {
-              const sendingOff = sendingOffDeskLine(result.error);
-              if (sendingOff) {
-                toast(sendingOff);
-                return;
-              }
-              toast.error("Could not approve this letter to send.");
-              return;
-            }
-            toast("Approved to send from chris@badlandsbootcamp.com. The email has not been sent. Preview the letter, then use Send now.");
-            await refreshCoco();
           })();
         }}
         onSaveCopy={() => {

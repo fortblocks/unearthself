@@ -12,6 +12,7 @@ import {
   leadWaitingOnCoco,
 } from "./coco-draft.ts";
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
+import { cocoLetter } from "./coco-letter.ts";
 import { handleOutreach, HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord } from "./hunter-outreach.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { applyReviewExpiry } from "./hunter-phase.ts";
@@ -163,7 +164,7 @@ describe("coco draft gate", () => {
     }
   });
 
-  test("default views show a checked card and anything already sent or approved", () => {
+  test("default views show a checked card and anything already sent", () => {
     const pending = card({ id: "pending", cocoDraft: "pending", filedOn: TODAY });
     const drafted = card({ id: "drafted", cocoDraft: "drafted", filedOn: TODAY });
     const checked = card({ id: "checked", cocoDraft: "checked", filedOn: TODAY });
@@ -187,7 +188,7 @@ describe("coco draft gate", () => {
     assert.equal(leadOnDefaultView(pending), false);
     assert.equal(leadOnDefaultView(drafted), false);
     assert.equal(leadOnDefaultView(checked), true);
-    assert.equal(leadOnDefaultView(approved), true);
+    assert.equal(leadOnDefaultView(approved), false);
     assert.equal(leadOnDefaultView(sent), true);
     assert.equal(leadOnDefaultView(bare), false);
     assert.equal(leadOnDefaultView(unsourced, { needsResearch: true }), false);
@@ -198,9 +199,9 @@ describe("coco draft gate", () => {
     assert.equal(leadWaitingOnCoco(bare), true);
     assert.equal(leadWaitingOnCoco(unsourced, { needsResearch: true }), true);
     assert.equal(leadWaitingOnCoco(checked), false);
-    assert.equal(leadWaitingOnCoco(approved), false);
+    assert.equal(leadWaitingOnCoco(approved), true);
     assert.equal(leadWaitingOnCoco(card({ id: "old", review: "expired-unreviewed", cocoDraft: "pending" })), false);
-    assert.equal(deskCocoCues({ stage: "wording-approved", stageLabel: "Wording approved", skipNote: "" }).sendApproved, true);
+    assert.equal(deskCocoCues({ stage: "draft-ready", stageLabel: "Draft ready", skipNote: "" }).sendApproved, false);
     assert.equal(deskCocoCues({ stage: "draft-skipped", stageLabel: "Needs research", skipNote: "Needs research" }).needsResearch, true);
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
     assert.equal(page.includes("Waiting on Coco:"), true);
@@ -342,13 +343,13 @@ describe("coco draft gate", () => {
     const checked = card({ id: "checked", review: "unreviewed", filedOn: "2026-11-20", cocoDraft: "checked" });
     const legacy = card({ id: "legacy", review: "unreviewed", filedOn: "2026-11-20" });
     const rows = applyReviewExpiry([pending, drafted, checked, legacy], TODAY, 5);
-    assert.equal(rows.expired, 2);
+    assert.equal(rows.expired, 1);
     assert.equal(rows.companies.find((company) => company.id === "pending")?.review, "unreviewed");
     assert.equal(rows.companies.find((company) => company.id === "drafted")?.review, "unreviewed");
-    assert.equal(rows.companies.find((company) => company.id === "checked")?.review, "expired-unreviewed");
+    assert.equal(rows.companies.find((company) => company.id === "checked")?.review, "unreviewed");
     assert.equal(rows.companies.find((company) => company.id === "legacy")?.review, "expired-unreviewed");
     const records = new Map<string, OutreachRecord>();
-    assert.equal(countArchiveBacklog([pending, drafted, checked, legacy], records, TODAY), 2);
+    assert.equal(countArchiveBacklog([pending, drafted, checked, legacy], records, TODAY), 1);
     const stale = card({ id: "stale", review: "expired-unreviewed", filedOn: "2026-11-01", cocoDraft: "pending" });
     assert.equal(expiredUnreviewedAlarmCount([stale, checked]), 0);
     assert.equal(expiredUnreviewedAlarmCount([legacy]), 0);
@@ -358,7 +359,7 @@ describe("coco draft gate", () => {
     );
   });
 
-  test("archive still takes a checked or legacy card and leaves a waiting card", async () => {
+  test("archive still takes a legacy card and leaves a waiting or checked card", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const companies = [
@@ -368,13 +369,14 @@ describe("coco draft gate", () => {
     ];
     await redis.set(LEADS_KEY, { ...emptyBook(), companies });
     const result = await archiveUnreviewedBeforeToday({ today: TODAY, now: new Date("2026-11-30T18:00:00.000Z") });
-    assert.equal(result.archived, 2);
-    assert.deepEqual(result.backup.cards.map((company) => company.id).sort(), ["checked", "legacy"]);
+    assert.equal(result.archived, 1);
+    assert.deepEqual(result.backup.cards.map((company) => company.id).sort(), ["legacy"]);
     const book = await redis.get<LeadsBook>(LEADS_KEY);
     const byId = new Map((book?.companies ?? []).map((company) => [company.id, company]));
     assert.equal(byId.get("pending")?.review, "unreviewed");
     assert.equal(byId.get("pending")?.archivedOn, undefined);
-    assert.equal(byId.get("checked")?.review, "expired-unreviewed");
+    assert.equal(byId.get("checked")?.review, "unreviewed");
+    assert.equal(byId.get("checked")?.archivedOn, undefined);
     assert.equal(byId.get("legacy")?.archivedOn, TODAY);
     assert.equal(result.backupKey.startsWith(ARCHIVE_BACKUP_PREFIX), true);
   });
@@ -471,6 +473,45 @@ describe("coco draft gate", () => {
       }),
     );
     assert.equal(checked.status, 200);
+    book = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.equal(book?.companies.find((company) => company.id === "card-1")?.cocoDraft, "drafted");
+
+    assert.ok(book);
+    const stored = book.companies.find((company) => company.id === "card-1");
+    assert.ok(stored);
+    const sourced = {
+      ...stored,
+      hook: {
+        text: "The team opened a second office in Calgary.",
+        sourceUrl: "https://example.com/news",
+        sourceDate: "2026-11-01",
+        kind: "news",
+      },
+    };
+    await redis.set(LEADS_KEY, {
+      ...book,
+      companies: (book?.companies ?? []).map((company) => (company.id === "card-1" ? sourced : company)),
+    });
+    const passing = cocoLetter(sourced);
+    assert.ok(passing);
+    const passed = await handleOutreach(
+      new Request("https://www.unearthself.xyz/api/hunter/outreach", {
+        method: "POST",
+        headers: { authorization: `Bearer ${WRITE}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          eventId: randomUUID(),
+          cardId: "card-1",
+          type: "drafted",
+          at: new Date().toISOString(),
+          touch: 1,
+          subject: passing.subject,
+          body: passing.body,
+          experimentId: "exp-1",
+          variantId: "var-a",
+        }),
+      }),
+    );
+    assert.equal(passed.status, 200);
     book = await redis.get<LeadsBook>(LEADS_KEY);
     assert.equal(book?.companies.find((company) => company.id === "card-1")?.cocoDraft, "checked");
 

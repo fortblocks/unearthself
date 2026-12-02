@@ -44,7 +44,7 @@ export type BadlandsFooterChoice = "A" | "B";
  */
 export const BADLANDS_FOOTER_CHOICE: BadlandsFooterChoice = "A";
 
-/** Named result when sending is off. Approve wording and send_approved return this and store nothing. */
+/** Named result when sending is off. A send stops and stores nothing. */
 export const SEND_DISABLED = "send-disabled" as const;
 
 export function escapeHtml(value: string) {
@@ -192,6 +192,8 @@ export function draftRejectionReason(check: string) {
     "subject-multiline": "The subject runs over more than one line.",
     "no-unsubscribe": "The unsubscribe link is not available.",
     "draft-error": "The draft failed before it could be saved.",
+    "no-hook-template-drift": "no-hook template drift",
+    humanizer: "The Copy Humanizer did not pass.",
     rejected: "The draft was rejected.",
   };
   if (known[check]) return known[check];

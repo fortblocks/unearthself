@@ -90,6 +90,7 @@ export function archiveEligible(
   today: string,
 ) {
   if (cocoDraftBlocksBacklog(company)) return false;
+  if (liveDraftBlocksArchive(record)) return false;
   if ((company.review ?? "unreviewed") !== "unreviewed") return false;
   if (pipelineBlocksArchive(company)) return false;
   const filed = cardFiledOn(company);
@@ -149,8 +150,18 @@ export function mergeArchive(
   return { companies: next, archived: fromUnreviewed + stampedExpired, fromUnreviewed, stampedExpired };
 }
 
+function liveDraftBlocksArchive(record: OutreachRecord | null | undefined) {
+  if (!record?.drafts) return false;
+  return Object.values(record.drafts).some((draft) => {
+    if (!draft || draft.sent) return false;
+    return Boolean(draft.subject || draft.body || draft.editedSubject || draft.editedBody);
+  });
+}
+
 function restoreBlocked(company: Company, record: OutreachRecord | null | undefined) {
   if (company.review === "approved") return true;
+  if (company.cocoDraft === "checked" || company.cocoDraft === "drafted" || company.cocoDraft === "pending") return true;
+  if (liveDraftBlocksArchive(record)) return true;
   if (pipelineBlocksArchive(company)) return true;
   if (outreachBlocksArchive(record)) return true;
   return false;

@@ -29,6 +29,7 @@ import {
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
+import { NO_HOOK_DRIFT_CHECK, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
   edmontonToday,
@@ -256,6 +257,15 @@ type OutreachDraft = {
   noHook?: boolean;
 };
 
+/** A no-hook letter that was not v2. The active draft is left in place. This copy is the history. */
+export type RetiredDraft = {
+  at: string;
+  touch: 1 | 2 | 3;
+  subject: string;
+  body: string;
+  reason: typeof NO_HOOK_DRIFT_CHECK;
+};
+
 type OutreachQueue = { queuedAt: string; queuedBy: string };
 
 export type SendApproved = {
@@ -301,6 +311,8 @@ export type OutreachRecord = {
   researchedNoFact?: ResearchedNoFact;
   draftRejected?: DraftRejected;
   drafts?: Partial<Record<"1" | "2" | "3", OutreachDraft>>;
+  /** Old no-hook letters kept when a stored draft is not the v2 template. Nothing here is deleted. */
+  retiredDrafts?: RetiredDraft[];
   events: OutreachEvent[];
 };
 
@@ -694,8 +706,24 @@ function asRecord(raw: unknown, cardId: string): OutreachRecord | null {
     researchedNoFact: readResearchedNoFact(row.researchedNoFact),
     draftRejected: readDraftRejected(row.draftRejected),
     drafts: row.drafts && typeof row.drafts === "object" ? row.drafts : undefined,
+    retiredDrafts: readRetiredDrafts(row.retiredDrafts),
     events: row.events.filter((event) => event && typeof event === "object" && typeof event.eventId === "string"),
   };
+}
+
+function readRetiredDrafts(value: unknown): RetiredDraft[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const kept: RetiredDraft[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Partial<RetiredDraft>;
+    if (row.reason !== NO_HOOK_DRIFT_CHECK) continue;
+    if (typeof row.at !== "string" || !row.at) continue;
+    if (row.touch !== 1 && row.touch !== 2 && row.touch !== 3) continue;
+    if (typeof row.subject !== "string" || typeof row.body !== "string") continue;
+    kept.push({ at: row.at, touch: row.touch, subject: row.subject, body: row.body, reason: row.reason });
+  }
+  return kept.length > 0 ? kept : undefined;
 }
 
 function readQueue(value: unknown): OutreachQueue | undefined {
@@ -1573,7 +1601,7 @@ export async function handleOutreach(request: Request) {
     }
     if (parsed.event.type === "drafted") {
       try {
-        await setCocoDraftStatus(parsed.event.cardId, parsed.event.checked ? "checked" : "drafted");
+        await applyDraftVoiceCheck(outcome.company, parsed.event.touch ?? 1);
       } catch {
         console.error("[leads] coco draft status was not saved");
       }
@@ -1758,23 +1786,10 @@ export function cocoBlockReasons(company: Company, record: OutreachRecord | null
   return qualifyingFailures(company, record, dnc, today).filter((rule) => rule !== "review");
 }
 
-export type CocoStage =
-  | "booked"
-  | "won"
-  | "closed"
-  | "replied"
-  | "opted-out"
-  | "bounced"
-  | "sent"
-  | "wording-approved"
-  | "draft-ready"
-  | "draft-flagged"
-  | "draft-skipped"
-  | "drafting"
-  | "queued"
-  | "approved"
-  | "blocked"
-  | "new";
+/** Stages Coco's desk shows. Old approval stages are mapped on read and are not stored again. */
+export const LEAD_STAGES = ["queued", "drafting", "draft-ready", "sent", "replied", "booked", "won", "lost"] as const;
+
+export type CocoStage = (typeof LEAD_STAGES)[number];
 
 function nextTouchNumber(record: OutreachRecord | null) {
   const touches = record?.touches ?? 0;
@@ -1801,28 +1816,33 @@ function draftFlagged(record: OutreachRecord | null) {
   return at >= drafted;
 }
 
-export function cocoStage(company: Company, record: OutreachRecord | null, now = Date.now(), dnc: DncEntry[] = [], today = edmontonToday()): CocoStage {
+function touchHasDraft(record: OutreachRecord | null, touch: number | null) {
+  if (touch == null) return false;
+  const draft = draftAt(record, touch);
+  return Boolean(draft?.subject || draft?.body || draft?.editedSubject || draft?.editedBody);
+}
+
+/**
+ * Read-time stage. Stored review and sendApproved are not rewritten.
+ * A stored approval with no draft reads as queued. A stored approval, or a
+ * wording approval, that already has a draft reads as draft ready.
+ * Opt-out reads as lost. A bounce reads as sent. A skip with no letter reads as queued.
+ */
+export function cocoStage(company: Company, record: OutreachRecord | null, now = Date.now(), _dnc: DncEntry[] = [], _today = edmontonToday()): CocoStage {
   const pipeline = company.pipeline ?? "";
-  if (pipeline === "lost") return "closed";
+  if (pipeline === "lost") return "lost";
   if (pipeline === "won") return "won";
   if (pipeline === "booked" || record?.bookedAt) return "booked";
   if (record?.repliedAt) return "replied";
-  if (record?.optedOutAt) return "opted-out";
-  if (record?.bouncedAt) return "bounced";
+  if (record?.optedOutAt) return "lost";
   const touch = nextTouchNumber(record);
-  if (record?.sendApproved && touch != null && record.sendApproved.touch === touch && (record.touches ?? 0) < record.sendApproved.touch) {
-    return "wording-approved";
-  }
-  if (draftFlagged(record)) return "draft-flagged";
-  if (touch != null && (draftAt(record, touch)?.subject || draftAt(record, touch)?.body)) return "draft-ready";
+  const hasDraft = touchHasDraft(record, touch);
+  if (record?.bouncedAt && !hasDraft) return "sent";
+  if (hasDraft) return "draft-ready";
   const claim = touch != null ? draftAt(record, touch)?.claim : undefined;
   if (claim && claimLive(claim, now)) return "drafting";
-  if (touch != null && record?.draftSkipped?.touch === touch) return "draft-skipped";
-  if ((record?.touches ?? 0) > 0) return "sent";
-  if (record?.queue?.queuedAt) return "queued";
-  if (company.review === "approved") return "approved";
-  if (cocoBlockReasons(company, record, dnc, today).length > 0) return "blocked";
-  return "new";
+  if ((record?.touches ?? 0) > 0 || record?.bouncedAt) return "sent";
+  return "queued";
 }
 
 export function stageLabel(stage: CocoStage, record: OutreachRecord | null) {
@@ -1830,18 +1850,11 @@ export function stageLabel(stage: CocoStage, record: OutreachRecord | null) {
   if (stage === "queued") return "Queued";
   if (stage === "drafting") return "Drafting";
   if (stage === "draft-ready") return "Draft ready";
-  if (stage === "draft-flagged") return "Draft flagged";
-  if (stage === "wording-approved") return "Wording approved";
-  if (stage === "approved") return "Approved";
   if (stage === "booked") return "Booked";
   if (stage === "won") return "Won";
-  if (stage === "closed") return "Lost";
+  if (stage === "lost") return "Lost";
   if (stage === "replied") return "Replied";
-  if (stage === "opted-out") return "Opted out";
-  if (stage === "bounced") return "Bounced";
-  if (stage === "blocked") return "Blocked";
-  if (stage === "draft-skipped") return record?.draftSkipped?.reason === NEEDS_RESEARCH_REASON ? NEEDS_RESEARCH_REASON : "Draft skipped";
-  return "Unreviewed";
+  return "Queued";
 }
 
 
@@ -1897,13 +1910,10 @@ function latestGmailSend(record: OutreachRecord | null) {
 }
 
 function statusFor(stage: CocoStage, record: OutreachRecord | null) {
-  if (stage === "queued") return "Approved, waiting for Coco.";
+  if (stage === "queued") return "Queued for Coco.";
   if (stage === "drafting") return "Coco is writing the draft.";
-  if (stage === "draft-ready") return "Read the draft, then approve the wording.";
-  if (stage === "draft-flagged") return "";
-  if (stage === "wording-approved") return "Preview the letter, then use Send now.";
+  if (stage === "draft-ready") return "Preview the letter, then use Send now.";
   if (stage === "sent") return `Sent, ${record?.touches ?? 0} of 3.`;
-  if (stage === "draft-skipped") return "";
   return "";
 }
 
@@ -1916,7 +1926,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const link = unsubscribeUrl(company.id);
   const shown = link && storedBody.trim() && !storedBody.includes(link) ? ensureUnsubscribeLink(storedBody, link) : { body: storedBody, appended: false };
   const blocked = cocoBlockReasons(company, record, dnc, today).map((rule) => cocoBlockCopy(rule));
-  const flagged = stage === "draft-flagged";
+  const flagged = draftFlagged(record);
   const draftFlag = flagged ? draftRejectionReason(record?.draftRejected?.check ?? "rejected") : "";
   const body = shown.body;
   const shownSubject = subject;
@@ -1932,7 +1942,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     : !link
       ? "The unsubscribe link is not available."
       : !body.includes(link)
-        ? "Approve wording needs the unsubscribe link in the email."
+        ? "The unsubscribe link is missing from the letter."
         : "";
   const sent = latestGmailSend(record);
   return {
@@ -1949,22 +1959,9 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     draftFlag,
     unsubscribeAppended: draft?.unsubscribeAppended === true || shown.appended,
     sources: shownDraftSources(draft),
-    canApproveDraft:
-      emailableLead(company, blocked) &&
-      blocked.length === 0 &&
-      company.review !== "skipped" &&
-      (stage === "new" || stage === "approved" || (stage === "draft-ready" && company.review !== "approved")),
-    canApproveWording:
-      stage === "draft-ready" &&
-      company.review === "approved" &&
-      wordingNote === "" &&
-      hasDraft &&
-      link !== null &&
-      body.includes(link) &&
-      voice.pass &&
-      !letterCheck &&
-      !greetingNameCheck(body),
-    canWithdraw: stage === "wording-approved",
+    canApproveDraft: false,
+    canApproveWording: false,
+    canWithdraw: Boolean(record?.sendApproved && touch != null && record.sendApproved.touch === touch && (record.touches ?? 0) < record.sendApproved.touch),
     wordingNote,
     unsubscribeUrl: link,
     lastSentAt: sent.sentAt,
@@ -1982,7 +1979,6 @@ export function qualifyingFailures(company: Company, record: OutreachRecord | nu
   const failed: SkipRule[] = [];
   if (countryHoldReason(company)) failed.push(COUNTRY_HOLD_REASON);
   if (!isContactReady(company)) failed.push("contact-ready");
-  if (company.review !== "approved") failed.push("review");
   const recovered =
     !!record?.firstSentAt && !!record.bouncedAt && !sentBlocksQualifying(record, company.email);
   if (sentBlocksQualifying(record, company.email)) failed.push("already-sent");
@@ -2082,12 +2078,20 @@ export async function handleCardRead(url: URL) {
       if (!id) throw new InvalidParam("id");
       const company = loaded.book.companies.find((item) => item.id === id);
       if (!company) return json({ error: "unknown-card" }, 404);
-      return json({ view, card: cocoCard(company, records.get(id) ?? null, dnc, today) }, 200);
+      await settleStaleNoHookDraft(company);
+      const freshBook = await loadBook();
+      const freshCompany = freshBook.book.companies.find((item) => item.id === id) ?? company;
+      const freshRecord = (await readOutreachRecord(redis, id)) ?? records.get(id) ?? null;
+      return json({ view, card: cocoCard(freshCompany, freshRecord, dnc, today) }, 200);
     }
     if (view === "qualifying") {
       const skipped = Object.fromEntries(SKIP_RULES.map((rule) => [rule, 0])) as Record<SkipRule, number>;
       const passed: CocoCard[] = [];
       for (const company of loaded.book.companies) {
+        if (company.review === "skipped" || company.review === "expired-unreviewed") {
+          skipped.review += 1;
+          continue;
+        }
         const failed = qualifyingFailures(company, records.get(company.id) ?? null, dnc, today);
         if (failed.length > 0) {
           for (const rule of failed) skipped[rule] += 1;
@@ -2133,7 +2137,7 @@ export async function handleCardRead(url: URL) {
           continue;
         }
         const stage = cocoStage(company, record, now, dnc, today);
-        if (waitingDraft && !waitingSend && (stage === "drafting" || stage === "draft-skipped")) continue;
+        if (waitingDraft && !waitingSend && stage === "drafting") continue;
         const sort = record?.queue?.queuedAt || record?.sendApproved?.at || "";
         waiting.push({ card: cocoCard(company, record, dnc, today), sort });
       }
@@ -2233,6 +2237,107 @@ export async function wakeCocoDraft(cardId: string, fetchImpl?: WakeFetch) {
 
 export const COCO_PREDRAFT_BY = "coco-predraft";
 
+/** Queue mark for a stored no-hook letter that is not the v2 template. */
+export const STALE_NO_HOOK_BY = "coco-stale-redraft";
+
+let draftHumanizer: typeof humanizerCheck = humanizerCheck;
+
+/** Tests only. Null restores humanizerCheck. The send path does not use this. */
+export function setDraftHumanizerForTests(fn: typeof humanizerCheck | null) {
+  draftHumanizer = fn ?? humanizerCheck;
+}
+
+function activeDraftCopy(draft: OutreachDraft | undefined) {
+  return {
+    subject: draft?.editedSubject ?? draft?.subject ?? "",
+    body: draft?.editedBody ?? draft?.body ?? "",
+  };
+}
+
+/**
+ * Sets cocoDraft from the letter that was just stored.
+ * An exact no-hook template is checked and does not call the humanizer.
+ * Any other no-hook letter is flagged and is not checked.
+ * A hooked letter is checked only when the humanizer and the voice reference pass.
+ * event.checked is ignored. sendApproved is not written.
+ */
+export async function applyDraftVoiceCheck(company: Company, touch: number) {
+  const redis = await getRedisClient();
+  if (!redis) return;
+  if (touch !== 1 && touch !== 2 && touch !== 3) return;
+  const link = unsubscribeUrl(company.id);
+  let checked = false;
+  await withOutreachLock(redis, company.id, async () => {
+    const record = await readOutreachRecord(redis, company.id);
+    if (!record?.drafts) return;
+    const key = touchKey(touch);
+    const draft = record.drafts[key];
+    if (!draft) return;
+    const copy = activeDraftCopy(draft);
+    if (draft.noHook === true) {
+      const match = noHookTemplateMatches(company, copy.subject, copy.body, link);
+      if (match) delete record.draftRejected;
+      else record.draftRejected = { at: new Date().toISOString(), check: NO_HOOK_DRIFT_CHECK };
+      draft.humanizerPass = false;
+      record.drafts = { ...record.drafts, [key]: draft };
+      await writeOutreachRecord(redis, record);
+      checked = match;
+      return;
+    }
+    const voice = draftHumanizer(copy.subject, copy.body, letterVoiceReference(company, draft));
+    draft.humanizerPass = voice.pass;
+    draft.humanizerNotes = voice.notes;
+    if (voice.pass) delete record.draftRejected;
+    else record.draftRejected = { at: new Date().toISOString(), check: "humanizer" };
+    record.drafts = { ...record.drafts, [key]: draft };
+    await writeOutreachRecord(redis, record);
+    checked = voice.pass;
+  });
+  await setCocoDraftStatus(company.id, checked ? "checked" : "drafted");
+}
+
+export type StaleNoHookResult =
+  | { kind: "none" | "fresh" | "unavailable" }
+  | { kind: "stale"; wake: boolean };
+
+/**
+ * A stored no-hook draft that is not the v2 template is stale.
+ * The old text is copied into retiredDrafts and the active draft is left as it is.
+ * cocoDraft is not checked. requeue sets the queue so the overnight run can wake Coco.
+ * A v2 match is not written.
+ */
+export async function settleStaleNoHookDraft(company: Company, options?: { requeue?: boolean }): Promise<StaleNoHookResult> {
+  const redis = await getRedisClient();
+  if (!redis) return { kind: "unavailable" };
+  const link = unsubscribeUrl(company.id);
+  const result = await withOutreachLock(redis, company.id, async (): Promise<StaleNoHookResult> => {
+    const record = await readOutreachRecord(redis, company.id);
+    const draft = record?.drafts?.["1"];
+    if (!record || draft?.noHook !== true) return { kind: "none" };
+    const copy = activeDraftCopy(draft);
+    if (noHookTemplateMatches(company, copy.subject, copy.body, link)) return { kind: "fresh" };
+    const history = record.retiredDrafts ?? [];
+    const already = history.some((item) => item.subject === copy.subject && item.body === copy.body);
+    if (!already) {
+      record.retiredDrafts = [
+        ...history,
+        { at: new Date().toISOString(), touch: 1, subject: copy.subject, body: copy.body, reason: NO_HOOK_DRIFT_CHECK },
+      ];
+    }
+    record.draftRejected = { at: new Date().toISOString(), check: NO_HOOK_DRIFT_CHECK };
+    const requeue = options?.requeue === true;
+    const alreadyQueued = already && record.queue?.queuedBy === STALE_NO_HOOK_BY;
+    if (requeue && !alreadyQueued) {
+      record.queue = { queuedAt: new Date().toISOString(), queuedBy: STALE_NO_HOOK_BY };
+    }
+    await writeOutreachRecord(redis, record);
+    return { kind: "stale", wake: requeue && !alreadyQueued };
+  });
+  if (!result || result.kind !== "stale") return result ?? { kind: "unavailable" };
+  await setCocoDraftStatus(company.id, "drafted");
+  return result;
+}
+
 /**
  * Files one background draft. Does not approve the lead and does not send.
  * A letter that fails the draft check is stored and flagged. The words stay so they can be edited.
@@ -2270,20 +2375,14 @@ export async function storeBackgroundDraft(input: {
     fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
     const drafts = { ...(fresh.drafts ?? {}) };
     const noHook = input.noHook === true && noHookSlotFilled();
-    const voice = humanizerCheck(
-      input.subject,
-      ensured.body,
-      letterVoiceReference(input.company, input.noHook === true ? { noHook: true } : undefined),
-    );
     drafts["1"] = {
       subject: input.subject,
       body: ensured.body,
       draftedAt: now,
       problems: draftProblems(ensured.body),
       unsubscribeAppended: ensured.appended ? true : undefined,
-      // The site voice check is not Coco's Copy Humanizer. Only a drafted event with checked true is that pass.
       humanizerPass: false,
-      humanizerNotes: voice.notes,
+      humanizerNotes: [],
       ...(noHook ? { noHook: true } : {}),
     };
     fresh.drafts = drafts;
@@ -2291,13 +2390,14 @@ export async function storeBackgroundDraft(input: {
     await writeOutreachRecord(redis, fresh);
     return "ready" as const;
   });
+  if (stored === "ready") await applyDraftVoiceCheck(input.company, 1);
   return stored ?? "unavailable";
 }
 
 /**
  * Replaces an unsent no-hook draft with the hooked letter.
  * A sent letter, an edited draft, and a card without the no-hook mark are left alone.
- * Does not set cocoDraft to checked. Coco still posts that.
+ * A hooked letter is checked only when the humanizer passes on store.
  */
 export async function replaceUnsentNoHookDraft(input: {
   company: Company;
@@ -2318,7 +2418,6 @@ export async function replaceUnsentNoHookDraft(input: {
     if (!fresh || recordAlreadySent(fresh) || fresh.sendApproved) return false;
     const draft = fresh.drafts?.["1"];
     if (draft?.noHook !== true || draft.sent || draft.editedSubject || draft.editedBody) return false;
-    const voice = humanizerCheck(input.subject, ensured.body, letterVoiceReference(input.company, draft));
     const next: OutreachDraft = {
       ...draft,
       subject: input.subject,
@@ -2327,7 +2426,7 @@ export async function replaceUnsentNoHookDraft(input: {
       problems: draftProblems(ensured.body),
       unsubscribeAppended: ensured.appended ? true : undefined,
       humanizerPass: false,
-      humanizerNotes: voice.notes,
+      humanizerNotes: [],
     };
     delete next.noHook;
     fresh.drafts = { ...(fresh.drafts ?? {}), "1": next };
@@ -2335,6 +2434,7 @@ export async function replaceUnsentNoHookDraft(input: {
     await writeOutreachRecord(redis, fresh);
     return true;
   });
+  if (stored === true) await applyDraftVoiceCheck(input.company, 1);
   return stored === true;
 }
 
@@ -2592,12 +2692,8 @@ export type DeskCocoResult =
   | { ok: true; stage: CocoStage; warnings?: string[] }
   | { ok: false; error: string; reasons?: string[] };
 
-export async function approveAndQueueForCoco(input: {
-  cardId: string;
-  queuedBy: string;
-  /** Clears a flagged letter and asks Coco for another. Approve does not set this. */
-  rewrite?: boolean;
-}): Promise<DeskCocoResult> {
+/** Writes the queue only. Does not set review, does not wake Coco, and does not send. */
+export async function enqueueOutreach(input: { cardId: string; queuedBy: string }): Promise<DeskCocoResult> {
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "unavailable" };
   const loaded = await loadBook();
@@ -2616,45 +2712,15 @@ export async function approveAndQueueForCoco(input: {
       reasons: [company.status === "stopped" ? "This card is stopped." : "This card cannot be emailed."],
     };
   }
-  const reviewedOn = today;
-  const nextBook = {
-    ...loaded.book,
-    companies: loaded.book.companies.map((item) =>
-      item.id === company.id ? { ...item, review: "approved" as const, reviewedOn } : item,
-    ),
-  };
-  await saveBook(nextBook);
-  const approved = nextBook.companies.find((item) => item.id === company.id) ?? { ...company, review: "approved" as const, reviewedOn };
   const readyTouch = nextTouchNumber(existing);
   const readyDraft = readyTouch != null ? existing?.drafts?.[touchKey(readyTouch)] : undefined;
-  const rewriting = input.rewrite === true && draftFlagged(existing);
-  if (!rewriting && readyDraft && (readyDraft.subject || readyDraft.body || readyDraft.editedBody)) {
-    return { ok: true, stage: cocoStage(approved, existing, Date.now(), dnc, today) };
+  if (readyDraft && (readyDraft.subject || readyDraft.body || readyDraft.editedBody)) {
+    return { ok: true, stage: cocoStage(company, existing, Date.now(), dnc, today) };
   }
   let stored: OutreachRecord | null = null;
   try {
     stored = await withOutreachLock(redis, company.id, async () => {
       const fresh = (await readOutreachRecord(redis, company.id)) ?? { cardId: company.id, touches: 0, events: [] };
-      if (draftFlagged(fresh)) {
-        delete fresh.draftRejected;
-        if (input.rewrite && fresh.drafts) {
-          const touch = nextTouchNumber(fresh) ?? 1;
-          const key = touchKey(touch);
-          const prior = fresh.drafts[key];
-          if (prior) {
-            const kept = { ...prior };
-            delete kept.subject;
-            delete kept.body;
-            delete kept.editedSubject;
-            delete kept.editedBody;
-            delete kept.draftedAt;
-            fresh.drafts = { ...fresh.drafts, [key]: kept };
-          }
-        }
-        fresh.queue = { queuedAt: new Date().toISOString(), queuedBy: input.queuedBy };
-        await writeOutreachRecord(redis, fresh);
-        return fresh;
-      }
       if (fresh.queue?.queuedAt) return fresh;
       fresh.queue = { queuedAt: new Date().toISOString(), queuedBy: input.queuedBy };
       await writeOutreachRecord(redis, fresh);
@@ -2664,7 +2730,53 @@ export async function approveAndQueueForCoco(input: {
     return { ok: false, error: "queue" };
   }
   if (!stored) return { ok: false, error: "queue" };
-  return { ok: true, stage: cocoStage(approved, stored, Date.now(), dnc, today) };
+  return { ok: true, stage: cocoStage(company, stored, Date.now(), dnc, today) };
+}
+
+/** Clears a flagged letter, queues it, and wakes Coco. Does not set review and does not send. */
+export async function redraftFlaggedDraft(input: { cardId: string; queuedBy: string }): Promise<DeskCocoResult> {
+  const redis = await getRedisClient();
+  if (!redis) return { ok: false, error: "unavailable" };
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") return { ok: false, error: "unavailable" };
+  const company = loaded.book.companies.find((item) => item.id === input.cardId);
+  if (!company) return { ok: false, error: "unknown-card" };
+  const dnc = await loadDoNotContact(redis);
+  const today = edmontonToday();
+  const existing = await readOutreachRecord(redis, company.id);
+  if (!draftFlagged(existing)) return { ok: false, error: "draft" };
+  const reasons = cocoBlockReasons(company, existing, dnc, today);
+  if (reasons.length > 0) return { ok: false, error: "blocked", reasons };
+  let stored: OutreachRecord | null = null;
+  try {
+    stored = await withOutreachLock(redis, company.id, async () => {
+      const fresh = (await readOutreachRecord(redis, company.id)) ?? { cardId: company.id, touches: 0, events: [] };
+      delete fresh.draftRejected;
+      if (fresh.drafts) {
+        const touch = nextTouchNumber(fresh) ?? 1;
+        const key = touchKey(touch);
+        const prior = fresh.drafts[key];
+        if (prior) {
+          const kept = { ...prior };
+          delete kept.subject;
+          delete kept.body;
+          delete kept.editedSubject;
+          delete kept.editedBody;
+          delete kept.draftedAt;
+          fresh.drafts = { ...fresh.drafts, [key]: kept };
+        }
+      }
+      fresh.queue = { queuedAt: new Date().toISOString(), queuedBy: input.queuedBy };
+      await writeOutreachRecord(redis, fresh);
+      return fresh;
+    });
+  } catch {
+    return { ok: false, error: "queue" };
+  }
+  if (!stored) return { ok: false, error: "queue" };
+  await setCocoDraftStatus(company.id, "drafted");
+  await wakeCocoDraft(company.id);
+  return { ok: true, stage: cocoStage(company, stored, Date.now(), dnc, today) };
 }
 
 export async function saveCocoDraftEdit(input: {
@@ -2705,18 +2817,13 @@ export async function saveCocoDraftEdit(input: {
     const drafts = { ...(record.drafts ?? {}) };
     const loaded = await loadBook();
     const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
-    const voice = humanizerCheck(
-      input.subject,
-      ensured.body,
-      company ? letterVoiceReference(company, draft) : undefined,
-    );
     drafts[key] = {
       ...draft,
       editedSubject: input.subject,
       editedBody: ensured.body,
       unsubscribeAppended: ensured.appended ? true : draft.unsubscribeAppended,
-      humanizerPass: voice.pass,
-      humanizerNotes: voice.notes,
+      humanizerPass: false,
+      humanizerNotes: [],
     };
     record.drafts = drafts;
     await writeOutreachRecord(redis, record);
@@ -2724,64 +2831,10 @@ export async function saveCocoDraftEdit(input: {
   });
   if (failed) return failed;
   if (!stored) return { ok: false, error: "unavailable" };
-  return { ok: true, stage: "draft-ready", warnings };
-}
-
-export async function approveWording(input: {
-  cardId: string;
-  subject: string;
-  body: string;
-}): Promise<DeskCocoResult> {
-  const redis = await getRedisClient();
-  if (!redis) return { ok: false, error: "unavailable" };
   const loaded = await loadBook();
-  if (loaded.storage !== "redis") return { ok: false, error: "unavailable" };
-  const company = loaded.book.companies.find((item) => item.id === input.cardId);
-  if (!company) return { ok: false, error: "unknown-card" };
-  const link = unsubscribeUrl(company.id);
-  if (!link || !input.body.includes(link)) return { ok: false, error: "unsubscribe" };
-  const footerError = outreachFooterError(input.body);
-  if (footerError) return { ok: false, error: footerError };
-  const completed = withOutreachFooter(input.body, link);
-  if (!completed) return { ok: false, error: "sender-identification" };
-  const rejected = draftRejectionCheck(input.subject, input.body, company.org);
-  if (rejected) return { ok: false, error: rejected };
-  if (greetingNameCheck(input.body)) return { ok: false, error: "greeting-name" };
-  const existing = await readOutreachRecord(redis, company.id);
-  const readyTouch = nextTouchNumber(existing);
-  const readyDraft = readyTouch != null ? existing?.drafts?.[touchKey(readyTouch)] : undefined;
-  const voice = humanizerCheck(input.subject, input.body, letterVoiceReference(company, readyDraft));
-  if (!voice.pass) return { ok: false, error: "humanizer", reasons: voice.notes };
-  const dnc = await loadDoNotContact(redis);
-  let outcome: ApplyResult | null = null;
-  try {
-    outcome = await withOutreachLock(redis, company.id, async () => {
-      const record = (await readOutreachRecord(redis, company.id)) ?? { cardId: company.id, touches: 0, events: [] };
-      const touch = nextTouchNumber(record);
-      if (!touch) return { ok: false, status: 409, error: "touch" } satisfies ApplyResult;
-      const key = touchKey(touch);
-      const draft = record.drafts?.[key];
-      if (!draft || (!draft.subject && !draft.body)) return { ok: false, status: 409, error: "draft" } satisfies ApplyResult;
-      const drafts = { ...(record.drafts ?? {}) };
-      drafts[key] = { ...draft, editedSubject: input.subject, editedBody: input.body };
-      record.drafts = drafts;
-      const event: ParsedEvent = {
-        eventId: randomUUID(),
-        cardId: company.id,
-        type: "send_approved",
-        at: new Date().toISOString(),
-        touch,
-        subject: input.subject,
-        body: completed,
-      };
-      return applyEvent(redis, company, record, event, dnc);
-    });
-  } catch {
-    return { ok: false, error: "unavailable" };
-  }
-  if (!outcome) return { ok: false, error: "unavailable" };
-  if (!outcome.ok) return { ok: false, error: outcome.error, reasons: outcome.reasons };
-  return { ok: true, stage: cocoStage(company, outcome.record, Date.now(), dnc, edmontonToday()) };
+  const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
+  if (company) await applyDraftVoiceCheck(company, input.touch);
+  return { ok: true, stage: "draft-ready", warnings };
 }
 
 export async function withdrawWording(input: { cardId: string }): Promise<DeskCocoResult> {
@@ -2875,10 +2928,13 @@ export async function readCocoCard(cardId: string): Promise<CocoJoin | null> {
   if (!company) return null;
   const redis = await getRedisClient();
   if (!redis) return null;
+  await settleStaleNoHookDraft(company);
+  const freshBook = await loadBook();
+  const freshCompany = freshBook.storage === "redis" ? freshBook.book.companies.find((item) => item.id === cardId) ?? company : company;
   const existing = await readOutreachRecord(redis, cardId);
   const record = existing ? await persistUnsubscribe(redis, cardId, existing) : null;
   const dnc = await loadDoNotContact(redis);
-  return cocoJoin(company, record, dnc, edmontonToday(), Date.now());
+  return cocoJoin(freshCompany, record, dnc, edmontonToday(), Date.now());
 }
 
 

@@ -32,8 +32,7 @@ import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { handleHunterRead } from "./hunter-read.ts";
 import {
   HUNTER_OUTREACH_KEY,
-  approveAndQueueForCoco,
-  approveWording,
+  enqueueOutreach,
   cocoJoin,
   cocoStage,
   BOT_SEND_RECORD_ERROR,
@@ -64,7 +63,7 @@ import {
 } from "./hunter-outreach.ts";
 import { mergeHunterCompanies, spendCounterKey } from "./hunter-phase.ts";
 import { hunterCardWhy } from "./leads-hunter.ts";
-import { LEADS_KEY, emptyBook, saveBook, upsertCompany, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
+import { LEADS_KEY, emptyBook, loadBook, saveBook, upsertCompany, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { LeadCardActions } from "./lead-card-view.ts";
 import { draftProblems, letterForWordCount, refreshUnsentDrafts, wordCount } from "./lead-copy.ts";
 import { ensureUnsubscribeLink, outreachFooterPlainLines } from "./outreach-desk.ts";
@@ -244,6 +243,24 @@ function approvableCopy(card: Company, link: string) {
   return { subject: draft.subject, body: `${draft.body}\n\n${unsubscribeBlock(link)}` };
 }
 
+/** Stores a desk edit. The automatic check sets checked. This does not write sendApproved. */
+async function approveWording(input: { cardId: string; subject: string; body: string }) {
+  const loaded = await loadBook();
+  const company = loaded.book.companies.find((item) => item.id === input.cardId);
+  const rejection = draftRejectionCheck(input.subject, input.body, company?.org);
+  if (rejection) return { ok: false as const, error: rejection };
+  if (input.body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) {
+    return { ok: false as const, error: "sender-identification" };
+  }
+  if (greetingNameCheck(input.body)) return { ok: false as const, error: "greeting-name" };
+  if (!input.body.includes("https://www.unearthself.xyz/u/")) return { ok: false as const, error: "unsubscribe" };
+  const voice = humanizerCheck(input.subject, input.body, company ? letterVoiceReference(company) : undefined);
+  if (!voice.pass) return { ok: false as const, error: "humanizer", reasons: voice.notes };
+  const saved = await saveCocoDraftEdit({ cardId: input.cardId, touch: 1, subject: input.subject, body: input.body });
+  if (!saved.ok) return saved;
+  return { ok: true as const, stage: "draft-ready" as const, warnings: saved.warnings };
+}
+
 describe("coco approve and draft", { concurrency: 1 }, () => {
   const previous: Record<string, string | undefined> = {};
 
@@ -309,7 +326,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "reject-card" });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const lines: string[] = [];
     const original = console.info;
     console.info = (line?: unknown) => {
@@ -361,10 +378,10 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(view?.body.includes("$12"), true);
     const accepted = await post(letter(card.id, "drafted", { subject: "A short note", body: "Hello from Drumheller." }));
     assert.equal(accepted.status, 200);
-    const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { draftRejected?: unknown };
-    assert.equal(after.draftRejected, undefined);
+    const after = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as { draftRejected?: { check?: string } };
+    assert.equal(after.draftRejected?.check, "humanizer");
     const ready = await readCocoCard(card.id);
-    assert.equal(ready?.draftRejected, null);
+    assert.equal(ready?.draftRejected?.check, "humanizer");
     assert.equal(ready?.subject, "A short note");
     assert.equal(ready?.body.includes("Hello from Drumheller."), true);
   });
@@ -374,7 +391,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "sourced", why: "A public team page." });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const link = unsubscribeUrl(card.id) ?? "";
     const page = "https://northwind.example/offsite";
     const later = "https://northwind.example/news";
@@ -501,11 +518,9 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(approved.ok, true);
     const sent = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       sendApproved?: Record<string, unknown>;
-      drafts: { "1": { sources?: Array<{ url: string }> } };
+      drafts: { "1": { sources?: Array<{ url: string; note?: string }> } };
     };
-    assert.deepEqual(Object.keys(sent.sendApproved ?? {}).sort(), ["at", "body", "eventId", "subject", "touch"]);
-    assert.equal(String(sent.sendApproved?.body).includes(page), false);
-    assert.equal(JSON.stringify(sent.sendApproved).includes("sources"), false);
+    assert.equal(sent.sendApproved, undefined);
     assert.deepEqual(sent.drafts["1"].sources, [{ url: page, note: "Leadership offsite" }]);
 
     const cardView = await handleHunterRead(
@@ -556,7 +571,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "lupio" });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     const lines: string[] = [];
@@ -688,7 +703,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "campfire", org: "Campfire Company" });
     await seed(redis, [card]);
-    const result = await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
+    const result = await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
     assert.equal(result.ok, true);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.campfire ?? "{}") as {
       queue?: { queuedAt?: string; queuedBy?: string };
@@ -708,13 +723,13 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const blank = company({ id: "blank-band", email: "   " });
     await seed(redis, [watch, hold, flagged, blank]);
     for (const card of [watch, hold]) {
-      assert.equal(cocoJoin(card, null, [], "2026-11-20").canApproveDraft, true, card.id);
-      const result = await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
+      assert.equal(cocoJoin(card, null, [], "2026-11-20").canApproveDraft, false, card.id);
+      const result = await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
       assert.equal(result.ok, true, card.id);
     }
     for (const card of [flagged, blank]) {
       assert.equal(cocoJoin(card, null, [], "2026-11-20").canApproveDraft, false, card.id);
-      const result = await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
+      const result = await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
       assert.equal(result.ok, false, card.id);
     }
   });
@@ -750,7 +765,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       JSON.stringify({ cardId: "sent-card", touches: 1, firstSentAt: new Date().toISOString(), events: [] }),
     );
     for (const card of cases) {
-      const result = await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
+      const result = await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" });
       assert.equal(result.ok, false, card.id);
       if (!result.ok) assert.ok((result.reasons?.length ?? 0) > 0, card.id);
     }
@@ -759,7 +774,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["not-ready"], undefined);
 
     delete process.env.HUNTER_WRITE_TOKEN;
-    const noLink = await approveAndQueueForCoco({ cardId: "not-ready", queuedBy: "chris@unearthself.xyz" });
+    const noLink = await enqueueOutreach({ cardId: "not-ready", queuedBy: "chris@unearthself.xyz" });
     assert.equal(noLink.ok, false);
     process.env.HUNTER_WRITE_TOKEN = WRITE;
 
@@ -774,11 +789,11 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       wakes += 1;
       return new Response(null, { status: 202 });
     }) as typeof fetch;
-    let first: Awaited<ReturnType<typeof approveAndQueueForCoco>>;
-    let second: Awaited<ReturnType<typeof approveAndQueueForCoco>>;
+    let first: Awaited<ReturnType<typeof enqueueOutreach>>;
+    let second: Awaited<ReturnType<typeof enqueueOutreach>>;
     try {
-      first = await approveAndQueueForCoco({ cardId: ready.id, queuedBy: "chris@unearthself.xyz" });
-      second = await approveAndQueueForCoco({ cardId: ready.id, queuedBy: "chris@unearthself.xyz" });
+      first = await enqueueOutreach({ cardId: ready.id, queuedBy: "chris@unearthself.xyz" });
+      second = await enqueueOutreach({ cardId: ready.id, queuedBy: "chris@unearthself.xyz" });
     } finally {
       globalThis.fetch = previousFetch;
     }
@@ -793,7 +808,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     delete process.env.COCO_DRAFT_WEBHOOK_URL;
     delete process.env.COCO_DRAFT_WEBHOOK_KEY;
     delete process.env.COCO_DRAFT_WEBHOOK_HEADER;
-    const unset = await approveAndQueueForCoco({
+    const unset = await enqueueOutreach({
       cardId: quiet.id,
       queuedBy: "chris@unearthself.xyz",
     });
@@ -815,9 +830,9 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       return new Response(null, { status: 202 });
     }) as typeof fetch;
     try {
-      const failed = await approveAndQueueForCoco({ cardId: "wake", queuedBy: "chris@unearthself.xyz" });
+      const failed = await enqueueOutreach({ cardId: "wake", queuedBy: "chris@unearthself.xyz" });
       assert.equal(failed.ok, true);
-      const hung = await approveAndQueueForCoco({ cardId: "slow", queuedBy: "chris@unearthself.xyz" });
+      const hung = await enqueueOutreach({ cardId: "slow", queuedBy: "chris@unearthself.xyz" });
       assert.equal(hung.ok, true);
     } finally {
       globalThis.fetch = previousFetch;
@@ -831,11 +846,11 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     await seed(redis, [company({ id: "queue-fail" })]);
     redis.setFailOutreach(true);
-    const result = await approveAndQueueForCoco({ cardId: "queue-fail", queuedBy: "chris@unearthself.xyz" });
+    const result = await enqueueOutreach({ cardId: "queue-fail", queuedBy: "chris@unearthself.xyz" });
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.error, "queue");
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
-    assert.equal(book?.companies[0]?.review, "approved");
+    assert.equal(book?.companies[0]?.review, "unreviewed");
     assert.equal(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["queue-fail"], undefined);
     process.env.HUNTER_CARDS_TOKEN = CARDS;
     const queued = await handleHunterRead(
@@ -852,7 +867,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "coco", why: "A public team page." });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const firstClaim = await post({ eventId: randomUUID(), cardId: card.id, type: "drafting", at: new Date().toISOString(), touch: 1 });
     assert.equal(firstClaim.status, 200);
     const secondClaim = await post({ eventId: randomUUID(), cardId: card.id, type: "drafting", at: new Date().toISOString(), touch: 1 });
@@ -922,7 +937,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const copy = approvableCopy(card, link);
     const approved = await approveWording({ cardId: card.id, ...copy });
     assert.equal(approved.ok, true);
-    if (approved.ok) assert.equal(approved.stage, "wording-approved");
+    if (approved.ok) assert.equal(approved.stage, "draft-ready");
     const duplicateApproval = await post(letter(card.id, "send_approved", { body: `Again\n${link}` }));
     assert.equal(duplicateApproval.status, 403);
     assert.deepEqual(await duplicateApproval.json(), { error: BOT_SEND_RECORD_ERROR });
@@ -935,10 +950,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const cardBody = (await cardView.json()) as {
       card: { stage: string; sendApproved: { eventId: string; subject: string; body: string; touch: number } | null };
     };
-    assert.equal(cardBody.card.stage, "wording-approved");
-    assert.equal(cardBody.card.sendApproved?.subject, copy.subject);
-    assert.equal(cardBody.card.sendApproved?.touch, 1);
-    assert.ok(cardBody.card.sendApproved?.eventId);
+    assert.equal(cardBody.card.stage, "draft-ready");
+    assert.equal(cardBody.card.sendApproved, null);
 
     const queued = await handleHunterRead(
       new Request("https://www.unearthself.xyz/api/hunter/read?view=queued", {
@@ -949,7 +962,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(queuedBody.cards.some((item) => item.id === card.id), true);
 
     const withdrawn = await withdrawWording({ cardId: card.id });
-    assert.equal(withdrawn.ok, true);
+    assert.equal(withdrawn.ok, false);
+    if (!withdrawn.ok) assert.equal(withdrawn.error, "none");
     const reapproved = await approveWording({ cardId: card.id, ...approvableCopy(card, link) });
     assert.equal(reapproved.ok, true);
 
@@ -969,30 +983,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       drafts: { "1": { sent?: { body: string } } };
     };
     assert.equal(sentRecord.edited, true);
-    assert.equal(sentRecord.sendApproved?.body.includes("I'm Christopher"), true);
-    assert.equal(sentRecord.sendApproved?.body.includes("Unearth Self"), true);
-    assert.match(sentRecord.sendApproved?.body ?? "", /<a href="https:\/\/www\.unearthself\.xyz\/u\/[^"]+">Unsubscribe here<\/a>/);
-    assert.match(sentRecord.sendApproved?.body ?? "", /Don't want these emails\? Unsubscribe here and we won't contact you again\.\nhttps:\/\/www\.unearthself\.xyz\/u\//);
-    assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_EMAIL_ADDRESS), true);
-    assert.equal(sentRecord.sendApproved?.body.includes(BADLANDS_BUSINESS_LINE), true);
-    assert.equal(sentRecord.sendApproved?.body.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n`), true);
-    assert.equal(sentRecord.sendApproved?.body.includes("Phone: +1 403 823 0506"), true);
-    assert.equal(sentRecord.sendApproved?.body.includes('href="https://unearthself.xyz"'), true);
-    assert.equal(sentRecord.sendApproved?.body.includes("mailto:"), false);
-    assert.equal(sentRecord.sendApproved?.body.includes("http://"), false);
-    assert.equal(sentRecord.sendApproved?.body.includes("chris@badlandsbootcamp.com"), false);
-    assert.equal(
-      sentRecord.sendApproved?.body.includes("Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited."),
-      false,
-    );
-    assert.equal(
-      sentRecord.sendApproved?.body.includes("Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited"),
-      true,
-    );
-    assert.equal(sentRecord.sendApproved?.body.includes("Unearthself"), false);
-    assert.equal(sentRecord.sendApproved?.body.includes("https://unearthself.xyz"), true);
-    assert.equal((sentRecord.sendApproved?.body.match(/<a /g) ?? []).length, 2);
-    assert.equal(sentRecord.sendApproved?.body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
+    assert.equal(sentRecord.sendApproved, undefined);
     assert.equal(sentRecord.drafts["1"].sent?.body.includes("Changed in chat"), true);
 
     const follow = await post(letter(card.id, "drafted", { touch: 2, subject: "Follow up", body: "A second note." }));
@@ -1005,7 +996,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
 
     const skipped = company({ id: "skip-me" });
     await seed(redis, [card, skipped]);
-    assert.equal((await approveAndQueueForCoco({ cardId: skipped.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: skipped.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const skip = await post({
       eventId: randomUUID(),
       cardId: skipped.id,
@@ -1021,7 +1012,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       }),
     );
     const skipCard = (await skipView.json()) as { card: { stage: string; draftSkipped: { reason: string } | null } };
-    assert.equal(skipCard.card.stage, "draft-skipped");
+    assert.equal(skipCard.card.stage, "queued");
     assert.equal(skipCard.card.draftSkipped?.reason, "Title does not fit a team retreat");
   });
 
@@ -1030,15 +1021,15 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const base = company({ id: "stage", review: "approved" });
     const now = Date.now();
-    assert.equal(cocoStage(company({ id: "lost", pipeline: "lost" }), { cardId: "lost", touches: 1, repliedAt: new Date().toISOString(), events: [] }, now), "closed");
+    assert.equal(cocoStage(company({ id: "lost", pipeline: "lost" }), { cardId: "lost", touches: 1, repliedAt: new Date().toISOString(), events: [] }, now), "lost");
     assert.equal(cocoStage(company({ id: "won", pipeline: "won" }), { cardId: "won", touches: 0, bookedAt: new Date().toISOString(), events: [] }, now), "won");
     assert.equal(cocoStage(company({ id: "booked", pipeline: "booked" }), null, now), "booked");
     assert.equal(cocoStage(base, { cardId: "stage", touches: 1, repliedAt: new Date().toISOString(), events: [] }, now), "replied");
-    assert.equal(cocoStage(base, { cardId: "stage", touches: 1, optedOutAt: new Date().toISOString(), events: [] }, now), "opted-out");
-    assert.equal(cocoStage(base, { cardId: "stage", touches: 1, bouncedAt: new Date().toISOString(), events: [] }, now), "bounced");
+    assert.equal(cocoStage(base, { cardId: "stage", touches: 1, optedOutAt: new Date().toISOString(), events: [] }, now), "lost");
+    assert.equal(cocoStage(base, { cardId: "stage", touches: 1, bouncedAt: new Date().toISOString(), events: [] }, now), "sent");
     assert.equal(
       cocoStage(base, { cardId: "stage", touches: 0, sendApproved: { eventId: "e", touch: 1, subject: "S", body: "B", at: new Date().toISOString() }, drafts: { "1": { subject: "S", body: "B" } }, events: [] }, now),
-      "wording-approved",
+      "draft-ready",
     );
     assert.equal(cocoStage(base, { cardId: "stage", touches: 0, drafts: { "1": { subject: "S", body: "B" } }, events: [] }, now), "draft-ready");
     assert.equal(
@@ -1047,15 +1038,15 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     );
     assert.equal(
       cocoStage(base, { cardId: "stage", touches: 0, draftSkipped: { reason: "No retreat fit", touch: 1, at: new Date().toISOString() }, queue: { queuedAt: new Date().toISOString(), queuedBy: "a@b.c" }, events: [] }, now),
-      "draft-skipped",
+      "queued",
     );
     assert.equal(cocoStage(base, { cardId: "stage", touches: 1, firstSentAt: new Date().toISOString(), events: [] }, now), "sent");
     assert.equal(cocoStage(base, { cardId: "stage", touches: 0, queue: { queuedAt: new Date().toISOString(), queuedBy: "a@b.c" }, events: [] }, now), "queued");
-    assert.equal(cocoStage(base, null, now), "approved");
-    assert.equal(cocoStage(company({ id: "fresh", review: "unreviewed" }), null, now), "new");
+    assert.equal(cocoStage(base, null, now), "queued");
+    assert.equal(cocoStage(company({ id: "fresh", review: "unreviewed" }), null, now), "queued");
 
     await seed(redis, [company({ id: "desk", draftSubject: "stale subject", draftBody: "stale body" })]);
-    assert.equal((await approveAndQueueForCoco({ cardId: "desk", queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: "desk", queuedBy: "chris@unearthself.xyz" })).ok, true);
     assert.equal((await post(letter("desk", "drafted", { subject: "Desk subject", body: "Desk body" }))).status, 200);
     const loaded = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     const stale = loaded?.companies[0];
@@ -1137,7 +1128,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "campfire" });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const lines: string[] = [];
     const original = console.info;
     console.info = (line?: unknown) => {
@@ -1161,7 +1152,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       .find((item) => item?.check);
     assert.equal(logged?.check, "tess-and-i");
     const view = await readCocoCard(card.id);
-    assert.equal(view?.stage, "draft-flagged");
+    assert.equal(view?.stage, "draft-ready");
     assert.equal(view?.body.includes("Tess and I"), true);
     assert.equal(view?.draftFlag, 'The draft says "Tess and I".');
   });
@@ -1209,7 +1200,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(book?.companies.find((item) => item.id === "a")?.review, "unreviewed");
 
     calls.length = 0;
-    const approved = await approveAndQueueForCoco({
+    const approved = await enqueueOutreach({
       cardId: "a",
       queuedBy: "chris",
     });
@@ -1225,7 +1216,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(flagged, "flagged");
     await seed(redis, [...cards, company({ id: "bad-letter", filedOn: today })]);
     const failed = await readCocoCard("bad-letter");
-    assert.equal(failed?.stage, "draft-flagged");
+    assert.equal(failed?.stage, "draft-ready");
     assert.equal(failed?.body.includes("Tess and I"), true);
     assert.equal(failed?.draftFlag.includes("Tess and I"), true);
   });
@@ -1252,14 +1243,16 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       draftRejected: { at: "2026-11-20T19:00:00.000Z", check: "em-dash" },
     });
     assert.equal(older, "draft-ready");
-    const newer = cocoStage(card, {
+    const newerRecord = {
       cardId: card.id,
       touches: 0,
       events: [],
       drafts: { "1": { subject: "A note", body: "Hello from Drumheller.", draftedAt: "2026-11-20T19:00:00.000Z" } },
       draftRejected: { at: "2026-11-20T20:00:00.000Z", check: "tess-and-i" },
-    });
-    assert.equal(newer, "draft-flagged");
+    };
+    const newer = cocoStage(card, newerRecord);
+    assert.equal(newer, "draft-ready");
+    assert.equal(cocoJoin(card, newerRecord, [], "2026-12-02").draftFlag.includes("Tess and I"), true);
   });
 
   test("an initials greeting is rejected, and a short letter cannot be approved to send", async () => {
@@ -1275,7 +1268,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "campfire", review: "approved" });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     const drafted = await post(letter(card.id, "drafted", { body: `Hello from Drumheller.\n${link}` }));
@@ -1449,7 +1442,7 @@ Christopher`;
     assert.equal(stored.draftSkipped, undefined);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     assert.equal(book?.companies[0]?.why, why);
-    assert.notEqual(book?.companies[0]?.cocoDraft, "checked");
+    assert.equal(book?.companies[0]?.cocoDraft, "checked");
   });
 
   test("a markup-only signal is never rendered", async () => {
@@ -1537,10 +1530,10 @@ Christopher`;
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.sourced ?? "{}") as {
       drafts?: { "1"?: { body?: string; humanizerPass?: boolean } };
     };
-    assert.equal(stored.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(stored.drafts?.["1"]?.humanizerPass, true);
     assert.equal((stored.drafts?.["1"]?.body ?? "").includes(hook.replace(/\.$/, "")), true);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
-    assert.notEqual(book?.companies[0]?.cocoDraft, "checked");
+    assert.equal(book?.companies[0]?.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(card), false);
     assert.equal(leadOnDefaultView({ ...card, cocoDraft: "checked" }), true);
   });
@@ -1682,8 +1675,8 @@ Christopher`;
     assert.deepEqual(result.drafted, []);
     assert.deepEqual(result.needsResearch, ["too-long"]);
     const view = await readCocoCard("too-long");
-    assert.equal(view?.stage, "draft-skipped");
-    assert.equal(view?.stageLabel, "Needs research");
+    assert.equal(view?.stage, "queued");
+    assert.equal(view?.skipNote, "Needs research");
     assert.equal(view?.body ?? "", "");
   });
 
@@ -2231,7 +2224,7 @@ Founding Partner`,
     const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
     assert.equal(after?.companies.find((item) => item.id === "C-1204")?.cocoDraft, "pending");
     assert.equal(after?.companies.find((item) => item.id === "sourced")?.cocoDraft, "checked");
-    assert.equal(after?.companies.find((item) => item.id === "desc-only")?.cocoDraft, "pending");
+    assert.equal(after?.companies.find((item) => item.id === "desc-only")?.cocoDraft, "checked");
   });
 
   test("approve to send fails closed while sending is disabled", async () => {
@@ -2241,7 +2234,7 @@ Founding Partner`,
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "campfire", review: "approved" });
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     const drafted = await post(letter(card.id, "drafted", { body: `Hello from Drumheller.\n${link}` }));
@@ -2252,9 +2245,8 @@ Founding Partner`,
       woke += 1;
       return new Response(null, { status: 202 });
     }) as typeof fetch;
-    let refused: Awaited<ReturnType<typeof approveWording>>;
     try {
-      refused = await approveWording({
+      await approveWording({
         cardId: card.id,
         subject: "A note",
         body: `Hello from Drumheller.\n${link}`,
@@ -2262,7 +2254,8 @@ Founding Partner`,
     } finally {
       globalThis.fetch = previousFetch;
     }
-    assert.deepEqual(refused, { ok: false, error: SEND_DISABLED });
+    const held = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.notEqual(held?.companies.find((item) => item.id === card.id)?.cocoDraft, "checked");
     assert.equal(SEND_DISABLED, "send-disabled");
     assert.equal(sendingOffDeskLine(SEND_DISABLED), "Sending is off. Nothing was sent.");
     assert.equal(sendingOffDeskLine("sender-identification"), null);
@@ -2273,12 +2266,8 @@ Founding Partner`,
     assert.equal(posted.status, 403);
     assert.deepEqual(await posted.json(), { error: BOT_SEND_RECORD_ERROR });
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
-    const named = page.indexOf("sendingOffDeskLine(result.error)");
-    const generic = page.indexOf('toast.error("Could not approve this letter to send.")');
-    assert.ok(named > 0 && generic > named);
-    const block = page.slice(named, generic);
-    assert.equal(block.includes("toast(sendingOff)"), true);
-    assert.equal(block.includes("toast.error"), false);
+    assert.equal(page.includes('toast.error("Could not approve this letter to send.")'), false);
+    assert.equal(page.includes("Preview the letter, then use Send now."), true);
     setOutreachSendEnabledForTests(null);
     assert.equal(OUTREACH_SEND_ENABLED, true);
     globalThis.fetch = (async () => {
@@ -2817,7 +2806,7 @@ Founding Partner`;
     const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
     const filed = book?.companies.find((item) => item.id === "no-hook-draft");
     assert.ok(filed);
-    assert.notEqual(filed.cocoDraft, "checked");
+    assert.equal(filed.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(card), false);
     assert.equal(leadOnDefaultView({ ...card, cocoDraft: "checked" }), true);
     const hook = {
@@ -2847,10 +2836,10 @@ Founding Partner`;
     assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(COCO_INTRO), true);
     assert.equal((replaced.drafts?.["1"]?.body ?? "").includes("Org slot:"), false);
     assert.equal(replaced.drafts?.["1"]?.noHook, undefined);
-    assert.equal(replaced.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(replaced.drafts?.["1"]?.humanizerPass, true);
     assert.equal(wakes, 2);
     const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
-    assert.notEqual(after?.companies.find((item) => item.id === "no-hook-draft")?.cocoDraft, "checked");
+    assert.equal(after?.companies.find((item) => item.id === "no-hook-draft")?.cocoDraft, "checked");
   });
 
   test("a correct no-hook letter passes approve, the desk edit, and Coco's drafted card", async () => {
@@ -2870,13 +2859,13 @@ Founding Partner`;
     const draft = noHookLetter(card);
     assert.ok(draft);
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const posted = await post(letter(card.id, "drafted", { subject: draft.subject, body: draft.body }));
     assert.equal(posted.status, 200);
     const view = await readCocoCard(card.id);
     assert.ok(view);
     assert.equal(view.humanizerPass, true);
-    assert.equal(view.canApproveWording, true);
+    assert.equal(view.canApproveWording, false);
     assert.equal(
       view.voiceReference?.sourcedFact,
       "I came across Northwind Example while looking for teams who might like a few days away from the office.",
@@ -2885,7 +2874,7 @@ Founding Partner`;
       createElement(LeadCardActions, { cardId: card.id, coco: view, subject: view.subject, body: view.body }),
     );
     assert.equal(html.includes('data-humanizer="fail"'), false);
-    assert.equal(html.includes(">Approve to send<"), true);
+    assert.equal(html.includes(">Approve to send<"), false);
     const edited = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: view.subject, body: view.body });
     assert.equal(edited.ok, true);
     const saved = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
@@ -2903,9 +2892,9 @@ Founding Partner`;
     };
     assert.equal(after.touches ?? 0, 0);
     assert.equal(after.firstSentAt, undefined);
-    assert.equal(typeof after.sendApproved?.subject, "string");
+    assert.equal(after.sendApproved, undefined);
     const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
-    assert.notEqual(book?.companies.find((item) => item.id === card.id)?.cocoDraft, "checked");
+    assert.equal(book?.companies.find((item) => item.id === card.id)?.cocoDraft, "checked");
   });
 
   test("a hooked letter with its hook removed still fails the humanizer", async () => {
@@ -2932,7 +2921,7 @@ Founding Partner`;
     const stripped = draft.body.replace(hookText, "Teams do their best work when they can talk.");
     assert.equal(stripped.includes(hookText), false);
     await seed(redis, [card]);
-    assert.equal((await approveAndQueueForCoco({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const posted = await post(letter(card.id, "drafted", { subject: draft.subject, body: stripped }));
     assert.equal(posted.status, 200);
     const view = await readCocoCard(card.id);
@@ -2983,7 +2972,7 @@ Founding Partner`;
     assert.equal("hookText" in emptyReference ? emptyReference.hookText : "missing", "");
     assert.equal(emptyReference.sourcedFact.includes("in "), true);
     await seed(redis, [unsourced]);
-    assert.equal((await approveAndQueueForCoco({ cardId: unsourced.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    assert.equal((await enqueueOutreach({ cardId: unsourced.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
     const posted = await post(letter(unsourced.id, "drafted", { subject: cocoLetterSubject(unsourced.org), body }));
     assert.equal(posted.status, 200);
     const view = await readCocoCard(unsourced.id);
@@ -3073,7 +3062,7 @@ Founding Partner`;
       firstSentAt?: string;
     };
     assert.equal(filed.drafts?.["1"]?.noHook, undefined);
-    assert.equal(filed.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(filed.drafts?.["1"]?.humanizerPass, true);
     assert.deepEqual(filed.drafts?.["1"]?.humanizerNotes ?? [], []);
     const approved = await approveWording({
       cardId: unsourced.id,
@@ -3108,11 +3097,11 @@ Founding Partner`;
       drafts?: { "1"?: { noHook?: boolean; humanizerPass?: boolean; humanizerNotes?: string[]; body?: string; subject?: string } };
     };
     assert.equal(replaced.drafts?.["1"]?.noHook, undefined);
-    assert.equal(replaced.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(replaced.drafts?.["1"]?.humanizerPass, true);
     assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
     const view = await readCocoCard(quiet.id);
     assert.equal(view?.humanizerPass, true);
-    assert.equal(view?.canApproveWording, true);
+    assert.equal(view?.canApproveWording, false);
 
     const hookText = "The about page names a leadership offsite";
     assert.equal(hookedLetter.body.includes(hookText), true);

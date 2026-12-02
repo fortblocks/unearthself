@@ -853,7 +853,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       cards: { id: string; country: string; region: string; unsubscribeUrl: string | null; email?: string }[];
       skipped: Record<string, number>;
     };
-    assert.equal(first.total, 2);
+    assert.equal(first.total, 4);
     assert.equal(first.cards[0]?.id, "ready-high");
     assert.equal(first.cards[0]?.country, "");
     assert.equal(first.cards[0]?.region, "");
@@ -862,7 +862,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const second = (await (await read(`/api/hunter/read?view=qualifying&limit=1&cursor=${first.nextCursor}`)).json()) as {
       cards: { id: string; country: string; region: string }[];
     };
-    assert.equal(second.cards[0]?.id, "ready-low");
+    assert.equal(second.cards[0]?.id, "sent-card");
     assert.equal(second.cards[0]?.country, "Canada");
     assert.equal(second.cards[0]?.region, "Alberta");
     const all = (await (await read("/api/hunter/read?view=qualifying&limit=50")).json()) as {
@@ -870,11 +870,12 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       skipped: Record<string, number>;
     };
     const ids = all.cards.map((item) => item.id);
-    for (const id of ["not-ready", "unreviewed", "piped", "blocked", "quiet", "stale", "unverified", "mx", "blank", "bounced-mail"]) {
+    for (const id of ["not-ready", "piped", "blocked", "quiet", "stale", "unverified", "mx", "blank", "bounced-mail"]) {
       assert.equal(ids.includes(id), false, id);
     }
+    assert.equal(ids.includes("unreviewed"), true);
     assert.ok(all.skipped["contact-ready"] >= 1);
-    assert.ok(all.skipped.review >= 1);
+    assert.equal(all.skipped.review, 0);
     assert.ok(all.skipped.pipeline >= 1);
     assert.ok(all.skipped["do-not-contact"] >= 1);
     assert.ok(all.skipped["no-unsolicited"] >= 1);

@@ -49,13 +49,13 @@ export const addDoNotContact = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
-export const approveAndQueueForCoco = createServerFn({ method: "POST" })
-  .validator((data: { cardId: string; rewrite?: boolean }) => data)
+export const redraftFlaggedDraft = createServerFn({ method: "POST" })
+  .validator((data: { cardId: string }) => data)
   .handler(async ({ data }) => {
     const { requireStaffSession } = await import("@/lib/staff-session");
-    const { approveAndQueueForCoco: queueForCoco } = await import("@/lib/hunter-outreach");
+    const { redraftFlaggedDraft: redraft } = await import("@/lib/hunter-outreach");
     const session = await requireStaffSession();
-    return queueForCoco({ cardId: data.cardId, queuedBy: session.email, rewrite: data.rewrite === true });
+    return redraft({ cardId: data.cardId, queuedBy: session.email });
   });
 
 export const saveCocoDraftEdit = createServerFn({ method: "POST" })
@@ -65,15 +65,6 @@ export const saveCocoDraftEdit = createServerFn({ method: "POST" })
     const { saveCocoDraftEdit: saveDraftEdit } = await import("@/lib/hunter-outreach");
     await requireStaffSession();
     return saveDraftEdit(data);
-  });
-
-export const approveWording = createServerFn({ method: "POST" })
-  .validator((data: { cardId: string; subject: string; body: string }) => data)
-  .handler(async ({ data }) => {
-    const { requireStaffSession } = await import("@/lib/staff-session");
-    const { approveWording: approveCardWording } = await import("@/lib/hunter-outreach");
-    await requireStaffSession();
-    return approveCardWording(data);
   });
 
 export const withdrawWording = createServerFn({ method: "POST" })
