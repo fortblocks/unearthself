@@ -403,10 +403,10 @@ const OUTREACH_SITE_URL = "https://www.unearthself.xyz/";
 export const OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER = "[SENDER IDENTIFICATION PENDING LEGAL]";
 
 /**
- * Separate from the wording. Off until Legal re-checks the rendered samples and Chris gives a separate go.
- * Approve to send and a send_approved event fail closed while this is false.
+ * Separate from the wording. Sending is on.
+ * Each send still needs a staff press of Approve to send and passes every gate in assessOutreachSend.
  */
-export const OUTREACH_SEND_ENABLED = false;
+export const OUTREACH_SEND_ENABLED = true;
 
 /** Used only for choice B. Empty, and unused while the choice is A. */
 export const UNEARTH_FROM_ADDRESS = "";

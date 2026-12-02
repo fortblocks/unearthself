@@ -416,7 +416,7 @@ describe("morning coco rewake", { concurrency: 1 }, () => {
   test("the cron uses the existing Coco wake and does not send", () => {
     assert.equal(predraftWakeTarget().wake, wakeCocoDraft);
     assert.equal(predraftWakeTarget().name, "coco");
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     // The re-wake does not send and does not change this switch. Live is the mode on main.
     assert.equal(HUMAN_SEND_MODE, "live");
     const root = fileURLToPath(new URL("..", import.meta.url));

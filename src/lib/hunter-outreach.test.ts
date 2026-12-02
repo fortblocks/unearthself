@@ -449,7 +449,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(draftRecord.events.some((event) => event.type === "drafting"), true);
     assert.equal(draftRecord.events.some((event) => event.type === "drafted"), true);
     assert.equal(draftRecord.drafts?.["1"]?.subject, "A short note");
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUMAN_SEND_MODE, "live");
   });
 
@@ -1174,7 +1174,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(unsubscribePlain(link, "B").includes(business), false);
     assert.equal(unsubscribeHtml(link, "B").includes(business), false);
     assert.equal(outreachSendFromAddress("A"), "chris@badlandsbootcamp.com");
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     const sample = renderLegalReviewSample(link);
     assert.equal(sample.html.includes(html), true);
     assert.equal(sample.text.includes(text), true);

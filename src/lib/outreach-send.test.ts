@@ -16,8 +16,10 @@ import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import {
   HUNTER_OUTREACH_KEY,
   OUTREACH_SEND_ENABLED,
+  OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   OUTREACH_SOLICITATION_LINE,
   composeLetterWithFooter,
+  outreachFooterError,
   unsubscribeUrl,
   withOutreachFooter,
 } from "./hunter-outreach.ts";
@@ -278,25 +280,29 @@ describe("human outreach send", { concurrency: 1 }, () => {
     }
   });
 
-  test("the human send mode is live, and the old send flag and card target stay", () => {
+  test("the human send mode is live, sending is on, and the card target stays", () => {
     assert.equal(HUMAN_SEND_MODE, "live");
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     assert.equal(HUMAN_SEND_DAILY_CAP, 48);
     assert.equal(resetMayTouch(HUMAN_SEND_LOG_KEY), false);
     assert.equal(HUMAN_SEND_FROM, "Christopher Mair <chris@badlandsbootcamp.com>");
   });
 
-  test("the footer is appended while sending is off, and a client footer is ignored", async () => {
+  test("the footer is stored when sending is on, a sender placeholder still refuses, and a client footer is ignored", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "footer-card" });
     const letter = passingLetter(card);
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
-    assert.equal(withOutreachFooter(letter.body, link), null);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     const composed = composeLetterWithFooter(letter.body, link);
     assert.ok(composed);
+    assert.equal(withOutreachFooter(letter.body, link), composed);
+    const planted = `${letter.body}\n${OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER}`;
+    assert.equal(outreachFooterError(planted), "sender-identification");
+    assert.equal(withOutreachFooter(planted, link), null);
     assert.equal(composed.includes(OUTREACH_SOLICITATION_LINE), true);
     const dirty = `${letter.body}\n\nDon't want these emails? CLIENT-FOOTER keep this out\n${link}`;
     await seed(redis, card, dirty, letter.subject);

@@ -208,7 +208,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
   });
 
   test("a needs-research card with a verified contact wakes Archer, and one without is unchanged", async () => {
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     assert.equal(PREDRAFT_LOOKBACK_DAYS, 7);
     assert.equal(predraftWakeTarget().name, "coco");
@@ -558,7 +558,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
   });
 
   test("an Archer noFact post files the approved no-hook letter and does not send", async () => {
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     const redis = use(memoryRedis());
     const quiet = company({ id: "quiet", filedOn: TODAY, buyerName: "Ada North", industry: "energy" });
     await seed(redis, [quiet]);

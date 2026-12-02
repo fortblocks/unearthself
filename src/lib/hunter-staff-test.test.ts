@@ -247,7 +247,7 @@ describe("staff test card", { concurrency: 1 }, () => {
     assert.equal(stored.email, "staff-test@example.com");
     assert.equal(saved?.companies.some((company) => company.id === real.id), true);
     assert.deepEqual(await redis.get(HUNTER_KEY), hunter);
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
 
     const page = await handleUnsubscribe(new Request(created.unsubscribeUrl, { method: "POST" }));
     assert.equal(page.status, 200);

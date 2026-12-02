@@ -2279,7 +2279,8 @@ Founding Partner`,
     const block = page.slice(named, generic);
     assert.equal(block.includes("toast(sendingOff)"), true);
     assert.equal(block.includes("toast.error"), false);
-    setOutreachSendEnabledForTests(true);
+    setOutreachSendEnabledForTests(null);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     globalThis.fetch = (async () => {
       woke += 1;
       return new Response(null, { status: 202 });
@@ -2344,7 +2345,7 @@ Founding Partner`;
       "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in the Canadian Badlands near Drumheller, Alberta.",
     );
     assert.equal(cocoLetterSubject("Northwind Example"), "A different room for the Northwind Example team");
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     const base = {
       org: "Northwind Example",
