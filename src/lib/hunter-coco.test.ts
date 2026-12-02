@@ -2383,7 +2383,7 @@ Founding Partner`;
     const longName = company({
       ...base,
       id: "approved-long",
-      org: "Acme Holdings International Ltd.",
+      org: "Acme Holdings International Limited",
       buyerName: "Ada North",
       industry: "other",
       apolloIndustry: "",
@@ -2406,7 +2406,7 @@ Founding Partner`;
     assert.equal(hello.body, expectedNoHookBody("Hello,", "Northwind Example"));
     assert.equal(same.body, hi.body);
     assert.equal(titledLetter.body, hi.body);
-    assert.equal(longLetter.body, expectedNoHookBody("Hi Ada,", "Acme Holdings International Ltd."));
+    assert.equal(longLetter.body, expectedNoHookBody("Hi Ada,", "Acme Holdings International Limited"));
     assert.equal(hi.body.includes(COCO_INTRO), false);
     assert.equal(hi.body.includes("company_reason"), false);
     assert.equal(hi.body.includes("People Lead"), false);
