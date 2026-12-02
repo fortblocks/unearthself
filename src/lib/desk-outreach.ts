@@ -4,7 +4,6 @@
  * This file does not call a mail host. sendOutreachNow is the only caller of sendRaw.
  */
 
-import { createServerFn } from "@tanstack/react-start";
 import { getChrisGmailSender } from "./google-gmail-sender.ts";
 import { verifyGoogleCsrf } from "./google-oauth.ts";
 import { readOutreachRecord } from "./hunter-outreach.ts";
@@ -112,17 +111,3 @@ export async function runSendDeskOutreach(input: {
   const record = redis ? await readOutreachRecord(redis, input.cardId) : null;
   return { ...result, sentAt: record?.lastSentAt ?? "" };
 }
-
-export const previewDeskOutreach = createServerFn({ method: "POST" })
-  .validator((data: { cardId?: string }) => ({
-    cardId: typeof data?.cardId === "string" ? data.cardId : "",
-  }))
-  .handler(async ({ data }) => runPreviewDeskOutreach(data.cardId));
-
-export const sendDeskOutreach = createServerFn({ method: "POST" })
-  .validator((data: { cardId?: string; contentHash?: string; csrfToken?: string }) => ({
-    cardId: typeof data?.cardId === "string" ? data.cardId : "",
-    contentHash: typeof data?.contentHash === "string" ? data.contentHash : "",
-    csrfToken: typeof data?.csrfToken === "string" ? data.csrfToken : "",
-  }))
-  .handler(async ({ data }) => runSendDeskOutreach(data));

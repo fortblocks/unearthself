@@ -11,22 +11,17 @@ export interface SharePayload {
 
 export function encodeSharePayload(payload: SharePayload): string {
   const json = JSON.stringify(payload);
-  if (typeof window !== "undefined") {
-    return btoa(unescape(encodeURIComponent(json)))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-  }
-  return Buffer.from(json, "utf8").toString("base64url");
+  return btoa(unescape(encodeURIComponent(json)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 export function decodeSharePayload(token: string): SharePayload | null {
   try {
-    const padded = token.replace(/-/g, "+").replace(/_/g, "/");
-    const json =
-      typeof window !== "undefined"
-        ? decodeURIComponent(escape(atob(padded)))
-        : Buffer.from(token, "base64url").toString("utf8");
+    const normalized = token.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    const json = decodeURIComponent(escape(atob(padded)));
     const data = JSON.parse(json) as SharePayload;
     if (data.v !== 1 || !Array.isArray(data.days)) return null;
     return data;

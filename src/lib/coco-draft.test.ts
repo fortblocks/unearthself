@@ -10,8 +10,8 @@ import {
   hasCompletedCocoDraft,
   leadOnDefaultView,
   leadWaitingOnCoco,
-  setCocoDraftStatus,
 } from "./coco-draft.ts";
+import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { handleOutreach, HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord } from "./hunter-outreach.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { applyReviewExpiry } from "./hunter-phase.ts";

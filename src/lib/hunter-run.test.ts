@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LEADS_KEY, emptyBook, useRedisClientForTests } from "./leads-book.ts";
 import { HUNTER_ALARM_KEY, HUNTER_DNC_KEY, HUNTER_RUN_OPEN_KEY } from "./hunter-config.ts";
-import { useBuyerJudgeForTests } from "./buyer-judgment.ts";
+import { useBuyerJudgeForTests } from "./buyer-judgment-server.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import { hunterBotsTodayLine } from "./hunter-cap.ts";
 import { HUNTER_RUNS_KEY, hunterRunEntry } from "./hunter-runs.ts";

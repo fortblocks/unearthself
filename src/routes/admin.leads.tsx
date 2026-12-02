@@ -18,21 +18,26 @@ import {
   emptyCoco,
   LeadCardActions,
 } from "@/lib/lead-card-view";
-import { sendingOffDeskLine, type CocoJoin } from "@/lib/hunter-outreach";
+import type { CocoJoin } from "@/lib/hunter-outreach";
+import { sendingOffDeskLine } from "@/lib/outreach-desk";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
   morningCompanies,
   readLocalCompanies,
   type MorningBatch,
-} from "@/lib/leads-book";
+} from "@/lib/leads-desk";
 import { getLeadsBook, importLeadsCompanies, saveLeadsCompany, setLeadsMorningCount } from "@/lib/leads-api";
-import { leadIsArchived } from "@/lib/lead-archive";
-import { getChrisGmailDeskStatus, type ChrisGmailDeskStatus } from "@/lib/chris-gmail-desk";
-import { previewDeskOutreach, sendDeskOutreach } from "@/lib/desk-outreach";
-import { issueChrisGmailCsrf } from "@/lib/google-gmail-sender";
+import { leadIsArchived } from "@/lib/lead-list";
+import {
+  getChrisGmailDeskStatus,
+  issueChrisGmailCsrf,
+  previewDeskOutreach,
+  sendDeskOutreach,
+  type ChrisGmailDeskStatus,
+} from "@/lib/desk-gmail";
 import { addDoNotContact, approveAndQueueForCoco, approveWording, getCocoCard, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
-import { cardSource } from "@/lib/leads-hunter";
+import { cardSource } from "@/lib/card-source";
 import { isContactReady } from "@/lib/hunter-cap";
 import { countExpiredBook } from "@/lib/expired-book";
 import { ExpiredBookCounts } from "@/lib/expired-book-view";

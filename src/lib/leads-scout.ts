@@ -6,7 +6,8 @@
  */
 
 import { isPhaseOneCompany } from "../data/hunter-profile.ts";
-import { isClearBuyer, judgeBuyerFit } from "./buyer-judgment.ts";
+import { isClearBuyer } from "./buyer-judgment.ts";
+import { judgeBuyerFit } from "./buyer-judgment-server.ts";
 import { assignEnrichment, countContactReadyGain } from "./hunter-cap.ts";
 import { markPublicContact } from "./apollo.ts";
 import { loadBook, saveBook } from "./leads-book.ts";

@@ -4,7 +4,6 @@
  * The access token is closed over for sendRaw and is not a property of the sender.
  */
 
-import { createServerFn } from "@tanstack/react-start";
 import type { GmailSender } from "./gmail-sender.ts";
 import { getRedisClient } from "./leads-book.ts";
 import {
@@ -20,8 +19,6 @@ import {
   revokeGoogleAccessToken,
   verifyGoogleCsrf,
 } from "./google-oauth.ts";
-
-export { googleCsrfOriginAllowed, issueChrisGmailCsrf, issueGoogleCsrfToken, verifyGoogleCsrf } from "./google-oauth.ts";
 
 const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 
@@ -122,9 +119,3 @@ export async function runDisconnectChrisGmail(data: { csrfToken: string }): Prom
   console.info(JSON.stringify({ googleOauth: "disconnected" }));
   return { ok: true };
 }
-
-export const disconnectChrisGmail = createServerFn({ method: "POST" })
-  .validator((data: { csrfToken?: string }) => ({
-    csrfToken: typeof data?.csrfToken === "string" ? data.csrfToken : "",
-  }))
-  .handler(async ({ data }) => runDisconnectChrisGmail(data));

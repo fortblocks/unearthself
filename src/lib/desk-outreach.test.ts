@@ -5,11 +5,8 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { SignJWT } from "jose";
 import { cocoLetter } from "./coco-letter.ts";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
-import {
-  chrisGmailConnectedLabel,
-  edmontonClock,
-  readChrisGmailDeskStatus,
-} from "./chris-gmail-desk.ts";
+import { chrisGmailConnectedLabel, edmontonClock } from "./chris-gmail-desk.ts";
+import { readChrisGmailDeskStatus } from "./chris-gmail-desk-server.ts";
 import { RECONNECT_GOOGLE, runPreviewDeskOutreach, runSendDeskOutreach } from "./desk-outreach.ts";
 import {
   CHRIS_GMAIL_ACCOUNT,

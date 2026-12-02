@@ -6,6 +6,7 @@
  */
 
 import { cocoDraftBlocksBacklog } from "./coco-draft.ts";
+import { leadIsArchived } from "./lead-list.ts";
 import { COCO_PREDRAFT_BY, readOutreachMap, type OutreachRecord } from "./hunter-outreach.ts";
 import type { Company } from "./lead-score.ts";
 import { edmontonToday } from "./lead-score.ts";
@@ -50,14 +51,7 @@ export function isArchiveBackupKey(key: string) {
 }
 
 /** Expired-unreviewed and skipped stay out of the working lists until the Archived toggle is on. */
-export function leadIsArchived(company: { review?: string | null }) {
-  return company.review === "expired-unreviewed" || company.review === "skipped";
-}
-
-export function companiesForLeadLists<T extends { review?: string | null }>(companies: readonly T[], showArchived: boolean): T[] {
-  if (showArchived) return [...companies];
-  return companies.filter((company) => !leadIsArchived(company));
-}
+export { companiesForLeadLists, leadIsArchived } from "./lead-list.ts";
 
 /** Filed date, or the nightly batch date on older cards. Blank when neither is a date. */
 export function cardFiledOn(company: { filedOn?: string; scoutBatch?: string }) {

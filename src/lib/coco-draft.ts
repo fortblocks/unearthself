@@ -26,7 +26,6 @@
  */
 
 import { isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
-import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 
@@ -119,23 +118,4 @@ export function hasCompletedCocoDraft(
 /** Waiting cards are not expired backlog and must not keep the alarm ringing. */
 export function cocoDraftBlocksBacklog(company: { cocoDraft?: string | null }) {
   return company.cocoDraft === "pending" || company.cocoDraft === "drafted";
-}
-
-export async function setCocoDraftStatus(cardId: string, next: CocoDraftStatus) {
-  const redis = await getRedisClient();
-  if (!redis || !cardId) return;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const fresh = await loadBook();
-    if (fresh.storage !== "redis") return;
-    const current = fresh.book.companies.find((company) => company.id === cardId);
-    if (!current) return;
-    const status = advanceCocoDraft(current.cocoDraft, next);
-    if (status === current.cocoDraft) return;
-    const companies = fresh.book.companies.map((company) => (company.id === cardId ? { ...company, cocoDraft: status } : company));
-    await saveBook({ ...fresh.book, companies });
-    const check = await loadBook();
-    const after = check.book.companies.find((company) => company.id === cardId);
-    if (!after || after.cocoDraft === status) return;
-    if (next === "pending" && (after.cocoDraft === "drafted" || after.cocoDraft === "checked")) return;
-  }
 }

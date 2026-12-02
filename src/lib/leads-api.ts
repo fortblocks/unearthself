@@ -1,33 +1,29 @@
+/**
+ * Client-safe leads server functions.
+ * Top level imports nothing Node-only. Handlers load the server modules.
+ */
+
 import { createServerFn } from "@tanstack/react-start";
-import { cocoWebhookEnv, readCocoWakeFailures } from "@/lib/coco-wake";
-import {
-  clampMorningCount,
-  DRAFT_REVISION,
-  loadBook,
-  saveBook,
-  upsertCompany,
-  type LeadsBook,
-} from "@/lib/leads-book";
-import { readCocoDesk, type CocoJoin } from "@/lib/hunter-outreach";
-import { requireStaffSession } from "@/lib/staff-session";
+import type { CocoJoin } from "@/lib/hunter-outreach";
+import type { LeadsBook } from "@/lib/leads-book";
 import type { Company } from "@/lib/lead-score";
 
 export type LeadsLoad =
   | { storage: "redis"; book: LeadsBook; coco: Record<string, CocoJoin>; wakeFailures: number; webhookReady: boolean }
   | { storage: "browser"; book: null; coco: Record<string, CocoJoin>; wakeFailures: number; webhookReady: boolean };
 
-async function wakeReport() {
+export const getLeadsBook = createServerFn({ method: "GET" }).handler(async (): Promise<LeadsLoad> => {
+  const { requireStaffSession } = await import("@/lib/staff-session");
+  const { loadBook } = await import("@/lib/leads-book");
+  const { readCocoDesk } = await import("@/lib/hunter-outreach");
+  const { cocoWebhookEnv, readCocoWakeFailures } = await import("@/lib/coco-wake");
+  await requireStaffSession();
+  const loaded = await loadBook();
   const [wakeFailures, webhook] = await Promise.all([
     readCocoWakeFailures().catch(() => 0),
     Promise.resolve(cocoWebhookEnv()),
   ]);
-  return { wakeFailures, webhookReady: webhook.ready };
-}
-
-export const getLeadsBook = createServerFn({ method: "GET" }).handler(async (): Promise<LeadsLoad> => {
-  await requireStaffSession();
-  const loaded = await loadBook();
-  const wake = await wakeReport();
+  const wake = { wakeFailures, webhookReady: webhook.ready };
   if (loaded.storage === "browser") return { storage: "browser", book: null, coco: {}, ...wake };
   let coco: Record<string, CocoJoin> = {};
   try {
@@ -41,6 +37,8 @@ export const getLeadsBook = createServerFn({ method: "GET" }).handler(async (): 
 export const importLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[] }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
+    const { requireStaffSession } = await import("@/lib/staff-session");
+    const { loadBook, saveBook } = await import("@/lib/leads-book");
     await requireStaffSession();
     const loaded = await loadBook();
     if (loaded.storage !== "redis") throw new Error("Redis is not configured");
@@ -53,6 +51,8 @@ export const importLeadsCompanies = createServerFn({ method: "POST" })
 export const setLeadsMorningCount = createServerFn({ method: "POST" })
   .validator((data: { morningCount: number }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
+    const { requireStaffSession } = await import("@/lib/staff-session");
+    const { clampMorningCount, loadBook, saveBook } = await import("@/lib/leads-book");
     await requireStaffSession();
     const loaded = await loadBook();
     if (loaded.storage !== "redis") throw new Error("Redis is not configured");
@@ -64,6 +64,8 @@ export const setLeadsMorningCount = createServerFn({ method: "POST" })
 export const replaceLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[]; draftRevision?: number }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
+    const { requireStaffSession } = await import("@/lib/staff-session");
+    const { DRAFT_REVISION, loadBook, saveBook } = await import("@/lib/leads-book");
     await requireStaffSession();
     const loaded = await loadBook();
     if (loaded.storage !== "redis") throw new Error("Redis is not configured");
@@ -79,6 +81,8 @@ export const replaceLeadsCompanies = createServerFn({ method: "POST" })
 export const saveLeadsCompany = createServerFn({ method: "POST" })
   .validator((data: { company: Company; draftRevision?: number }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
+    const { requireStaffSession } = await import("@/lib/staff-session");
+    const { DRAFT_REVISION, loadBook, saveBook, upsertCompany } = await import("@/lib/leads-book");
     await requireStaffSession();
     const loaded = await loadBook();
     if (loaded.storage !== "redis") throw new Error("Redis is not configured");

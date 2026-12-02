@@ -36,7 +36,8 @@ import {
   type CampaignState,
   type OutcomeRow,
 } from "./hunter-campaign.ts";
-import { buyerCheckInput, isClearBuyer, isStoredJudgment, judgeBuyerFit, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
+import { buyerCheckInput, isClearBuyer, isStoredJudgment, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
+import { judgeBuyerFit } from "./buyer-judgment-server.ts";
 import {
   applyHunterWork,
   assignEnrichment,
@@ -46,6 +47,7 @@ import {
   hunterStop,
 } from "./hunter-cap.ts";
 import { appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterRunOutcome } from "./hunter-runs.ts";
+import { cardSource } from "./card-source.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import {
   asLeadCompany,
@@ -359,11 +361,7 @@ export function advanceCursor(cursor: number) {
   return (cursor + 1) % count;
 }
 
-export function cardSource(company: { source?: string; scoutBatch?: string }): "scout" | "hunter" | "hand" {
-  if (company.source === "hunter" || company.source === "scout" || company.source === "hand") return company.source;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(company.scoutBatch ?? "")) return "scout";
-  return "hand";
-}
+export { cardSource };
 
 export function travelPoints(regionId: string) {
   const region = HUNTER_REGIONS.find((item) => item.id === regionId);

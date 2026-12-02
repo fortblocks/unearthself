@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { BUYER_JUDGMENT_MODEL, BUYER_JUDGMENT_SYSTEM, buyerCheckInput, buyerJudgmentPrompt, isClearBuyer, judgeBuyerFit, parseBuyerJudgment, parseFitRating, useBuyerJudgeForTests } from "./buyer-judgment.ts";
+import { BUYER_JUDGMENT_MODEL, BUYER_JUDGMENT_SYSTEM, buyerCheckInput, buyerJudgmentPrompt, isClearBuyer, parseBuyerJudgment, parseFitRating } from "./buyer-judgment.ts";
+import { judgeBuyerFit, useBuyerJudgeForTests } from "./buyer-judgment-server.ts";
 import { addDays } from "./hunter-phase.ts";
 import { fileHunterCards, stampCard, verifyHunterDrafts, type HunterDraft } from "./leads-hunter.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
