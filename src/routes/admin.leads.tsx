@@ -7,7 +7,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDesk } from "@/lib/desk-store";
-import { deskCocoCues, leadConfirmedSent, leadOnActiveDesk, leadWaitingOnCoco } from "@/lib/coco-draft";
+import {
+  cardsStoppedWith,
+  deskCocoCues,
+  leadAsideFromActive,
+  leadConfirmedSent,
+  leadOnActiveDesk,
+  leadStoppedOnDesk,
+  leadWaitingOnCoco,
+  withDoNotContactBlock,
+} from "@/lib/coco-draft";
 import {
   cocoAwaitingDraft,
   draftPanelKind,
@@ -214,21 +223,34 @@ function LeadsPage() {
   const visible = useMemo(
     () =>
       listed.filter((company) =>
-        leadOnActiveDesk(company, deskCocoCues(cocoById[company.id]), {
-          showArchived,
-          showWaiting,
-          showSent,
-        }),
+        leadOnActiveDesk(
+          company,
+          deskCocoCues(cocoById[company.id]),
+          {
+            showArchived,
+            showWaiting,
+            showSent,
+          },
+          cocoById[company.id]?.blocked ?? [],
+        ),
       ),
     [listed, showArchived, showSent, showWaiting, cocoById],
   );
 
   const waitingCount = useMemo(
-    () => listed.filter((company) => leadWaitingOnCoco(company, deskCocoCues(cocoById[company.id]))).length,
+    () =>
+      listed.filter((company) => {
+        const blocked = cocoById[company.id]?.blocked ?? [];
+        if (leadStoppedOnDesk(company, blocked)) return false;
+        return leadWaitingOnCoco(company, deskCocoCues(cocoById[company.id]));
+      }).length,
     [listed, cocoById],
   );
 
-  const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
+  const archivedCount = useMemo(
+    () => listed.filter((company) => leadAsideFromActive(company, cocoById[company.id]?.blocked ?? [])).length,
+    [listed, cocoById],
+  );
 
   const heldNoEmail = useMemo(() => countHeldNoEmail(rows ?? []), [rows]);
 
@@ -236,10 +258,25 @@ function LeadsPage() {
     () =>
       listed.filter((company) => {
         if (leadIsArchived(company)) return false;
+        if (leadStoppedOnDesk(company, cocoById[company.id]?.blocked ?? [])) return false;
         return leadConfirmedSent(company, deskCocoCues(cocoById[company.id]));
       }).length,
     [listed, cocoById],
   );
+
+  function markStopped(id: string, scope: "person" | "company") {
+    const ids = cardsStoppedWith(useDesk.getState().companies, id, scope);
+    setCocoById((current) => {
+      let next: Record<string, CocoJoin> | null = null;
+      for (const cardId of ids) {
+        const card: CocoJoin = (next ?? current)[cardId] ?? emptyCoco();
+        const stamped: CocoJoin = withDoNotContactBlock(card);
+        if (stamped === card) continue;
+        next = { ...(next ?? current), [cardId]: stamped };
+      }
+      return next ?? current;
+    });
+  }
 
   const expiredBook = useMemo(() => (rows ? countExpiredBook(rows, today) : null), [rows, today]);
   const apolloUnverified = useMemo(() => (rows ? countApolloUnverified(rows) : null), [rows]);
@@ -497,6 +534,7 @@ function LeadsPage() {
             onCoco={(id, card) => setCocoById((current) => ({ ...current, [id]: card }))}
             onToggle={setOpenId}
             onMutate={mutate}
+            onStopped={markStopped}
           />
         )}
       </Section>
@@ -526,6 +564,7 @@ function LeadsPage() {
             onCoco={(id, card) => setCocoById((current) => ({ ...current, [id]: card }))}
             onToggle={setOpenId}
             onMutate={mutate}
+            onStopped={markStopped}
             bulk={{
               googleConnected,
               sending: bulkSending,
@@ -594,6 +633,7 @@ function CompanyList({
   onCoco,
   onToggle,
   onMutate,
+  onStopped,
   bulk,
 }: {
   rows: Array<{ company: Company; score: ReturnType<typeof scoreCompany> }>;
@@ -604,6 +644,7 @@ function CompanyList({
   onCoco: (id: string, card: CocoJoin) => void;
   onToggle: (id: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
+  onStopped: (id: string, scope: "person" | "company") => void;
   bulk?: {
     googleConnected: boolean;
     sending: boolean;
@@ -648,6 +689,7 @@ function CompanyList({
     onCoco,
     onToggle,
     onMutate,
+    onStopped,
     bulk,
     selected,
     onSelect: toggleOne,
@@ -715,6 +757,7 @@ function CompanyRow({
   onCoco,
   onToggle,
   onMutate,
+  onStopped,
   bulk,
   selected,
   onSelect,
@@ -727,6 +770,7 @@ function CompanyRow({
   onCoco: (id: string, card: CocoJoin) => void;
   onToggle: (id: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
+  onStopped: (id: string, scope: "person" | "company") => void;
   bulk?: {
     googleConnected: boolean;
     sending: boolean;
@@ -811,6 +855,7 @@ function CompanyRow({
           threads={threads.filter((thread) => thread.companyId === company.id)}
           onCoco={onCoco}
           onMutate={onMutate}
+          onStopped={(scope) => onStopped(company.id, scope)}
         />
       ) : null}
     </li>
@@ -851,6 +896,7 @@ function CompanyPanel({
   threads,
   onCoco,
   onMutate,
+  onStopped,
 }: {
   company: Company;
   coco: CocoJoin;
@@ -859,6 +905,7 @@ function CompanyPanel({
   threads: Array<{ id: string; dir: string; subject: string; at: string }>;
   onCoco: (id: string, card: CocoJoin) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
+  onStopped: (scope: "person" | "company") => void;
 }) {
   const [subject, setSubject] = useState(coco.subject);
   const [body, setBody] = useState(coco.body);
@@ -1330,7 +1377,10 @@ function CompanyPanel({
               today,
             },
           }).then(
-            () => toast(scope === "person" ? "This person will not be contacted." : "This company will not be contacted."),
+            () => {
+              onStopped(scope);
+              toast(scope === "person" ? "This person will not be contacted." : "This company will not be contacted.");
+            },
             (error: unknown) => toast.error(error instanceof Error ? error.message : "Could not save do-not-contact"),
           );
         }}

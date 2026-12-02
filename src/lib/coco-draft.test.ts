@@ -8,13 +8,18 @@ import {
   cardHasNothingSourced,
   deskCocoCues,
   hasCompletedCocoDraft,
+  cardsStoppedWith,
+  leadAsideFromActive,
   leadConfirmedSent,
   leadOnActiveDesk,
   leadOnDefaultView,
+  leadStoppedOnDesk,
   leadWaitingOnCoco,
+  withDoNotContactBlock,
 } from "./coco-draft.ts";
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { cocoLetter } from "./coco-letter.ts";
+import { cocoBlockCopy } from "./outreach-desk.ts";
 import { handleOutreach, HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord } from "./hunter-outreach.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { applyReviewExpiry } from "./hunter-phase.ts";
@@ -304,6 +309,67 @@ describe("coco draft gate", () => {
     assert.equal(page.includes('id="lead-sent"'), true);
     assert.equal(page.includes('id="lead-archived"'), true);
     assert.equal(page.includes("leadIsArchived"), true);
+  });
+
+  test("not a fit and a do-not-contact stop leave the active desk and count under Archived", () => {
+    const off = { showArchived: false, showWaiting: false, showSent: false };
+    const line = cocoBlockCopy("do-not-contact");
+    const reasons = ["wrong-size", "wrong-sector", "no-retreat-signal", "bad-contact", "duplicate", "other"] as const;
+    for (const reason of reasons) {
+      const filed = card({ id: reason, review: "skipped", skipReason: reason, cocoDraft: "checked", filedOn: TODAY });
+      assert.equal(leadAsideFromActive(filed), true);
+      assert.equal(leadOnActiveDesk(filed, {}, off), false);
+      assert.equal(leadOnActiveDesk(filed, {}, { ...off, showArchived: true }), true);
+    }
+    const notFit = card({ id: "not-fit", review: "skipped", skipReason: "wrong-size", cocoDraft: "checked", filedOn: TODAY });
+    const person = card({ id: "person", cocoDraft: "checked", email: "ada@person.example", filedOn: TODAY });
+    const company = card({ id: "company", cocoDraft: "checked", domain: "company.example", filedOn: TODAY });
+    const sibling = card({ id: "sibling", cocoDraft: "checked", domain: "company.example", filedOn: TODAY });
+    const other = card({ id: "other-co", cocoDraft: "checked", domain: "other.example", filedOn: TODAY });
+    const checked = card({ id: "checked", cocoDraft: "checked", filedOn: TODAY });
+    const lost = card({ id: "lost", pipeline: "lost", cocoDraft: "checked", filedOn: TODAY });
+    const rows = [notFit, person, company, checked];
+    const blockedFor = (company: Company) => (company.id === "person" || company.id === "company" ? [line] : []);
+    const aside = rows.filter((company) => leadAsideFromActive(company, blockedFor(company)));
+    const shown = (toggles: typeof off) =>
+      rows.filter((company) => leadOnActiveDesk(company, {}, toggles, blockedFor(company))).map((company) => company.id);
+
+    assert.equal(aside.length, 3);
+    assert.deepEqual(
+      aside.map((company) => company.id),
+      ["not-fit", "person", "company"],
+    );
+    assert.deepEqual(shown(off), ["checked"]);
+    assert.deepEqual(shown({ ...off, showArchived: true }), ["not-fit", "person", "company", "checked"]);
+    assert.deepEqual(shown({ ...off, showSent: true }), ["checked"]);
+    assert.deepEqual(shown({ ...off, showWaiting: true }), ["checked"]);
+    assert.equal(leadOnActiveDesk(person, {}, off, [line]), false);
+    assert.equal(leadOnActiveDesk(company, {}, off, [line]), false);
+    assert.equal(leadOnActiveDesk(person, {}, { ...off, showArchived: true }, [line]), true);
+    assert.equal(leadOnActiveDesk(company, {}, { ...off, showArchived: true }, [line]), true);
+    assert.equal(leadOnActiveDesk(checked, {}, off, []), true);
+    assert.equal(leadStoppedOnDesk(lost, [line]), false);
+    assert.equal(leadOnActiveDesk(lost, {}, off, [line]), true);
+    assert.equal(leadOnDefaultView(checked), true);
+    assert.equal(leadOnDefaultView(person), true);
+
+    assert.deepEqual(cardsStoppedWith([person, company, sibling, other], "person", "person"), ["person"]);
+    assert.deepEqual(cardsStoppedWith([person, company, sibling, other], "company", "company"), ["company", "sibling"]);
+    const once = withDoNotContactBlock({ blocked: [] as readonly string[] });
+    const twice = withDoNotContactBlock(once);
+    assert.deepEqual(once.blocked, [line]);
+    assert.equal(twice, once);
+
+    const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
+    const draft = readFileSync(new URL("./coco-draft.ts", import.meta.url), "utf8");
+    assert.equal(page.includes("leadAsideFromActive"), true);
+    assert.equal(page.includes("cardsStoppedWith"), true);
+    assert.equal(page.includes("onStopped(scope)"), true);
+    assert.equal(page.includes('email: scope === "person" ? company.email : ""'), true);
+    assert.equal(page.includes('reason: scope === "person" ? "dont-contact" : "unsubscribe"'), true);
+    assert.equal(page.includes('review: "skipped", skipReason: reason'), true);
+    assert.equal(page.includes('id="lead-archived"'), true);
+    assert.equal(draft.includes('return company.cocoDraft === "checked"'), true);
   });
 
   test("the staff action permanently removes no-draft cards and leaves the rest", async () => {
