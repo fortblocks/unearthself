@@ -103,8 +103,12 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval() {
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      const key = keys[0] ?? "";
+      const current = await redis.get(key);
+      if (current == null || current !== args[0]) return 0;
+      values.delete(key);
+      return 1;
     },
     async lpush() {
       return 1;

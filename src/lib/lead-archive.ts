@@ -211,8 +211,8 @@ function asBackup(raw: unknown): ArchiveBackup | null {
   return { at: row.at, today: row.today, cards };
 }
 
-async function writeMergedBook(book: LeadsBook, companies: Company[]) {
-  await saveBook({ ...book, companies });
+async function writeMergedBook(book: LeadsBook, companies: Company[], releaseArchiveIds?: readonly string[]) {
+  await saveBook({ ...book, companies }, releaseArchiveIds ? { releaseArchiveIds } : undefined);
 }
 
 export async function archiveUnreviewedBeforeToday(options?: { today?: string; now?: Date }): Promise<ArchiveResult> {
@@ -289,7 +289,7 @@ export async function restoreArchivedFromBackup(backupKey: string): Promise<Rest
     const records = await readOutreachMap(redis);
     const merged = mergeRestore(fresh.book.companies, records, backup);
     restored = merged.restored;
-    await writeMergedBook(fresh.book, merged.companies);
+    await writeMergedBook(fresh.book, merged.companies, backup.cards.map((card) => card.id));
     const check = await loadBook();
     if (check.storage !== "redis") break;
     const checkRecords = await readOutreachMap(redis);

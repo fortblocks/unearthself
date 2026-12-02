@@ -9,6 +9,7 @@ import { companyCountry, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle
 import type { ApolloOrganization } from "./apollo.ts";
 import { HUNTER_SAMPLE_FLOOR } from "./hunter-config.ts";
 import { addDays } from "./hunter-phase.ts";
+import { normalizeDomain } from "./lead-score.ts";
 
 export const HUNTER_CAMPAIGN_KEY = "unearth:hunter:campaign:v1";
 export function apolloCreditKey(month: string) {
@@ -601,6 +602,7 @@ export const FIT_SEARCH_KEYWORDS = [
 export function collectRegion(state: CampaignState, queue: CampaignQueue, known: Set<string>, limit: number): { state: CampaignState; taken: RankedCompany[] } {
   const taken: RankedCompany[] = [];
   const queued = state.queued.map((row) => ({ ...row }));
+  const seenIds = new Set(state.seenIds);
   for (const row of queued) {
     if (taken.length >= limit) break;
     const rowQueue = row.queue ?? (row.region === "us" ? "us" : "canada");
@@ -614,17 +616,69 @@ export function collectRegion(state: CampaignState, queue: CampaignQueue, known:
     if (block) {
       row.status = "dropped";
       row.inputs = [...row.inputs, block];
+      seenIds.add(row.id);
       continue;
     }
-    if (known.has(row.domain)) {
+    if (known.has(row.domain) || known.has(normalizeDomain(row.domain))) {
       row.status = "dropped";
       row.inputs = [...row.inputs, "Already on file"];
+      seenIds.add(row.id);
       continue;
     }
     row.status = "worked";
     taken.push(row);
   }
-  return { state: { ...state, queued }, taken };
+  return { state: { ...state, queued, seenIds: [...seenIds] }, taken };
+}
+
+/**
+ * The in-memory take marks a row worked so this pass does not take it twice.
+ * The saved campaign puts those rows back to queued and takes their ids out of
+ * seenIds until the book read-back contains the cards.
+ */
+export function holdFilingRows(state: CampaignState, orgIds: readonly string[]): CampaignState {
+  const hold = new Set(orgIds.filter((id) => id.trim()));
+  if (hold.size === 0) return state;
+  return {
+    ...state,
+    seenIds: state.seenIds.filter((id) => !hold.has(id)),
+    queued: state.queued.map((row) => (hold.has(row.id) && row.status === "worked" ? { ...row, status: "queued" as const } : row)),
+  };
+}
+
+export type FilingRow = { orgId: string; domain: string };
+
+/**
+ * Worked and seen only when that domain is in the book after the write.
+ * A row this run refused to file is dropped and seen, so the queue moves on.
+ * A row whose card is missing on the read-back stays queued and leaves seenIds.
+ */
+export function settleFiledRows(
+  state: CampaignState,
+  pending: readonly FilingRow[],
+  presentDomains: ReadonlySet<string>,
+  rejectedDomains: ReadonlySet<string>,
+): CampaignState {
+  const pendingIds = new Set(pending.map((row) => row.orgId));
+  const domainById = new Map(pending.map((row) => [row.orgId, normalizeDomain(row.domain)]));
+  if (pendingIds.size === 0) return state;
+  const seen = new Set(state.seenIds);
+  const queued = state.queued.map((row) => {
+    if (!pendingIds.has(row.id)) return row;
+    const domain = domainById.get(row.id) || normalizeDomain(row.domain);
+    if (domain && presentDomains.has(domain)) {
+      seen.add(row.id);
+      return row.status === "worked" ? row : { ...row, status: "worked" as const };
+    }
+    if (domain && rejectedDomains.has(domain)) {
+      seen.add(row.id);
+      const inputs = row.inputs.includes("Not filed") ? row.inputs : [...row.inputs, "Not filed"];
+      return { ...row, status: "dropped" as const, inputs };
+    }
+    seen.delete(row.id);
+    return row.status === "queued" ? row : { ...row, status: "queued" as const };
+  });
+  return { ...state, seenIds: [...seen], queued };
 }
 
 export function takeQueued(state: CampaignState, known: Set<string>, limit: number): { state: CampaignState; taken: RankedCompany[]; region: "canada" | "us"; queue: CampaignQueue } {

@@ -44,6 +44,43 @@ test("the run summary logs Apollo counts without a name or an email", () => {
   assert.equal(lines[0]?.includes("@"), false);
 });
 
+test("the run log names each new card by id and domain", () => {
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (line?: unknown) => {
+    lines.push(String(line ?? ""));
+  };
+  try {
+    logHunterRunLine({
+      runId: "run-cards",
+      run: "always-on",
+      startedAt: "2026-12-02T14:00:00.000Z",
+      endedAt: "2026-12-02T14:01:00.000Z",
+      passes: 1,
+      calls: 1,
+      funnel: null,
+      cardsFiled: 2,
+      spendActual: 0,
+      spendEstimated: 0,
+      alarms: [],
+      outcome: "fired",
+      cards: [
+        { id: "C-1401", domain: "lostco.example" },
+        { id: "C-1402", domain: "otherco.example" },
+      ],
+    });
+  } finally {
+    console.log = original;
+  }
+  const logged = JSON.parse(lines[0] ?? "{}") as { hunterRun?: { cards?: { id: string; domain: string }[]; cardsFiled?: number } };
+  assert.equal(logged.hunterRun?.cardsFiled, 2);
+  assert.deepEqual(logged.hunterRun?.cards, [
+    { id: "C-1401", domain: "lostco.example" },
+    { id: "C-1402", domain: "otherco.example" },
+  ]);
+  assert.equal(lines[0]?.includes("@"), false);
+});
+
 test("new cards on a day are the sum of that Edmonton day's run rows", () => {
   assert.equal(
     newCardsFiledOnDay(

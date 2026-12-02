@@ -17,6 +17,8 @@ import {
   CAMPAIGN_COMPANIES_PER_PASS,
   collectRegion,
   companySource,
+  holdFilingRows,
+  settleFiledRows,
   creditAlarm,
   freshCampaign,
   HUNTER_CAMPAIGN_KEY,
@@ -1407,8 +1409,13 @@ function huntQuery(slot: HunterSlot, explore: boolean) {
 export async function persistCompanies(start: Company[], hunter: Company[]) {
   const fresh = await loadBook();
   const merged = mergeHunterCompanies(start, hunter, fresh.book.companies);
-  if (fresh.storage === "redis") await saveBook({ ...fresh.book, companies: merged });
-  return merged;
+  if (fresh.storage !== "redis") return merged;
+  const before = new Set(fresh.book.companies.map((company) => company.id));
+  const filed = merged
+    .filter((company) => !before.has(company.id))
+    .map((company) => ({ id: company.id, domain: company.domain }));
+  const saved = await saveBook({ ...fresh.book, companies: merged }, { filed });
+  return saved.book.companies;
 }
 
 async function keepRunFlags(state: HunterState) {
@@ -1766,10 +1773,22 @@ export function nextCampaignPlanNote(
     .join(" ");
 }
 
+async function confirmCampaignAfterPersist(
+  redis: { get<T>(key: string): Promise<T | null>; set(key: string, value: unknown): Promise<unknown> },
+  today: string,
+  pending: { orgId: string; domain: string }[],
+  presentDomains: ReadonlySet<string>,
+  rejectedDomains: ReadonlySet<string>,
+) {
+  if (pending.length === 0) return;
+  const state = await readCampaign(redis, today);
+  await saveCampaign(redis, settleFiledRows(state, pending, presentDomains, rejectedDomains));
+}
+
 async function prepareCampaignDrafts(
   redis: { get<T>(key: string): Promise<T | null>; set(key: string, value: unknown): Promise<unknown>; incrby?: (key: string, amount: number) => Promise<number> },
   input: { today: string; known: Set<string>; companies: Company[]; timeLeft: () => number },
-): Promise<{ drafts: HunterDraft[]; query: string; regionId: string; note: string; alarm: string }> {
+): Promise<{ drafts: HunterDraft[]; query: string; regionId: string; note: string; alarm: string; pendingFile: { orgId: string; domain: string }[] }> {
   let state = await readCampaign(redis, input.today);
   const reviewedBySegment: Record<string, number> = {};
   const scoreBySegment: Record<string, number> = {};
@@ -1845,7 +1864,7 @@ async function prepareCampaignDrafts(
     if ("failure" in searched) {
       const note = runNoteFor([searched.failure]);
       await saveCampaign(redis, { ...state, planNote: note });
-      return { drafts: [], query: lineageQuery, regionId: region, note, alarm: "" };
+      return { drafts: [], query: lineageQuery, regionId: region, note, alarm: "", pendingFile: [] };
     }
     const month = input.today.slice(0, 7);
     if (redis.incrby) {
@@ -1885,8 +1904,9 @@ async function prepareCampaignDrafts(
     lines.push(`The signed list is thin in ${queueName}. Hunter keeps the signed segment and pulls no further pages this week.`);
   }
   const note = runNoteFor();
+  const pendingFile = taken.map((row) => ({ orgId: row.id, domain: normalizeDomain(row.domain) }));
   state = { ...state, drawCursor: state.drawCursor + 1, planNote: note };
-  await saveCampaign(redis, state);
+  await saveCampaign(redis, holdFilingRows(state, pendingFile.map((row) => row.orgId)));
   const monthCredits = Number(await redis.get<string | number>(apolloCreditKey(input.today.slice(0, 7)))) || 0;
   return {
     drafts: draftsFromRanked(taken, input.today),
@@ -1894,6 +1914,7 @@ async function prepareCampaignDrafts(
     regionId: region,
     note,
     alarm: creditAlarm(monthCredits),
+    pendingFile,
   };
 }
 
@@ -2037,6 +2058,7 @@ export async function runHunterBatch(
     let actualDollars = 0;
     let estimatedDollars = 0;
     let passesRun = 0;
+    const filedThisRun = new Set<string>();
     const campaignAlarms: string[] = [];
     const dnc = await loadDoNotContact(redis);
     const passes = hunterCallsPerRun();
@@ -2076,6 +2098,7 @@ export async function runHunterBatch(
       let regionId = "canada";
       let sourceKind: HunterSource | undefined;
       let drafts: HunterDraft[] = [];
+      let pendingFile: { orgId: string; domain: string }[] = [];
       if (companySource() === "campaign") {
         const batch = await prepareCampaignDrafts(redis, {
           today,
@@ -2091,6 +2114,7 @@ export async function runHunterBatch(
         query = batch.query;
         regionId = batch.regionId;
         slotLabel = batch.note;
+        pendingFile = batch.pendingFile;
         if (batch.alarm) campaignAlarms.push(batch.alarm);
         if (batch.note.startsWith("Apollo")) lastError = batch.note;
         if (drafts.length === 0 && batch.note.includes("Apollo")) {
@@ -2221,11 +2245,15 @@ export async function runHunterBatch(
         if (usage.dollars == null) return;
         actualDollars += usage.dollars;
       });
+      const idsBeforeFile = new Set(companies.map((company) => company.id));
       const filed = fileHunterCards(companies, judged, { today, dnc, pages });
       companies = filed.companies.map((company) => {
         const stamped = stampCard(company, limited, pages, today);
         return mxYes.has(company.domain) ? { ...stamped, emailMx: true } : stamped;
       });
+      for (const company of companies) {
+        if (!idsBeforeFile.has(company.id)) filedThisRun.add(company.id);
+      }
       for (const [reason, count] of Object.entries(filed.drops)) {
         for (let n = 0; n < count; n += 1) addDrop(funnel, reason as "duplicate");
       }
@@ -2233,7 +2261,14 @@ export async function runHunterBatch(
       for (const card of limited) known.add(normalizeDomain(card.domain));
       const gain = countContactReadyGain(loaded.book.companies, companies);
       state = { ...state, cursor, filedOn: today, filedToday: counts.filedToday + gain, lockedUntil: 0 };
+      const inMemoryDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
+      const rejectedDomains = new Set(pendingFile.map((row) => row.domain).filter((domain) => domain && !inMemoryDomains.has(domain)));
       companies = await persistCompanies(loaded.book.companies, companies);
+      const storedDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
+      for (const row of pendingFile) {
+        if (row.domain && !storedDomains.has(row.domain)) known.delete(row.domain);
+      }
+      await confirmCampaignAfterPersist(redis, today, pendingFile, storedDomains, rejectedDomains);
       state = await keepRunFlags(state);
       await saveHunterState(state);
     }
@@ -2260,6 +2295,10 @@ export async function runHunterBatch(
     actualDollars += apollo.buyerDollars;
     const contactReady = countContactReadyGain(loaded.book.companies, companies);
     companies = await persistCompanies(loaded.book.companies, companies);
+    const cards = companies
+      .filter((company) => filedThisRun.has(company.id))
+      .map((company) => ({ id: company.id, domain: company.domain }));
+    funnel.filed = cards.length;
     const settled = applyHunterWork(
       { ...state, callsOn: today, callsToday: callsUsed, filedOn: today, filedToday: counts.filedToday },
       today,
@@ -2352,6 +2391,7 @@ export async function runHunterBatch(
       spendEstimated: estimatedDollars,
       alarms,
       outcome,
+      cards,
       apollo: {
         searches: apollo.searches,
         reveals: apollo.reveals,

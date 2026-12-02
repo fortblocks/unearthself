@@ -23,6 +23,7 @@ import {
 } from "./lead-archive.ts";
 import { mergeRemoveNoDraft, removeCardsWithNoCocoDraft, removeNoDraftEligible } from "./lead-remove.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
+import { redisLockStore } from "./redis-fake.ts";
 import { expiredUnreviewedAlarmCount } from "./leads-hunter.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -67,6 +68,7 @@ function card(partial: Partial<Company> & { id: string }): Company {
 
 function memoryRedis(mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook) {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, unknown>>();
   const written: string[] = [];
   const deleted: string[] = [];
@@ -85,12 +87,14 @@ function memoryRedis(mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook) {
           return next as T;
         }
       }
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       written.push(key);
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -111,10 +115,8 @@ function memoryRedis(mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook) {
     async expire() {
       return 1;
     },
-    async eval(_script: string, keys?: string[]) {
-      const key = keys?.[0];
-      if (key) values.delete(key);
-      return 1;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async hset(key: string, field: string | Record<string, unknown>) {
       const hash = hashes.get(key) ?? {};

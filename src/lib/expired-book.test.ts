@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { hasBuyerContact } from "./hunter-cap.ts";
 import { edmontonToday } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 import {
   LEADS_KEY,
   emptyBook,
@@ -507,14 +508,18 @@ test("the dashboard counts block is numbers only", () => {
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   return {
     writes: 0,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
-    async set(key: string, value: unknown) {
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && lock.unexpired(key)) return null;
       this.writes += 1;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del() {
@@ -536,9 +541,9 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval() {
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
       this.writes += 1;
-      return 0;
+      return lock.release(keys, args);
     },
     async lpush() {
       this.writes += 1;

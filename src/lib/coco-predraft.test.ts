@@ -16,6 +16,7 @@ import { HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord, type WakeFetch
 import { spendCounterKey } from "./hunter-phase.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 
 const TODAY = "2026-12-01";
 const WRITE = "w".repeat(32);
@@ -91,15 +92,18 @@ function outreach(partial: Partial<OutreachRecord> & { cardId: string }): Outrea
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
   const redis = {
     hashes,
     async get<T>(key: string): Promise<T | null> {
-      return values.has(key) ? (values.get(key) as T) : null;
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
-      if (opts?.nx && values.has(key)) return null;
+      if (opts?.nx && lock.unexpired(key)) return null;
       values.set(key, value);
+      lock.keep(key, opts);
       return "OK";
     },
     async del(key: string) {
@@ -124,12 +128,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval(_script: string, keys: string[], args: string[]) {
-      if (values.get(keys[0] ?? "") === args[0]) {
-        values.delete(keys[0] ?? "");
-        return 1;
-      }
-      return 0;
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
     },
     async hset(key: string, field: string | Record<string, string>, value?: string) {
       const hash = hashes.get(key) ?? {};

@@ -10,6 +10,8 @@ import {
   CAMPAIGN_SPLIT,
   CANADA_TILT_REASON,
   collectRegion,
+  holdFilingRows,
+  settleFiledRows,
   campaignEmployeeRanges,
   companyBuyerBlock,
   CAMPAIGN_STATE_VERSION,
@@ -34,6 +36,7 @@ import {
   withMondaySuggestion,
 } from "./hunter-campaign.ts";
 import { companySearchParams, readApolloOrganization } from "./apollo.ts";
+import { normalizeDomain } from "./lead-score.ts";
 import { HUNTER_REGION_WEIGHTS, regionWeightForPlace } from "../data/hunter-profile.ts";
 import { fileHunterCards, verifyHunterDrafts, type HunterDraft } from "./leads-hunter.ts";
 
@@ -501,5 +504,33 @@ test("staffing, recruiting, job boards, and outsourcing stay out, and large tech
   );
   assert.equal(blocked.taken.length, 0);
   assert.equal(blocked.state.queued[0]?.status, "dropped");
+  assert.equal(blocked.state.seenIds.includes("app"), true);
   assert.equal(stale.taken.length, 3);
+});
+
+test("a taken company is worked and seen only after its card is in the book", () => {
+  const accepted = acceptPage(freshCampaign("2026-12-02"), "canada", [org(), org({ id: "other-org", domain: "other.example", name: "Other" })], "2026-12-02");
+  const collected = collectRegion(accepted.state, "canada", new Set(), 1);
+  assert.equal(collected.taken.length, 1);
+  const taken = collected.taken[0]!;
+  assert.equal(collected.state.queued.find((row) => row.id === taken.id)?.status, "worked");
+  assert.equal(collected.state.seenIds.includes(taken.id), true);
+  assert.equal(collected.state.seenIds.includes("other-org"), true);
+  const held = holdFilingRows(collected.state, [taken.id]);
+  assert.equal(held.queued.find((row) => row.id === taken.id)?.status, "queued");
+  assert.equal(held.seenIds.includes(taken.id), false);
+  assert.equal(held.seenIds.includes("other-org"), true);
+  const pending = [{ orgId: taken.id, domain: taken.domain }];
+  const domain = normalizeDomain(taken.domain);
+  const missing = settleFiledRows(held, pending, new Set(), new Set());
+  assert.equal(missing.queued.find((row) => row.id === taken.id)?.status, "queued");
+  assert.equal(missing.seenIds.includes(taken.id), false);
+  assert.equal(missing.seenIds.includes("other-org"), true);
+  const present = settleFiledRows(held, pending, new Set([domain]), new Set());
+  assert.equal(present.queued.find((row) => row.id === taken.id)?.status, "worked");
+  assert.equal(present.seenIds.includes(taken.id), true);
+  const rejected = settleFiledRows(held, pending, new Set(), new Set([domain]));
+  assert.equal(rejected.queued.find((row) => row.id === taken.id)?.status, "dropped");
+  assert.equal(rejected.seenIds.includes(taken.id), true);
+  assert.equal(rejected.seenIds.includes("other-org"), true);
 });
