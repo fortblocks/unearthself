@@ -417,7 +417,8 @@ describe("morning coco rewake", { concurrency: 1 }, () => {
     assert.equal(predraftWakeTarget().wake, wakeCocoDraft);
     assert.equal(predraftWakeTarget().name, "coco");
     assert.equal(OUTREACH_SEND_ENABLED, false);
-    assert.equal(HUMAN_SEND_MODE, "test-only");
+    // The re-wake does not send and does not change this switch. Live is the mode on main.
+    assert.equal(HUMAN_SEND_MODE, "live");
     const root = fileURLToPath(new URL("..", import.meta.url));
     const rewake = readFileSync(new URL("./coco-rewake.ts", import.meta.url), "utf8");
     const cron = readFileSync(new URL("../routes/api.cron.leads-hunter.ts", import.meta.url), "utf8");
