@@ -23,6 +23,7 @@ export function draftSellsCanyon(body: string) {
 export function letterForWordCount(text: string) {
   return text
     .replace(/\n*Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited\.[\s\S]*$/i, "")
+    .replace(/\n*Christopher Mair, Founding Partner[\s\S]*$/, "")
     .replace(/\n*Christopher Mair(?:<br>|\n)Founding Partner[\s\S]*$/, "")
     .replace(/\n*Don't want these emails\?[\s\S]*$/i, "")
     .replace(/\n*<a href="[^"]*">unsubscribe<\/a>[\s\S]*$/i, "")

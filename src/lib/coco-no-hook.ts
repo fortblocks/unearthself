@@ -38,8 +38,10 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
+Kind regards,
 Christopher
-Founding Partner`;
+
+---`;
 
 /** Same letter. A missing company reason does not change paragraph 2. */
 export const NO_HOOK_FALLBACK = NO_HOOK_TEMPLATE;

@@ -48,6 +48,7 @@ import {
   BADLANDS_BUSINESS_LINE,
   OUTREACH_EMAIL_ADDRESS,
   OUTREACH_SOLICITATION_LINE,
+  UNSUBSCRIBE_NOTICE,
   OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   setBadlandsFooterChoiceForTests,
@@ -57,6 +58,7 @@ import {
   setUnearthFromAddressForTests,
   storeBackgroundDraft,
   unsubscribeBlock,
+  unsubscribePlain,
   unsubscribeUrl,
   wakeCocoDraft,
   withdrawWording,
@@ -67,6 +69,7 @@ import { LEADS_KEY, emptyBook, loadBook, saveBook, upsertCompany, useRedisClient
 import { LeadCardActions } from "./lead-card-view.ts";
 import { draftProblems, letterForWordCount, refreshUnsentDrafts, wordCount } from "./lead-copy.ts";
 import { ensureUnsubscribeLink, outreachFooterPlainLines } from "./outreach-desk.ts";
+import { renderOutreachParts } from "./outreach-rfc822.ts";
 import { edmontonToday, ingestWhy, type Company } from "./lead-score.ts";
 import { redisLockStore } from "./redis-fake.ts";
 
@@ -1103,7 +1106,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(letter.body.includes("We're taking bookings for 2027 now."), true);
     assert.equal(/first window|that window|Spring 2027/i.test(letter.body), false);
     assert.equal(letter.body.includes("If you're curious, reply and I'll tell you more."), true);
-    assert.equal(letter.body.endsWith("Christopher\nFounding Partner"), true);
+    assert.equal(letter.body.endsWith("Kind regards,\nChristopher\n\n---"), true);
+    assert.equal(letter.body.includes("Founding Partner"), false);
     assert.equal(draftMentionsTessAndI(letter.subject) || draftMentionsTessAndI(letter.body), false);
     assert.equal(letter.body.includes("\u2014"), false);
     assert.equal(draftRejectionCheck(letter.subject, letter.body, card.org), null);
@@ -1803,8 +1807,10 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
+Kind regards,
 Christopher
-Founding Partner`,
+
+---`,
     );
     assert.equal(letter.body.includes("Research card"), false);
     assert.equal(draftMentionsTessAndI(letter.body), false);
@@ -2320,8 +2326,10 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
+Kind regards,
 Christopher
-Founding Partner`;
+
+---`;
   }
 
   test("the approved no-hook letter renders Hi, Hello, and the same body without a company reason", () => {
@@ -2438,10 +2446,9 @@ Founding Partner`;
     const footer = ensureUnsubscribeLink(hi.body, "https://www.unearthself.xyz/u/sample").body;
     assert.equal(footer.startsWith(hi.body), true);
     assert.deepEqual(outreachFooterPlainLines(), [
-      "Christopher Mair",
-      "Founding Partner",
-      "Phone: +1 403 823 0506",
-      "https://unearthself.xyz",
+      "Christopher Mair, Founding Partner",
+      "+1 403 823 0506",
+      "unearthself.xyz",
       BADLANDS_BUSINESS_LINE,
       "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada",
       "This is a business solicitation from Unearth Self.",
@@ -2460,6 +2467,61 @@ Founding Partner`;
       const voice = humanizerCheck(letter.subject, letter.body, noHookLetterReference(card));
       assert.equal(voice.pass, true, voice.notes.join(" "));
       assert.equal(approvableLetter(card)?.body, letter.body);
+    }
+  });
+
+  test("the sign-off, separator, and footer stay in order, and the legal lines stay", () => {
+    const link = "https://www.unearthself.xyz/u/example-not-a-live-link";
+    const signOff = "Kind regards,\nChristopher\n\n---";
+    const hooked = renderCocoLetter({
+      org: "Northwind Example",
+      greeting: "Hello,",
+      hookParagraph: "The about page names a leadership offsite.",
+    });
+    const noHook = NO_HOOK_TEMPLATE.split("{first_name}").join("Ada").split("{company}").join("Northwind Example");
+    assert.equal(hooked.body.endsWith(signOff), true);
+    assert.equal(noHook.endsWith(signOff), true);
+    assert.equal(hooked.body.includes("Founding Partner"), false);
+    assert.equal(noHook.includes("Founding Partner"), false);
+    assert.equal(hooked.body.includes("\u2014"), false);
+    assert.equal(noHook.includes("\u2014"), false);
+    const legal = [
+      BADLANDS_BUSINESS_LINE,
+      OUTREACH_EMAIL_ADDRESS,
+      OUTREACH_SOLICITATION_LINE,
+      UNSUBSCRIBE_NOTICE,
+      link,
+    ].join("\n");
+    const tail = [
+      "Kind regards,",
+      "Christopher",
+      "",
+      "---",
+      "",
+      "Christopher Mair, Founding Partner",
+      "+1 403 823 0506",
+      "unearthself.xyz",
+      legal,
+    ].join("\n");
+    for (const body of [hooked.body, noHook]) {
+      const rendered = renderOutreachParts({
+        to: "Ada North <ada@northwind.example>",
+        subject: "A note",
+        letter: body,
+        unsubscribeUrl: link,
+      });
+      assert.ok(rendered);
+      assert.equal(rendered.text.endsWith(tail), true);
+      assert.equal(rendered.text.includes(legal), true);
+      assert.equal(rendered.text.includes("Phone:"), false);
+      assert.equal(rendered.text.includes("Website:"), false);
+      assert.equal(rendered.text.includes("\u2014"), false);
+      assert.equal(rendered.html.includes(OUTREACH_SOLICITATION_LINE), true);
+      assert.equal(rendered.html.includes(OUTREACH_EMAIL_ADDRESS), true);
+      assert.equal(rendered.html.includes(`<a href="${link}">Unsubscribe here</a>`), true);
+      assert.equal(rendered.html.includes("a trading name of RA Hamilton Limited"), true);
+      assert.equal(rendered.html.includes("Phone:"), false);
+      assert.equal(rendered.html.includes("Website:"), false);
     }
   });
 
