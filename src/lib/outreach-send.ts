@@ -11,7 +11,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { letterVoiceReference } from "./coco-letter.ts";
-import { NO_HOOK_TEMPLATE_DRIFT, noHookTemplateMatches } from "./no-hook-match.ts";
+import { NO_HOOK_TEMPLATE_DRIFT, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import type { GmailSender } from "./gmail-sender.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import {
@@ -323,7 +323,7 @@ async function assessOutreachSend(input: {
   const linkForDrift = unsubscribeUrl(company.id);
   const driftKey = String(input.touch) as "1" | "2" | "3";
   const driftDraft = input.touch === 1 || input.touch === 2 || input.touch === 3 ? record?.drafts?.[driftKey] : undefined;
-  if (driftDraft?.noHook === true) {
+  if (driftDraft?.noHook === true && noHookSlotsAllowPreClear(company)) {
     const driftSubject = driftDraft.editedSubject ?? driftDraft.subject ?? "";
     const driftBody = driftDraft.editedBody ?? driftDraft.body ?? "";
     if (!noHookTemplateMatches(company, driftSubject, driftBody, linkForDrift)) {

@@ -30,22 +30,27 @@ export function unusableGivenName(name: string) {
   return letters === letters.toUpperCase();
 }
 
-/** Longest {company} or {first_name} the no-hook letter may insert. 81 characters does not. */
-export const NO_HOOK_SLOT_MAX = 80;
+/**
+ * {company}, raw, with no normalisation before the test.
+ * Letters, marks, digits, a single ASCII space, and & ' - , ( ). At most 80 characters.
+ */
+const NO_HOOK_COMPANY_SLOT =
+  /^(?=.{1,80}$)[\p{L}\p{M}\p{Nd}&',()-]+(?: [\p{L}\p{M}\p{Nd}&',()-]+)*$/u;
 
 /**
- * A value that may be substituted for {company} or {first_name}.
- * One line, at most 80 characters. No URL, HTML, control character, or sentence punctuation.
- * Apostrophes, hyphens, ampersands, and commas stay, as in ordinary company names.
+ * {first_name}, raw, with no normalisation before the test.
+ * Letters, marks, apostrophe, and hyphen. At most 80 characters.
  */
-export function noHookSlotText(value: string) {
-  if (!value || value.length > NO_HOOK_SLOT_MAX) return false;
-  if (/[\u0000-\u001F\u007F\u2028\u2029]/.test(value)) return false;
-  if (/[<>]/.test(value)) return false;
-  if (/[.!?;:]/.test(value)) return false;
-  if (/\bhttps?\b|www\./i.test(value)) return false;
-  if (/(?:^|[^A-Za-z0-9])[A-Za-z0-9-]+\.[A-Za-z]{2,}(?:[^A-Za-z0-9]|$)/.test(value)) return false;
-  return true;
+const NO_HOOK_FIRST_NAME_SLOT = /^(?=.{1,80}$)[\p{L}\p{M}'-]+$/u;
+
+/** True when the raw company string is the only text the no-hook letter may insert. */
+export function noHookCompanyText(value: string) {
+  return NO_HOOK_COMPANY_SLOT.test(value);
+}
+
+/** True when the raw given name is the only text the no-hook greeting may insert. */
+export function noHookFirstNameText(value: string) {
+  return NO_HOOK_FIRST_NAME_SLOT.test(value);
 }
 
 function contactGivenToken(contact: string) {
@@ -63,7 +68,7 @@ function contactGivenToken(contact: string) {
  */
 export function usableFirstName(contact: string) {
   const first = contactGivenToken(contact);
-  if (!first || unusableGivenName(first) || !noHookSlotText(first)) return "";
+  if (!first || unusableGivenName(first) || !noHookFirstNameText(first)) return "";
   return first;
 }
 
@@ -74,7 +79,7 @@ export function usableFirstName(contact: string) {
  */
 export function noHookGreetingName(contact: string): string | null {
   const token = contactGivenToken(contact);
-  if (token && !noHookSlotText(token)) return null;
+  if (token && !noHookFirstNameText(token)) return null;
   return usableFirstName(contact);
 }
 
@@ -505,8 +510,8 @@ export function noHookCompanyReason(company: Company) {
 }
 
 function usableCompanyName(company: Company) {
-  const org = company.org.trim();
-  if (!org || isCodeLikeFact(org) || !noHookSlotText(org)) return "";
+  const org = company.org;
+  if (!noHookCompanyText(org) || isCodeLikeFact(org)) return "";
   return org;
 }
 

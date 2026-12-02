@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { cocoLetter, noHookLetter, noHookSlotText } from "./coco-letter.ts";
+import { cocoLetter, noHookCompanyText, noHookFirstNameText, noHookLetter } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import {
   HUNTER_OUTREACH_KEY,
@@ -191,14 +191,22 @@ describe("no-hook template check", { concurrency: 1 }, () => {
   });
 
   test("a failing slot or an inexact footer is not pre-cleared", async () => {
-    assert.equal(noHookSlotText("O'Reilly, Smith & Co"), true);
-    assert.equal(noHookSlotText("Mary-Jane"), true);
-    assert.equal(noHookSlotText("A".repeat(80)), true);
-    assert.equal(noHookSlotText("A".repeat(81)), false);
-    assert.equal(noHookSlotText("x.com"), false);
-    assert.equal(noHookSlotText("www.northwind.example"), false);
-    assert.equal(noHookSlotText("http://x.com"), false);
-    assert.equal(noHookSlotText("https://x.com"), false);
+    assert.equal(noHookCompanyText("O'Brien & Sons"), true);
+    assert.equal(noHookCompanyText("Smith-Jones (Canada)"), true);
+    assert.equal(noHookCompanyText("Café Ñandú"), true);
+    assert.equal(noHookCompanyText("O'Reilly, Smith & Co"), true);
+    assert.equal(noHookFirstNameText("Mary-Jane"), true);
+    assert.equal(noHookFirstNameText("O'Brien"), true);
+    assert.equal(noHookCompanyText("A".repeat(80)), true);
+    assert.equal(noHookCompanyText("A".repeat(81)), false);
+    assert.equal(noHookCompanyText("Acme Co."), false);
+    assert.equal(noHookCompanyText("Northwind  Example"), false);
+    assert.equal(noHookCompanyText("x.com"), false);
+    assert.equal(noHookCompanyText("www.northwind.example"), false);
+    assert.equal(noHookCompanyText("http://x.com"), false);
+    assert.equal(noHookCompanyText("https://x.com"), false);
+    assert.equal(noHookCompanyText("team@northwind"), false);
+    assert.equal(noHookFirstNameText("team@northwind"), false);
 
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
@@ -213,24 +221,44 @@ describe("no-hook template check", { concurrency: 1 }, () => {
       true,
     );
 
-    const allowed = company({ id: "allowed-name", org: "O'Reilly, Smith & Co" });
-    const allowedLetter = noHookLetter(allowed);
-    assert.ok(allowedLetter);
-    const eighty = company({ id: "eighty", org: "N".repeat(80) });
-    const eightyLetter = noHookLetter(eighty);
-    assert.ok(eightyLetter);
+    const allowedNames = [
+      company({ id: "allowed-name", org: "O'Reilly, Smith & Co" }),
+      company({ id: "obrien", org: "O'Brien & Sons" }),
+      company({ id: "smith", org: "Smith-Jones (Canada)" }),
+      company({ id: "cafe", org: "Café Ñandú" }),
+      company({ id: "eighty", org: "N".repeat(80) }),
+    ];
+    const allowedLetters = allowedNames.map((card) => {
+      const filled = noHookLetter(card);
+      assert.ok(filled, card.id);
+      return filled;
+    });
 
+    const slotOrgs = [
+      ["nel", `Northwind${"\u0085"}`],
+      ["c1", `Northwind${"\u0081"}`],
+      ["ideographic", "example。com"],
+      ["fullwidth", "www．example．com"],
+      ["bang", "Northwind！Hire now"],
+      ["markdown", "[example。com](www．example．com)"],
+      ["at-sign", "team@northwind"],
+      ["zwsp", `Northwind${"\u200B"}`],
+      ["bom", `${"\uFEFF"}Northwind`],
+      ["bidi", `Northwind${"\u202E"}Example`],
+      ["double-space", "Northwind  Example"],
+      ["co", "Acme Co."],
+      ["url-company", "https://northwind.example"],
+      ["newline-company", "Northwind\nExample"],
+      ["second-sentence", "Northwind Example. They hire fast"],
+      ["too-long", "N".repeat(81)],
+    ] as const;
     const cards = [
       clean,
-      allowed,
-      eighty,
+      ...allowedNames,
       company({ id: "after-sender" }),
       company({ id: "blank-lines" }),
       company({ id: "trailing-space" }),
-      company({ id: "url-company", org: "https://northwind.example" }),
-      company({ id: "newline-company", org: "Northwind\nExample" }),
-      company({ id: "second-sentence", org: "Northwind Example. They hire fast" }),
-      company({ id: "too-long", org: "N".repeat(81) }),
+      ...slotOrgs.map(([id, org]) => company({ id, org })),
       company({ id: "html-name", buyerName: "<b>Ada</b> North" }),
     ];
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: cards });
@@ -238,20 +266,14 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     const before = calls;
     await storeBackgroundDraft({ company: clean, subject: letter.subject, body: letter.body, noHook: true });
     assert.equal(await draftStatus(redis, clean.id), "checked");
-    await storeBackgroundDraft({
-      company: allowed,
-      subject: allowedLetter.subject,
-      body: allowedLetter.body,
-      noHook: true,
-    });
-    assert.equal(await draftStatus(redis, allowed.id), "checked");
-    await storeBackgroundDraft({
-      company: eighty,
-      subject: eightyLetter.subject,
-      body: eightyLetter.body,
-      noHook: true,
-    });
-    assert.equal(await draftStatus(redis, eighty.id), "checked");
+    for (let index = 0; index < allowedNames.length; index += 1) {
+      const card = allowedNames[index];
+      const filled = allowedLetters[index];
+      assert.ok(card && filled);
+      await storeBackgroundDraft({ company: card, subject: filled.subject, body: filled.body, noHook: true });
+      assert.equal(await draftStatus(redis, card.id), "checked", card.id);
+    }
+    assert.equal(calls, before);
 
     const spaceLink = unsubscribeUrl("trailing-space");
     assert.ok(spaceLink);
@@ -268,26 +290,6 @@ describe("no-hook template check", { concurrency: 1 }, () => {
         id: "trailing-space",
         body: `${letter.body} \n\n${unsubscribeBlock(spaceLink)}`,
       },
-      {
-        id: "url-company",
-        body: letter.body.replace("Northwind Example", "https://northwind.example"),
-      },
-      {
-        id: "newline-company",
-        body: letter.body.replace("Northwind Example", "Northwind\nExample"),
-      },
-      {
-        id: "second-sentence",
-        body: letter.body.replace("Northwind Example", "Northwind Example. They hire fast"),
-      },
-      {
-        id: "too-long",
-        body: letter.body.replace("Northwind Example", "N".repeat(81)),
-      },
-      {
-        id: "html-name",
-        body: letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
-      },
     ];
     for (const item of drifted) {
       const card = cards.find((entry) => entry.id === item.id);
@@ -302,6 +304,35 @@ describe("no-hook template check", { concurrency: 1 }, () => {
       assert.notEqual(await draftStatus(redis, item.id), "checked", item.id);
       assert.equal((await recordOf(redis, item.id))?.draftRejected?.check, "no-hook-template-drift", item.id);
     }
+    assert.equal(calls, before);
+
+    const slotBodies = [
+      ...slotOrgs.map(([id, org]) => ({ id, body: letter.body.replace("Northwind Example", org) })),
+      { id: "html-name", body: letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,") },
+    ];
+    for (const item of slotBodies) {
+      const card = cards.find((entry) => entry.id === item.id);
+      assert.ok(card);
+      const at = calls;
+      const outcome = await storeBackgroundDraft({
+        company: card,
+        subject: letter.subject,
+        body: item.body,
+        noHook: true,
+      });
+      assert.equal(outcome, "ready", item.id);
+      assert.ok(calls > at, item.id);
+      const stored = await recordOf(redis, item.id);
+      // The HTML token is not pre-cleared. The company sentence is still clean, so the Humanizer can pass.
+      if (item.id === "html-name") {
+        assert.equal(await draftStatus(redis, item.id), "checked", item.id);
+        assert.equal(stored?.draftRejected, undefined, item.id);
+        assert.equal(stored?.drafts?.["1"]?.humanizerPass, true, item.id);
+      } else {
+        assert.notEqual(await draftStatus(redis, item.id), "checked", item.id);
+        assert.equal(stored?.draftRejected?.check, "humanizer", item.id);
+      }
+    }
     const htmlCard = cards.find((entry) => entry.id === "html-name");
     assert.ok(htmlCard);
     const htmlLetter = noHookLetter(htmlCard);
@@ -309,7 +340,6 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     assert.match(htmlLetter.body, /^Hello,/);
     assert.equal(htmlLetter.body.includes("<"), false);
     assert.equal(noHookTemplateMatches(htmlCard, htmlLetter.subject, htmlLetter.body, unsubscribeUrl(htmlCard.id)), false);
-    assert.equal(calls, before);
   });
 
   test("a hooked letter is checked only when the humanizer passes", async () => {

@@ -983,7 +983,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const letter = noHookLetter(sample);
     assert.ok(letter);
 
-    async function refuse(card: Company, body: string) {
+    async function refuse(card: Company, body: string, reason: string) {
       await seed(redis, card, body, letter?.subject ?? "");
       const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
       const record = JSON.parse(raw ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
@@ -991,37 +991,41 @@ describe("human outreach send", { concurrency: 1 }, () => {
       await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
       const sent = await sendReady(redis, card, mail);
       assert.equal(sent.result.ok, false, card.id);
-      assert.equal(sent.result.reason, "no-hook template drift", card.id);
+      assert.equal(sent.result.reason, reason, card.id);
       assert.equal(mail.sent.length, 0, card.id);
     }
 
     const space = company({ id: "send-space" });
     const spaceLink = unsubscribeUrl(space.id);
     assert.ok(spaceLink);
-    await refuse(company({ id: "send-after-sender" }), `${letter.body}\n\n${RETIRED_SENDER_LINE}\nA second date is open.`);
-    await refuse(company({ id: "send-blanks" }), letter.body.replace("\n\n", "\n\n\n"));
-    await refuse(space, `${letter.body} \n\n${unsubscribeBlock(spaceLink)}`);
     await refuse(
-      company({ id: "send-url", org: "https://northwind.example" }),
-      letter.body.replace("Northwind Example", "https://northwind.example"),
+      company({ id: "send-after-sender" }),
+      `${letter.body}\n\n${RETIRED_SENDER_LINE}\nA second date is open.`,
+      "no-hook template drift",
     );
-    await refuse(
-      company({ id: "send-newline", org: "Northwind\nExample" }),
-      letter.body.replace("Northwind Example", "Northwind\nExample"),
-    );
-    await refuse(
-      company({ id: "send-sentence", org: "Northwind Example. They hire fast" }),
-      letter.body.replace("Northwind Example", "Northwind Example. They hire fast"),
-    );
-    await refuse(
-      company({ id: "send-long", org: "N".repeat(81) }),
-      letter.body.replace("Northwind Example", "N".repeat(81)),
-    );
-    await refuse(
-      company({ id: "send-html", buyerName: "<b>Ada</b> North" }),
-      letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
-    );
-
+    await refuse(company({ id: "send-blanks" }), letter.body.replace("\n\n", "\n\n\n"), "no-hook template drift");
+    await refuse(space, `${letter.body} \n\n${unsubscribeBlock(spaceLink)}`, "no-hook template drift");
+    const blockedOrgs = [
+      ["send-nel", `Northwind${"\u0085"}`],
+      ["send-c1", `Northwind${"\u0081"}`],
+      ["send-ideographic", "example。com"],
+      ["send-fullwidth", "www．example．com"],
+      ["send-bang", "Northwind！Hire now"],
+      ["send-markdown", "[example。com](www．example．com)"],
+      ["send-at", "team@northwind"],
+      ["send-zwsp", `Northwind${"\u200B"}`],
+      ["send-bom", `${"\uFEFF"}Northwind`],
+      ["send-bidi", `Northwind${"\u202E"}Example`],
+      ["send-double-space", "Northwind  Example"],
+      ["send-co", "Acme Co."],
+      ["send-url", "https://northwind.example"],
+      ["send-newline", "Northwind\nExample"],
+      ["send-sentence", "Northwind Example. They hire fast"],
+      ["send-long", "N".repeat(81)],
+    ] as const;
+    for (const [id, org] of blockedOrgs) {
+      await refuse(company({ id, org }), letter.body.replace("Northwind Example", org), "humanizer");
+    }
     async function accept(card: Company, body: string) {
       await seed(redis, card, body, letter?.subject ?? "");
       const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
@@ -1038,6 +1042,20 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const footerLink = unsubscribeUrl(footered.id);
     assert.ok(footerLink);
     await accept(footered, `${letter.body}\n\n${unsubscribeBlock(footerLink)}`);
-    assert.equal(mail.sent.length, 2);
+    for (const [id, org] of [
+      ["send-obrien", "O'Brien & Sons"],
+      ["send-smith", "Smith-Jones (Canada)"],
+      ["send-cafe", "Café Ñandú"],
+    ] as const) {
+      const named = company({ id, org });
+      const namedLetter = noHookLetter(named);
+      assert.ok(namedLetter, id);
+      await accept(named, namedLetter.body);
+    }
+    await accept(
+      company({ id: "send-html", buyerName: "<b>Ada</b> North" }),
+      letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
+    );
+    assert.equal(mail.sent.length, 6);
   });
 });

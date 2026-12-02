@@ -29,7 +29,7 @@ import {
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
-import { NO_HOOK_DRIFT_CHECK, noHookTemplateMatches } from "./no-hook-match.ts";
+import { NO_HOOK_DRIFT_CHECK, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
   edmontonToday,
@@ -2257,7 +2257,8 @@ function activeDraftCopy(draft: OutreachDraft | undefined) {
 /**
  * Sets cocoDraft from the letter that was just stored.
  * An exact no-hook template is checked and does not call the humanizer.
- * Any other no-hook letter is flagged and is not checked.
+ * A no-hook letter whose company or first name fails the slot allowlist is not pre-cleared. It goes through the humanizer, and stays unchecked when that fails.
+ * Any other no-hook letter is flagged as template drift and is not checked.
  * A hooked letter is checked only when the humanizer and the voice reference pass.
  * event.checked is ignored. sendApproved is not written.
  */
@@ -2274,7 +2275,7 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
     const draft = record.drafts[key];
     if (!draft) return;
     const copy = activeDraftCopy(draft);
-    if (draft.noHook === true) {
+    if (draft.noHook === true && noHookSlotsAllowPreClear(company)) {
       const match = noHookTemplateMatches(company, copy.subject, copy.body, link);
       if (match) delete record.draftRejected;
       else record.draftRejected = { at: new Date().toISOString(), check: NO_HOOK_DRIFT_CHECK };

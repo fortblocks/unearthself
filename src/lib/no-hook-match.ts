@@ -8,7 +8,7 @@
  * Any other suffix is left in place, so it does not match.
  */
 
-import { isCodeLikeFact, noHookCompanyReason, noHookGreetingName, noHookSlotText } from "./coco-letter.ts";
+import { isCodeLikeFact, noHookCompanyReason, noHookCompanyText, noHookGreetingName } from "./coco-letter.ts";
 import { NO_HOOK_SUBJECT, noHookTemplate } from "./coco-no-hook.ts";
 import type { Company } from "./lead-score.ts";
 import { unsubscribeBlock } from "./outreach-desk.ts";
@@ -21,11 +21,20 @@ export const NO_HOOK_DRIFT_CHECK = "no-hook-template-drift";
 
 const GREETING_SLOT = "Hi {first_name},";
 
+/**
+ * A no-hook letter may skip the Humanizer only when both raw slot values pass.
+ * Any other value stays unchecked and is judged by the Humanizer, or refused.
+ */
+export function noHookSlotsAllowPreClear(company: Company) {
+  if (!noHookCompanyText(company.org) || isCodeLikeFact(company.org)) return false;
+  return noHookGreetingName(company.buyerName ?? "") !== null;
+}
+
 export function filledNoHookTemplate(company: Company): { subject: string; body: string } | null {
   const template = noHookTemplate();
   if (!template) return null;
-  const companyName = company.org.trim();
-  if (!companyName || isCodeLikeFact(companyName) || !noHookSlotText(companyName)) return null;
+  const companyName = company.org;
+  if (!noHookCompanyText(companyName) || isCodeLikeFact(companyName)) return null;
   const name = noHookGreetingName(company.buyerName ?? "");
   if (name === null) return null;
   const greeting = name ? `Hi ${name},` : "Hello,";
