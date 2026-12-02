@@ -31,17 +31,56 @@ export function unusableGivenName(name: string) {
 }
 
 /**
- * The sourced given name, from a two-part contact such as "Ada North".
- * "NN Srinivas", "Jo", "ADA North", and anything with an @ sign are not names.
+ * {company}, raw, with no normalisation before the test.
+ * Letters, marks, digits, a single ASCII space, and & ' - , ( ). At most 80 characters.
  */
-export function usableFirstName(contact: string) {
+const NO_HOOK_COMPANY_SLOT =
+  /^(?=.{1,80}$)[\p{L}\p{M}\p{Nd}&',()-]+(?: [\p{L}\p{M}\p{Nd}&',()-]+)*$/u;
+
+/**
+ * {first_name}, raw, with no normalisation before the test.
+ * Letters, marks, apostrophe, and hyphen. At most 80 characters.
+ */
+const NO_HOOK_FIRST_NAME_SLOT = /^(?=.{1,80}$)[\p{L}\p{M}'-]+$/u;
+
+/** True when the raw company string is the only text the no-hook letter may insert. */
+export function noHookCompanyText(value: string) {
+  return NO_HOOK_COMPANY_SLOT.test(value);
+}
+
+/** True when the raw given name is the only text the no-hook greeting may insert. */
+export function noHookFirstNameText(value: string) {
+  return NO_HOOK_FIRST_NAME_SLOT.test(value);
+}
+
+function contactGivenToken(contact: string) {
   const raw = (contact ?? "").split("·")[0]?.trim() ?? "";
   if (!raw || raw.includes("@")) return "";
   const parts = raw.split(/\s+/).filter(Boolean);
   if (parts.length < 2) return "";
-  const first = parts[0] ?? "";
-  if (unusableGivenName(first)) return "";
+  return parts[0] ?? "";
+}
+
+/**
+ * The sourced given name, from a two-part contact such as "Ada North".
+ * "NN Srinivas", "Jo", "ADA North", and anything with an @ sign are not names.
+ * A first name that fails the no-hook slot rule is not used.
+ */
+export function usableFirstName(contact: string) {
+  const first = contactGivenToken(contact);
+  if (!first || unusableGivenName(first) || !noHookFirstNameText(first)) return "";
   return first;
+}
+
+/**
+ * The given name the no-hook letter may insert.
+ * null means the contact's first name fails the slot rule, so the letter is not pre-cleared.
+ * An empty string is the Hello fallback.
+ */
+export function noHookGreetingName(contact: string): string | null {
+  const token = contactGivenToken(contact);
+  if (token && !noHookFirstNameText(token)) return null;
+  return usableFirstName(contact);
 }
 
 /** A greeting that uses an unusable name, such as "Hello NN," or "Hi ADA,". "Hello," is allowed. */
@@ -471,8 +510,8 @@ export function noHookCompanyReason(company: Company) {
 }
 
 function usableCompanyName(company: Company) {
-  const org = company.org.trim();
-  if (!org || isCodeLikeFact(org)) return "";
+  const org = company.org;
+  if (!noHookCompanyText(org) || isCodeLikeFact(org)) return "";
   return org;
 }
 

@@ -23,22 +23,19 @@ import { scoreCompany, type Company } from "./lead-score.ts";
 import { deskScoreRank } from "./leads-table.ts";
 
 const stages: CocoJoin[] = [
-  emptyCoco({ stage: "new", stageLabel: "Unreviewed", canApproveDraft: true }),
-  emptyCoco({ stage: "approved", stageLabel: "Approved", canApproveDraft: true }),
-  emptyCoco({ stage: "queued", stageLabel: "Queued", status: "Approved, waiting for Coco.", touch: 1 }),
+  emptyCoco({ stage: "queued", stageLabel: "Queued", status: "Queued for Coco.", touch: 1, skipNote: "menu" }),
   emptyCoco({ stage: "drafting", stageLabel: "Drafting", status: "Coco is writing the draft.", touch: 1 }),
   emptyCoco({
     stage: "draft-ready",
     stageLabel: "Draft ready",
-    status: "Read the draft, then approve the wording.",
+    status: "Preview the letter, then use Send now.",
     touch: 1,
     subject: "A note",
     body: "Hello from Drumheller.",
-    canApproveWording: true,
   }),
   emptyCoco({
-    stage: "wording-approved",
-    stageLabel: "Wording approved",
+    stage: "draft-ready",
+    stageLabel: "Draft ready",
     status: "Preview the letter, then use Send now.",
     touch: 1,
     subject: "A note",
@@ -49,18 +46,16 @@ const stages: CocoJoin[] = [
   emptyCoco({ stage: "replied", stageLabel: "Replied" }),
   emptyCoco({ stage: "booked", stageLabel: "Booked" }),
   emptyCoco({ stage: "won", stageLabel: "Won" }),
-  emptyCoco({ stage: "closed", stageLabel: "Lost" }),
-  emptyCoco({ stage: "draft-skipped", stageLabel: "Draft skipped: No retreat fit", skipNote: "No retreat fit", status: "Coco skipped this draft. No retreat fit" }),
+  emptyCoco({ stage: "lost", stageLabel: "Lost" }),
   emptyCoco({
-    stage: "draft-flagged",
-    stageLabel: "Draft flagged",
+    stage: "draft-ready",
+    stageLabel: "Draft ready",
     status: 'The draft says "Tess and I".',
     subject: "A note",
     body: "Tess and I will write.",
     touch: 1,
     draftFlag: 'The draft says "Tess and I".',
     draftRejected: { at: "2026-11-20T19:40:00.000Z", check: "tess-and-i" },
-    canApproveDraft: false,
   }),
 ];
 
@@ -209,8 +204,8 @@ test("the desk hides a card only when the stored judgement says not a buyer", ()
 
 test("Coco's skip reason is shown once", () => {
   const coco = emptyCoco({
-    stage: "draft-skipped",
-    stageLabel: "Draft skipped: No retreat fit",
+    stage: "queued",
+    stageLabel: "Queued",
     status: "Coco skipped this draft. No retreat fit",
     skipNote: "No retreat fit",
   });
@@ -218,11 +213,11 @@ test("Coco's skip reason is shown once", () => {
   const html = renderToStaticMarkup(
     createElement(LeadCardActions, { cardId: "skipped", coco, subject: "", body: "" }),
   );
-  assert.equal(lines.stage, "Draft skipped");
+  assert.equal(lines.stage, "Queued");
   assert.equal(lines.note, "No retreat fit");
   assert.equal(lines.status.includes("No retreat fit"), false);
   assert.equal(html.split("No retreat fit").length - 1, 1);
-  assert.equal(html.includes("Draft skipped"), true);
+  assert.equal(html.includes("Queued"), true);
   assert.equal(html.includes("No draft yet."), false);
   assert.equal(html.includes("\u2014"), false);
 });
@@ -275,8 +270,7 @@ test("a rejected write-back is flagged with the reason, and the skip reason stay
 
 test("subject and email stay hidden until a draft exists", () => {
   const hidden: Array<{ name: string; coco: CocoJoin; draftWait?: "rejected" }> = [
-    { name: "new", coco: emptyCoco({ stage: "new", stageLabel: "Unreviewed" }) },
-    { name: "approved", coco: emptyCoco({ stage: "approved", stageLabel: "Approved", status: "Approved." }) },
+    { name: "queued-plain", coco: emptyCoco({ stage: "queued", stageLabel: "Queued" }) },
     { name: "queued", coco: emptyCoco({ stage: "queued", stageLabel: "Queued", status: "Approved, waiting for Coco.", touch: 1 }) },
     { name: "drafting", coco: emptyCoco({ stage: "drafting", stageLabel: "Drafting", status: "Coco is writing the draft.", touch: 1 }) },
     {
@@ -293,8 +287,8 @@ test("subject and email stay hidden until a draft exists", () => {
     {
       name: "skipped",
       coco: emptyCoco({
-        stage: "draft-skipped",
-        stageLabel: "Draft skipped",
+        stage: "queued",
+        stageLabel: "Queued",
         skipNote: "No retreat fit",
         status: "",
       }),
@@ -322,7 +316,7 @@ test("subject and email stay hidden until a draft exists", () => {
   const retrying = renderToStaticMarkup(
     createElement(LeadCardActions, {
       cardId: "much-better",
-      coco: hidden[4]?.coco ?? emptyCoco(),
+      coco: hidden[3]?.coco ?? emptyCoco(),
       subject: "",
       body: "",
       draftWait: "rejected",
@@ -334,7 +328,7 @@ test("subject and email stay hidden until a draft exists", () => {
   const skipped = renderToStaticMarkup(
     createElement(LeadCardActions, {
       cardId: "much-better",
-      coco: hidden[5]?.coco ?? emptyCoco(),
+      coco: hidden[4]?.coco ?? emptyCoco(),
       subject: "",
       body: "",
     }),
@@ -474,31 +468,28 @@ test("the card notes when the unsubscribe link was added", () => {
   assert.equal(preview?.[0]?.includes("<a") ?? true, false);
   assert.match(preview?.[0] ?? "", /text-xs/);
   assert.equal(html.includes("[SENDER IDENTIFICATION PENDING LEGAL]"), false);
-  assert.equal(controlLabels(html).includes("Approve to send"), true);
+  assert.equal(controlLabels(html).includes("Approve to send"), false);
+  assert.equal(controlLabels(html).includes("Send now"), true);
   assert.equal(html.includes("\u2014"), false);
 });
 
-test("Approve and draft is not offered when the card is not sendable", () => {
+test("Ask Coco to draft is not offered", () => {
   const hidden = renderToStaticMarkup(
     createElement(LeadCardActions, {
       cardId: "low",
-      coco: emptyCoco({ stage: "new", stageLabel: "Unreviewed", canApproveDraft: false }),
+      coco: emptyCoco({ stage: "queued", stageLabel: "Queued" }),
       subject: "",
       body: "",
     }),
   );
   assert.equal(controlLabels(hidden).includes("Ask Coco to draft"), false);
-
-  const shown = renderToStaticMarkup(
-    createElement(LeadCardActions, {
-      cardId: "ready",
-      coco: emptyCoco({ stage: "new", stageLabel: "Unreviewed", canApproveDraft: true }),
-      subject: "",
-      body: "",
-    }),
-  );
-  assert.equal(controlLabels(shown).includes("Ask Coco to draft"), true);
+  assert.equal(controlLabels(hidden).includes("Approve and draft"), false);
+  assert.equal(htmlIncludesRedraft(hidden), false);
 });
+
+function htmlIncludesRedraft(html: string) {
+  return controlLabels(html).includes("Redraft");
+}
 
 test("the card page has no Send control and no mail link in any stage", () => {
   const seen = new Set<CocoStage>();
@@ -511,7 +502,7 @@ test("the card page has no Send control and no mail link in any stage", () => {
         subject: coco.subject,
         body: coco.body,
         menusOpen: true,
-        openMenu: coco.stage === "new" ? "skip" : coco.stage === "sent" ? "stop" : null,
+        openMenu: coco.skipNote === "menu" ? "skip" : coco.stage === "sent" ? "stop" : null,
       }),
     );
     assert.equal(html.includes("mailto:"), false, coco.stage);
@@ -530,8 +521,8 @@ test("the card page has no Send control and no mail link in any stage", () => {
       assert.equal(labels.includes("Preview"), false, coco.stage);
       assert.equal(labels.includes("Send now"), false, coco.stage);
     }
-    if (coco.stage === "wording-approved") assert.equal(html.includes("chris@badlandsbootcamp.com"), true);
-    if (coco.stage === "new") assert.equal(labels.includes("Wrong size"), true);
+    if (coco.canWithdraw) assert.equal(html.includes("chris@badlandsbootcamp.com"), true);
+    if (coco.skipNote === "menu") assert.equal(labels.includes("Wrong size"), true);
     if (coco.stage === "sent") assert.equal(labels.includes("Do not contact this person"), true);
     if (coco.stage === "sent") assert.equal(labels.includes("Do not contact this company"), true);
     if (coco.stage === "queued" || coco.stage === "drafting") {
@@ -544,25 +535,27 @@ test("the card page has no Send control and no mail link in any stage", () => {
       assert.equal(html.includes("Coco drafting"), false);
       assert.equal(html.includes('id="card-1-subject"'), true);
     }
-    if (coco.stage === "draft-ready") assert.equal(labels.includes("Approve to send"), true);
-    if (coco.stage === "draft-flagged") {
+    if (coco.stage === "draft-ready" && !coco.draftFlag) assert.equal(labels.includes("Approve to send"), false);
+    if (coco.draftFlag) {
       assert.equal(html.includes("data-draft-flag=\"failed\""), true);
       assert.equal(html.includes("Draft flagged"), true);
       assert.equal(html.includes("The draft says"), true);
       assert.equal(html.includes("This copy says"), false);
       assert.equal(html.includes('id="card-1-subject"'), true);
-      assert.equal(html.includes("Rewrite with Coco"), true);
+      assert.equal(html.includes("Redraft"), true);
+      assert.equal(html.includes("Rewrite with Coco"), false);
       assert.equal(html.includes("disabled"), true);
       assert.equal(html.includes("animate-spin"), false);
     }
     assert.equal(html.includes(">None yet<"), true, coco.stage);
     assert.equal(html.includes("After they reply"), false, coco.stage);
     assert.equal(html.includes("Close not a fit"), false, coco.stage);
-    if (coco.stage === "wording-approved") assert.equal(labels.includes("Take back send approval"), true);
-    assert.equal(labels.includes("Ask Coco to draft") || coco.stage !== "new", true);
+    if (coco.canWithdraw) assert.equal(labels.includes("Take back send approval"), true);
+    assert.equal(labels.includes("Ask Coco to draft"), false);
   }
   assert.equal(seen.has("draft-ready"), true);
-  assert.equal(seen.has("wording-approved"), true);
+  assert.equal(seen.has("queued"), true);
+  assert.equal(seen.has("lost"), true);
 });
 
 test("a queued or drafting card shows Coco writing, then the same editor when the draft arrives", () => {
@@ -613,7 +606,8 @@ test("a queued or drafting card shows Coco writing, then the same editor when th
   assert.equal(ready.includes("Coco drafting"), false);
   assert.equal(ready.includes("A week in Drumheller"), true);
   assert.equal(ready.includes("Ada, a team of 12 can come for three days."), true);
-  assert.equal(controlLabels(ready).includes("Approve to send"), true);
+  assert.equal(controlLabels(ready).includes("Approve to send"), false);
+  assert.equal(controlLabels(ready).includes("Send now"), true);
   assert.equal(controlLabels(ready).includes("Save draft without sending"), true);
 
   const link = "https://www.unearthself.xyz/u/payload.signature";
@@ -639,13 +633,13 @@ test("a queued or drafting card shows Coco writing, then the same editor when th
   assert.equal(linked.includes("Unsubscribe here"), true);
   const textarea = linked.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/);
   assert.equal(textarea?.[1]?.includes("payload.signature") ?? false, false);
-  assert.equal(controlLabels(linked).includes("Approve to send"), true);
+  assert.equal(controlLabels(linked).includes("Approve to send"), false);
   assert.equal(controlLabels(linked).includes("Ask Coco to draft"), false);
 
   const blocked = renderToStaticMarkup(
     createElement(LeadCardActions, {
       cardId: "card-1",
-      coco: emptyCoco({ stage: "blocked", stageLabel: "Blocked", canApproveDraft: false, blocked: ["There is no email address."] }),
+      coco: emptyCoco({ stage: "lost", stageLabel: "Lost", blocked: ["There is no email address."] }),
       subject: "",
       body: "",
     }),
@@ -675,7 +669,8 @@ test("a leaked draft shows Needs edit and approve stays off", () => {
   assert.equal(html.includes("Needs edit"), true);
   assert.equal(html.includes("The draft has internal notes or an unfilled slot."), true);
   assert.equal(html.includes("disabled"), true);
-  assert.equal(controlLabels(html).includes("Approve to send"), true);
+  assert.equal(controlLabels(html).includes("Approve to send"), false);
+  assert.equal(html.includes("This letter is not ready to send."), true);
 });
 
 test("a blocked lead stays on the desk, a bad greeting is flagged, and the humanizer can turn approve off", () => {
@@ -703,7 +698,7 @@ test("a blocked lead stays on the desk, a bad greeting is flagged, and the human
   assert.equal(html.includes("data-greeting=\"neutral\""), true);
   assert.equal(html.includes("No usable first name. The greeting is Hello."), true);
   assert.equal(html.includes("data-humanizer=\"fail\""), true);
-  assert.equal(html.includes("Approve to send is off."), true);
+  assert.equal(html.includes("This letter is not ready to send."), true);
   assert.equal(html.includes("disabled"), true);
   assert.equal(html.includes("Hand file"), false);
   assert.equal(html.includes("Back to unreviewed"), false);
@@ -715,8 +710,8 @@ test("draft polling stops when the draft arrives, the card closes, or the wait r
   assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "drafting", subject: "", body: "" })), true);
   assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "queued", subject: "A week in Drumheller", body: "" })), false);
   assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "draft-ready", subject: "A week in Drumheller", body: "Hello." })), false);
-  assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "approved" })), false);
-  assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "blocked" })), false);
+  assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "sent" })), false);
+  assert.equal(cocoAwaitingDraft(emptyCoco({ stage: "lost" })), false);
 
   assert.equal(draftPollDecision({ awaiting: true, elapsedMs: 0 }), "poll");
   assert.equal(draftPollDecision({ awaiting: true, elapsedMs: COCO_DRAFT_WAIT_MS - 1 }), "poll");

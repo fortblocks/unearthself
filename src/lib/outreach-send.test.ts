@@ -18,8 +18,10 @@ import {
   OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   OUTREACH_SOLICITATION_LINE,
+  RETIRED_SENDER_LINE,
   composeLetterWithFooter,
   outreachFooterError,
+  unsubscribeBlock,
   unsubscribeUrl,
   withOutreachFooter,
 } from "./hunter-outreach.ts";
@@ -930,5 +932,130 @@ describe("human outreach send", { concurrency: 1 }, () => {
       .find((item) => item?.card === card.id && item.result === "sent");
     assert.equal(sentLog?.contentHash, before.contentHash);
     assert.match(mail.sent[0] ?? "", /Unsubscribe/);
+  });
+
+  test("a no-hook letter that is not the exact template is refused at send", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const card = company({ id: "drift-card" });
+    const letter = noHookLetter(card);
+    assert.ok(letter);
+    await seed(redis, card, `${letter.body}x`, letter.subject);
+    const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+    const record = JSON.parse(raw ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
+    if (record.drafts?.["1"]) record.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
+    const drifted = await sendReady(redis, card, mail);
+    assert.equal(drifted.result.ok, false);
+    assert.equal(drifted.result.reason, "no-hook template drift");
+    assert.equal(mail.sent.length, 0);
+
+    const shifted = noHookLetter(card);
+    assert.ok(shifted);
+    await seed(redis, card, shifted.body, `${shifted.subject} `);
+    const again = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, card.id)) ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
+    if (again.drafts?.["1"]) again.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(again) });
+    const subjectDrift = await sendReady(redis, card, mail);
+    assert.equal(subjectDrift.result.reason, "no-hook template drift");
+
+    const stale = noHookLetter(card);
+    assert.ok(stale);
+    await seed(
+      redis,
+      card,
+      "Hi Ada,\n\nI'm writing to you because Northwind Example is growing its team.",
+      "A different room for the Northwind Example team",
+    );
+    const old = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, card.id)) ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
+    if (old.drafts?.["1"]) old.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(old) });
+    const v1 = await sendReady(redis, card, mail);
+    assert.equal(v1.result.reason, "no-hook template drift");
+  });
+
+  test("legal slot and footer drift is refused at send, and an exact v2 letter is sent", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const sample = company({ id: "legal-sample" });
+    const letter = noHookLetter(sample);
+    assert.ok(letter);
+
+    async function refuse(card: Company, body: string, reason: string) {
+      await seed(redis, card, body, letter?.subject ?? "");
+      const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+      const record = JSON.parse(raw ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
+      if (record.drafts?.["1"]) record.drafts["1"].noHook = true;
+      await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
+      const sent = await sendReady(redis, card, mail);
+      assert.equal(sent.result.ok, false, card.id);
+      assert.equal(sent.result.reason, reason, card.id);
+      assert.equal(mail.sent.length, 0, card.id);
+    }
+
+    const space = company({ id: "send-space" });
+    const spaceLink = unsubscribeUrl(space.id);
+    assert.ok(spaceLink);
+    await refuse(
+      company({ id: "send-after-sender" }),
+      `${letter.body}\n\n${RETIRED_SENDER_LINE}\nA second date is open.`,
+      "no-hook template drift",
+    );
+    await refuse(company({ id: "send-blanks" }), letter.body.replace("\n\n", "\n\n\n"), "no-hook template drift");
+    await refuse(space, `${letter.body} \n\n${unsubscribeBlock(spaceLink)}`, "no-hook template drift");
+    const blockedOrgs = [
+      ["send-nel", `Northwind${"\u0085"}`],
+      ["send-c1", `Northwind${"\u0081"}`],
+      ["send-ideographic", "example。com"],
+      ["send-fullwidth", "www．example．com"],
+      ["send-bang", "Northwind！Hire now"],
+      ["send-markdown", "[example。com](www．example．com)"],
+      ["send-at", "team@northwind"],
+      ["send-zwsp", `Northwind${"\u200B"}`],
+      ["send-bom", `${"\uFEFF"}Northwind`],
+      ["send-bidi", `Northwind${"\u202E"}Example`],
+      ["send-double-space", "Northwind  Example"],
+      ["send-co", "Acme Co."],
+      ["send-url", "https://northwind.example"],
+      ["send-newline", "Northwind\nExample"],
+      ["send-sentence", "Northwind Example. They hire fast"],
+      ["send-long", "N".repeat(81)],
+    ] as const;
+    for (const [id, org] of blockedOrgs) {
+      await refuse(company({ id, org }), letter.body.replace("Northwind Example", org), "humanizer");
+    }
+    async function accept(card: Company, body: string) {
+      await seed(redis, card, body, letter?.subject ?? "");
+      const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+      const record = JSON.parse(raw ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
+      if (record.drafts?.["1"]) record.drafts["1"].noHook = true;
+      await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
+      const sent = await sendReady(redis, card, mail);
+      assert.equal(sent.result.ok, true, `${card.id} ${sent.result.reason}`);
+    }
+
+    const bare = company({ id: "send-exact" });
+    await accept(bare, letter.body);
+    const footered = company({ id: "send-exact-footer" });
+    const footerLink = unsubscribeUrl(footered.id);
+    assert.ok(footerLink);
+    await accept(footered, `${letter.body}\n\n${unsubscribeBlock(footerLink)}`);
+    for (const [id, org] of [
+      ["send-obrien", "O'Brien & Sons"],
+      ["send-smith", "Smith-Jones (Canada)"],
+      ["send-cafe", "Café Ñandú"],
+    ] as const) {
+      const named = company({ id, org });
+      const namedLetter = noHookLetter(named);
+      assert.ok(namedLetter, id);
+      await accept(named, namedLetter.body);
+    }
+    await accept(
+      company({ id: "send-html", buyerName: "<b>Ada</b> North" }),
+      letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
+    );
+    assert.equal(mail.sent.length, 6);
   });
 });

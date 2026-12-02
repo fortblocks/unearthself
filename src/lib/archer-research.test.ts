@@ -259,9 +259,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "stale"), null);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     const sourcedCard = book?.companies.find((item) => item.id === "sourced");
-    assert.equal(sourcedCard?.cocoDraft, "pending");
-    assert.notEqual(sourcedCard?.cocoDraft, "checked");
-    assert.equal(leadOnDefaultView(sourcedCard ?? sourced), false);
+    assert.equal(sourcedCard?.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(sourcedCard ?? sourced), true);
     assert.equal(leadOnDefaultView({ ...(sourcedCard ?? sourced), cocoDraft: "checked" }), true);
     const again: WakeCall[] = [];
     await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(again) });
@@ -385,11 +384,10 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(hookedCard.hook?.text, HOOK);
     assert.equal(hookedCard.facts?.some((fact) => fact.snippet === HOOK), true);
     assert.equal(readRecord(redis, "hooked")?.draftSkipped, undefined);
-    assert.equal(readRecord(redis, "hooked")?.drafts?.["1"]?.humanizerPass, false);
+    assert.equal(readRecord(redis, "hooked")?.drafts?.["1"]?.humanizerPass, true);
     assert.equal((readRecord(redis, "hooked")?.drafts?.["1"]?.body ?? "").includes(HOOK.replace(/\.$/, "")), true);
-    assert.equal(hookedCard.cocoDraft, "pending");
-    assert.notEqual(hookedCard.cocoDraft, "checked");
-    assert.equal(leadOnDefaultView(hookedCard), false);
+    assert.equal(hookedCard.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(hookedCard), true);
     assert.equal(leadOnDefaultView({ ...hookedCard, cocoDraft: "checked" }), true);
   });
 
@@ -436,7 +434,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "notes-only")?.draftSkipped, undefined);
     assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes(stored.facts?.[0]?.snippet ?? "missing"), false);
-    assert.notEqual(stored.cocoDraft, "checked");
+    assert.equal(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored, { needsResearch: true }), false);
   });
 
@@ -593,8 +591,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(record?.researchedNoFact?.reason, "No dated fact on the about page.");
     const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
     const stored = book?.companies.find((item) => item.id === "quiet");
-    assert.notEqual(stored?.cocoDraft, "checked");
-    assert.equal(leadOnDefaultView(stored ?? quiet), false);
+    assert.equal(stored?.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(stored ?? quiet), true);
   });
 
   test("a no-fact post is not woken again, and a later fact still wakes Coco", async () => {
@@ -686,8 +684,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.noHook, undefined);
     assert.equal(readRecord(redis, "quiet")?.sendApproved, undefined);
     assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes(HOOK.replace(/\.$/, "")), true);
-    assert.equal(stored.cocoDraft, "pending");
-    assert.notEqual(stored.cocoDraft, "checked");
-    assert.equal(leadOnDefaultView(stored), false);
+    assert.equal(stored.cocoDraft, "checked");
+    assert.equal(leadOnDefaultView(stored), true);
   });
 });

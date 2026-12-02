@@ -2,10 +2,11 @@
  * After leads are filed and scored, draft a few of them.
  * Today's cards come first. Older contact-ready cards in the lookback window follow.
  * Queued, rate-limited, and skipped once the monthly cap is spent.
- * Nothing here sends mail. Approve still belongs to Christopher.
+ * Nothing here sends mail. Send All is the only send.
  */
 
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
+import { countApolloUnverified } from "./apollo-unverified.ts";
 import { archerWebhookConfigured, wakeArcherResearch } from "./archer-wake.ts";
 import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON, noHookLetter, noHookLetterReference } from "./coco-letter.ts";
 import { noHookSlotFilled } from "./coco-no-hook.ts";
@@ -20,6 +21,7 @@ import {
   noteArcherWoken,
   readOutreachMap,
   replaceUnsentNoHookDraft,
+  settleStaleNoHookDraft,
   storeBackgroundDraft,
   wakeCocoDraft,
   type OutreachRecord,
@@ -507,8 +509,19 @@ export async function predraftFiledLeads(options?: {
   const dnc = await loadDoNotContact(redis);
   const refreshed = await loadBook();
   const book = refreshed.storage === "redis" ? refreshed.book : loaded.book;
+  const apolloUnverified = countApolloUnverified(book.companies);
+  console.info(JSON.stringify({ predraft: "apollo-unverified", ...apolloUnverified }));
   const freshRecords = await readOutreachMap(redis);
   const wake = options?.wake ?? predraftWakeTarget();
+  for (const company of book.companies) {
+    if (isTestCard(company)) continue;
+    const settled = await settleStaleNoHookDraft(company, { requeue: true });
+    if (settled.kind !== "stale" || !settled.wake) continue;
+    const reserved = await reserveCounter(redis, predraftCounterKey(today), HUNTER_DAILY_CARD_TARGET);
+    if (!reserved.allowed) continue;
+    const result = await wake.wake(company.id, options?.fetchImpl);
+    if (!result.called || result.status < 200 || result.status >= 300) await redis.decr(predraftCounterKey(today));
+  }
   const promotedWakes = await promoteNoHookDrafts(book.companies, freshRecords, wake, options?.fetchImpl);
   const records = await readOutreachMap(redis);
   if (options?.funnel) {

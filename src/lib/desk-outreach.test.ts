@@ -485,16 +485,18 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.match(view, /"Preview"/);
     assert.match(view, /"Send now"/);
     const outreach = readFileSync(new URL("./hunter-outreach.ts", import.meta.url), "utf8");
-    const queue = outreach.slice(
-      outreach.indexOf("export async function approveAndQueueForCoco"),
+    assert.equal(outreach.includes("export async function approveAndQueueForCoco"), false);
+    assert.equal(outreach.includes("export async function approveWording"), false);
+    const enqueue = outreach.slice(
+      outreach.indexOf("export async function enqueueOutreach"),
+      outreach.indexOf("export async function redraftFlaggedDraft"),
+    );
+    assert.equal(enqueue.includes("wakeCocoDraft"), false);
+    const redraft = outreach.slice(
+      outreach.indexOf("export async function redraftFlaggedDraft"),
       outreach.indexOf("export async function saveCocoDraftEdit"),
     );
-    const wording = outreach.slice(
-      outreach.indexOf("export async function approveWording"),
-      outreach.indexOf("export async function withdrawWording"),
-    );
-    assert.equal(queue.includes("wakeCocoDraft"), false);
-    assert.equal(wording.includes("wakeCocoDraft"), false);
+    assert.equal(redraft.includes("wakeCocoDraft"), true);
     const predraft = readFileSync(new URL("./coco-predraft.ts", import.meta.url), "utf8");
     assert.equal(predraft.includes("wakeCocoDraft"), true);
     assert.equal(OUTREACH_SEND_ENABLED, true);

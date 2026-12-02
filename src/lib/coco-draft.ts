@@ -2,7 +2,7 @@
  * Coco draft status on a lead card.
  * pending: Hunter filed the card, or the wake asked Coco to write.
  * drafted: Coco posted a draft. The Copy Humanizer pass is not done.
- * checked: Coco posted checked true. The Copy Humanizer pass is done.
+ * checked: The Copy Humanizer passed on store, or the stored letter is the exact no-hook template.
  *
  * Coco posts the draft to the existing outreach route. The only new field is checked.
  * POST /api/hunter/outreach
@@ -21,7 +21,7 @@
  *   "variantId": "<slug>",
  *   "checked": true
  * }
- * checked is optional. true sets checked. Omit it, or send false, and the card becomes drafted.
+ * checked on the event is ignored. The server runs the check when the draft is stored.
  * sources may still be sent. It is not required.
  */
 
@@ -53,19 +53,18 @@ export function needsResearchWithNothingSourced(company: Company, skipReason: st
   return cardHasNothingSourced(company);
 }
 
-/** Already sent, wording-approved, or review-approved. These stay on the desk. */
+/** Already sent, or a stored send approval that has not been withdrawn. These stay on the desk. */
 export function leadKeptInFlight(
   company: { review?: string | null; pipeline?: string | null },
   cues: { sent?: boolean; sendApproved?: boolean } = {},
 ) {
-  if (company.review === "approved") return true;
   if (company.pipeline && SENT_PIPELINE.has(company.pipeline)) return true;
   if (cues.sent || cues.sendApproved) return true;
   return false;
 }
 
 /**
- * Default desk views. Checked cards, plus anything already sent or approved.
+ * Default desk views. Checked cards, plus anything already sent.
  * A Needs research card with nothing sourced stays off those views.
  */
 export function leadOnDefaultView(
@@ -91,7 +90,7 @@ export function deskCocoCues(coco?: { stage?: string; stageLabel?: string; skipN
   const stage = coco?.stage ?? "";
   return {
     sent: stage === "sent" || stage === "replied" || stage === "booked" || stage === "won",
-    sendApproved: stage === "wording-approved",
+    sendApproved: false,
     needsResearch: coco?.stageLabel === NEEDS_RESEARCH_REASON || coco?.skipNote === NEEDS_RESEARCH_REASON,
   };
 }
@@ -117,5 +116,5 @@ export function hasCompletedCocoDraft(
 
 /** Waiting cards are not expired backlog and must not keep the alarm ringing. */
 export function cocoDraftBlocksBacklog(company: { cocoDraft?: string | null }) {
-  return company.cocoDraft === "pending" || company.cocoDraft === "drafted";
+  return company.cocoDraft === "pending" || company.cocoDraft === "drafted" || company.cocoDraft === "checked";
 }

@@ -44,10 +44,9 @@ const quietClass =
   "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
 const kickerClass = "text-xs font-semibold tracking-widest text-[#7A5B2B] uppercase";
 
-const SEND_LINE =
-  "Approving does not send. The letter goes from chris@badlandsbootcamp.com when you Preview it and use Send now.";
+const SEND_LINE = "Preview the letter, then use Send now.";
 const APPROVED_LINE =
-  "Approved. This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now.";
+  "This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now.";
 
 /** The named contact's published email. Blank and whitespace count as none. */
 export function hasPublishedEmail(company: { email?: string | null }) {
@@ -90,8 +89,8 @@ export function companiesOnDesk<T extends Company>(
 export function skipReasonLines(coco: { stage: string; stageLabel: string; status: string; skipNote: string }) {
   const reason = coco.skipNote.trim();
   if (coco.stageLabel === "Needs research" || reason === "Needs research") return { stage: "Needs research", status: "", note: "" };
-  if (coco.stage !== "draft-skipped" || !reason) return { stage: coco.stageLabel, status: coco.status, note: "" };
-  const stage = coco.stageLabel.includes(reason) ? "Draft skipped" : coco.stageLabel;
+  if (coco.stage !== "queued" || !reason) return { stage: coco.stageLabel, status: coco.status, note: "" };
+  const stage = coco.stageLabel === "Queued" ? "Queued" : coco.stageLabel;
   const status = coco.status.includes(reason) ? "" : coco.status;
   return { stage, status, note: reason };
 }
@@ -242,10 +241,9 @@ export function LeadCardActions({
   );
   const badGreeting = greetingNameCheck(body);
   const letterCheck = draftRejectionCheck(subject, body);
-  const editable = coco.stage === "draft-ready" || coco.stage === "wording-approved" || coco.stage === "draft-flagged";
+  const editable = coco.stage === "draft-ready" || Boolean(coco.draftFlag);
   const awaiting = cocoAwaitingDraft(coco);
-  const editorFlag =
-    coco.stage === "draft-flagged" ? coco.draftFlag || draftRejectionReason(coco.draftRejected?.check ?? "rejected") : "";
+  const editorFlag = coco.draftFlag || "";
   const waitReason =
     awaiting && (draftWait === "rejected" || Boolean(coco.draftRejected?.check))
       ? draftRejectionReason(coco.draftRejected?.check ?? "rejected")
@@ -253,7 +251,7 @@ export function LeadCardActions({
   const wait = waitReason ? null : !awaiting ? null : draftWait === "late" ? "late" : "writing";
   const skip = skipReasonLines(coco);
   const hasDraft = hasDraftCopy(subject, body, coco.subject, coco.body);
-  const showEditor = hasDraft || coco.stage === "draft-flagged";
+  const showEditor = hasDraft || Boolean(coco.draftFlag);
   const link = coco.unsubscribeUrl;
   const letter = link ? letterWithoutUnsubscribe(body, link) : body;
   const rows = Math.min(
@@ -275,8 +273,7 @@ export function LeadCardActions({
     ...voice.notes,
   ];
   const shownWarnings = warnings.filter((warning) => !bannerAlreadyStates(warning, ruleNotes));
-  const showApprove = showEditor && !coco.canWithdraw;
-  const askCoco = !showEditor && coco.canApproveDraft && coco.stage !== "draft-flagged";
+  const showRedraft = Boolean(coco.draftFlag);
   const receiptAt = sentAt || coco.lastSentAt;
   const receiptId = gmailMessageId || coco.gmailMessageId;
   const receipt = receiptId ? sentDeskLine(receiptAt) : "";
@@ -340,7 +337,7 @@ export function LeadCardActions({
                     "data-humanizer": voice.pass ? "pass" : "fail",
                     ...(editorFlag ? { "data-draft-flag": "failed" } : {}),
                   },
-                  createElement("p", { className: "text-sm font-semibold text-coal" }, editorFlag ? DRAFT_FLAGGED_COPY : "Approve to send is off."),
+                  createElement("p", { className: "text-sm font-semibold text-coal" }, editorFlag ? DRAFT_FLAGGED_COPY : "This letter is not ready to send."),
                   ...ruleNotes.map((note) => createElement("p", { key: note, className: "mt-1 text-sm text-coal" }, note)),
                 )
               : null,
@@ -371,13 +368,12 @@ export function LeadCardActions({
           createElement(
             "div",
             { className: "sticky bottom-0 z-10 mt-3 grid gap-2 bg-paper py-3 sm:static" },
-            showApprove ? actionButton("Approve to send", onApproveWording, true, approveBlocked) : null,
             coco.canWithdraw ? optionButton("Take back send approval", onWithdraw) : null,
             showEditor ? createElement("button", { type: "button", className: quietClass, onClick: onSaveCopy }, "Save draft without sending") : null,
-            coco.stage === "draft-flagged"
-              ? createElement("button", { type: "button", className: buttonClass, onClick: onApproveDraft }, "Rewrite with Coco")
+            showRedraft
+              ? createElement("button", { type: "button", className: buttonClass, onClick: onApproveDraft }, "Redraft")
               : null,
-            showApprove
+            showEditor
               ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, SEND_LINE)
               : null,
             coco.canWithdraw
@@ -404,9 +400,7 @@ export function LeadCardActions({
               : null,
           ),
         )
-      : askCoco
-        ? createElement("div", { className: "grid" }, actionButton("Ask Coco to draft", onApproveDraft, true))
-        : null,
+      : null,
     createElement(
       "div",
       { className: "relative", "data-actions": "lead-card" },
@@ -553,8 +547,8 @@ function spinner() {
 
 export function emptyCoco(partial: Partial<CocoJoin> = {}): CocoJoin {
   return {
-    stage: "new",
-    stageLabel: "Unreviewed",
+    stage: "queued",
+    stageLabel: "Queued",
     status: "",
     touch: null,
     subject: "",

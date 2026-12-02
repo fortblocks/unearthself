@@ -230,11 +230,11 @@ describe("lead archive", { concurrency: 1 }, () => {
 
     const now = new Date("2026-11-30T18:00:00.000Z");
     const result = await archiveUnreviewedBeforeToday({ today: TODAY, now });
-    assert.equal(result.before, 8);
+    assert.equal(result.before, 7);
     assert.equal(result.after, 1);
-    assert.equal(result.fromUnreviewed, 6);
+    assert.equal(result.fromUnreviewed, 5);
     assert.equal(result.stampedExpired, 1);
-    assert.equal(result.archived, 7);
+    assert.equal(result.archived, 6);
     assert.equal(result.backupKey.startsWith(ARCHIVE_BACKUP_PREFIX), true);
     assert.equal(result.backup.cards.find((item) => item.id === "old-a")?.email, originalEmail);
     const priorExpired = result.backup.cards.find((item) => item.id === "already");
@@ -249,7 +249,8 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(byId.get("old-a")?.archivedOn, TODAY);
     assert.equal(byId.get("old-a")?.email, "new@old-a.example.com");
     assert.equal(byId.get("old-b")?.review, "expired-unreviewed");
-    assert.equal(byId.get("drafted")?.archivedOn, TODAY);
+    assert.equal(byId.get("drafted")?.review, "unreviewed");
+    assert.equal(byId.get("drafted")?.archivedOn, undefined);
     assert.equal(byId.get("batch")?.archivedOn, TODAY);
     assert.equal(byId.get("old-c")?.review, "approved");
     assert.equal(byId.get("old-c")?.archivedOn, undefined);
@@ -270,7 +271,7 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(expiredUnreviewedAlarmCount(book?.companies ?? []), 0);
 
     const downloaded = await readArchiveBackup(result.backupKey);
-    assert.equal(downloaded.cards.length, 8);
+    assert.equal(downloaded.cards.length, 7);
     assert.equal(downloaded.at, now.toISOString());
 
     const drafted = redis.hashes.get(HUNTER_OUTREACH_KEY)?.drafted as { touches: number };
@@ -294,8 +295,8 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(next.get("old-a")?.archivedOn, undefined);
     assert.equal(next.get("old-a")?.email, "later@old-a.example.com");
     assert.equal(next.get("old-b")?.review, "approved");
-    assert.equal(next.get("drafted")?.review, "expired-unreviewed");
-    assert.equal(next.get("drafted")?.archivedOn, TODAY);
+    assert.equal(next.get("drafted")?.review, "unreviewed");
+    assert.equal(next.get("drafted")?.archivedOn, undefined);
     assert.equal(next.get("inflight")?.review, "expired-unreviewed");
     assert.equal(next.get("inflight")?.archivedOn, TODAY);
     assert.equal(next.get("queued")?.review, "expired-unreviewed");
@@ -454,7 +455,7 @@ describe("lead archive", { concurrency: 1 }, () => {
       ],
       ["today", { cardId: "today", touches: 0, events: [], queue: { queuedAt, queuedBy: "chris" } }],
     ]);
-    assert.equal(countArchiveBacklog(companies, records, TODAY), 3);
+    assert.equal(countArchiveBacklog(companies, records, TODAY), 2);
     const redis = memoryRedis();
     redis.hashes.set(HUNTER_OUTREACH_KEY, Object.fromEntries(records));
     const outreachBefore = structuredClone(redis.hashes.get(HUNTER_OUTREACH_KEY));
@@ -462,12 +463,12 @@ describe("lead archive", { concurrency: 1 }, () => {
     await redis.set(LEADS_KEY, { ...emptyBook(), companies });
 
     const result = await archiveUnreviewedBeforeToday({ today: TODAY, now: new Date("2026-11-30T18:00:00.000Z") });
-    assert.equal(result.before, 3);
+    assert.equal(result.before, 2);
     assert.equal(result.before, result.archived);
     assert.equal(result.after, 0);
-    assert.equal(result.fromUnreviewed, 3);
+    assert.equal(result.fromUnreviewed, 2);
     assert.equal(result.stampedExpired, 0);
-    assert.deepEqual(result.backup.cards.map((item) => item.id).sort(), ["drafted", "queued", "stale"]);
+    assert.deepEqual(result.backup.cards.map((item) => item.id).sort(), ["queued", "stale"]);
     assert.equal(redis.written.includes(HUNTER_DNC_KEY), false);
     assert.equal(redis.written.includes(HUNTER_OUTREACH_KEY), false);
     assert.deepEqual(redis.hashes.get(HUNTER_OUTREACH_KEY), outreachBefore);
@@ -475,11 +476,11 @@ describe("lead archive", { concurrency: 1 }, () => {
     const book = await redis.get<LeadsBook>(LEADS_KEY);
     const byId = new Map((book?.companies ?? []).map((company) => [company.id, company]));
     assert.equal(byId.size, companies.length);
-    for (const id of ["queued", "drafted", "stale"]) {
+    for (const id of ["queued", "stale"]) {
       assert.equal(byId.get(id)?.review, "expired-unreviewed", id);
       assert.equal(byId.get(id)?.archivedOn, TODAY, id);
     }
-    for (const id of ["sent", "sent-draft", "send", "wording", "approved", "today", "piped"]) {
+    for (const id of ["drafted", "sent", "sent-draft", "send", "wording", "approved", "today", "piped"]) {
       assert.equal(byId.get(id)?.review, id === "approved" ? "approved" : "unreviewed", id);
       assert.equal(byId.get(id)?.archivedOn, undefined, id);
     }

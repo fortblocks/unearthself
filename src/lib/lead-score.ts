@@ -143,8 +143,8 @@ export type Company = {
   /**
    * Coco's draft on this card.
    * pending: Hunter filed it, or the wake asked Coco to write.
-   * drafted: Coco posted a draft and the Copy Humanizer pass is not done.
-   * checked: Coco posted checked true. The Copy Humanizer pass is done.
+   * drafted: A draft is stored and the automatic check has not passed.
+   * checked: The automatic check passed. An exact no-hook letter passes without the Copy Humanizer.
    */
   cocoDraft?: "pending" | "drafted" | "checked";
   skipReason?: "wrong-size" | "wrong-sector" | "no-retreat-signal" | "bad-contact" | "duplicate" | "other";
