@@ -497,7 +497,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(wording.includes("wakeCocoDraft"), false);
     const predraft = readFileSync(new URL("./coco-predraft.ts", import.meta.url), "utf8");
     assert.equal(predraft.includes("wakeCocoDraft"), true);
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     assert.match(outreach, /Preview the letter, then use Send now/);
   });
@@ -541,7 +541,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(logs[1]?.contentHash, hashes.get(second.id));
     assert.equal(logs[0]?.result, "sent");
     assert.match(gmailPosts[0] ?? "", /Unsubscribe/);
-    assert.equal(OUTREACH_SEND_ENABLED, false);
+    assert.equal(OUTREACH_SEND_ENABLED, true);
     const desk = readFileSync(new URL("./desk-outreach.ts", import.meta.url), "utf8");
     const sendSource = readFileSync(new URL("./outreach-send.ts", import.meta.url), "utf8");
     const bulkStart = desk.indexOf("export async function runSendDeskOutreachAll");
