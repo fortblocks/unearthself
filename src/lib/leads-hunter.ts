@@ -63,6 +63,7 @@ import {
   type CardHook,
   type Company,
   type DatedSignal,
+  type LeadConsent,
   type Industry,
   type LeadCity,
   type SizeBand,
@@ -124,6 +125,8 @@ import {
   heartbeatLate,
   isDuplicateCard,
   verifiedHook,
+  consentCopyForDnc,
+  consentsBesideDoNotContact,
   makeDncEntry,
   makeRunClock,
   makeLineage,
@@ -1255,16 +1258,65 @@ async function seedCounter(redis: HunterRedis, key: string, atLeast: number) {
   return Number.isFinite(current) ? current : atLeast;
 }
 
+type ConsentLookup = (domain: string, email: string) => Promise<unknown>;
+
+/** Tests force a failed consent copy. Production leaves this unset. */
+let consentLookupForTests: ConsentLookup | null = null;
+
+export function useConsentLookupForTests(lookup: ConsentLookup | null) {
+  consentLookupForTests = lookup;
+}
+
+/** Cards on this domain whose consent should travel with the do-not-contact entry. */
+async function readConsentBesideDoNotContact(domain: string, email: string): Promise<LeadConsent | LeadConsent[] | undefined> {
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") return undefined;
+  return consentsBesideDoNotContact(loaded.book.companies, domain, email);
+}
+
+/**
+ * The consent to store beside this entry.
+ * Null means the caller already knows this card has none.
+ * Omit to copy from the book: an empty email is every consented card on the domain.
+ * A failed copy returns nothing. It does not throw, so the entry is still written.
+ */
+async function consentToStore(input: {
+  domain: string;
+  email?: string;
+  consent?: LeadConsent | LeadConsent[] | null;
+}): Promise<LeadConsent | LeadConsent[] | undefined> {
+  try {
+    if (input.consent === null) return undefined;
+    const raw =
+      input.consent !== undefined
+        ? input.consent
+        : consentLookupForTests
+          ? await consentLookupForTests(input.domain, input.email ?? "")
+          : await readConsentBesideDoNotContact(input.domain, input.email ?? "");
+    return consentCopyForDnc(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function appendDoNotContact(input: {
   domain: string;
   email?: string;
   reason: DncReason;
   today: string;
+  /** The card's consent. Null means this card has none. Omit to copy from the book. */
+  consent?: LeadConsent | LeadConsent[] | null;
 }) {
   const redis = await getRedisClient();
   if (!redis) throw new Error("Redis is not configured");
   const client = redis as HunterRedis;
-  const next = makeDncEntry(input);
+  const consent = await consentToStore(input);
+  let next: ReturnType<typeof makeDncEntry>;
+  try {
+    next = makeDncEntry({ ...input, consent });
+  } catch {
+    next = makeDncEntry({ ...input, consent: undefined });
+  }
   const entries = await loadDoNotContact(client);
   const writes = dncUpsertPlan(entries, next, input.today);
   if (writes.length === 0) return entries;

@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { consentDesk, consentSendRefusal, readConsentWrite } from "./lead-consent.ts";
+
+const canadaCard = { place: "Calgary, Alberta, Canada", city: "Calgary" };
+const roleFit = "People Lead books team offsites.";
+const checked = {
+  country: "Canada" as const,
+  checkedOn: "2026-12-01",
+  noUnsolicitedStatement: "yes" as const,
+  roleFit,
+};
+
+test("an Apollo email source passes and the desk line is exact", () => {
+  const card = { ...canadaCard, consent: { ...checked, emailSource: "Apollo" } };
+  assert.equal(consentSendRefusal(card), "");
+  const line = consentDesk(card).lines.find((item) => item.label === "emailSource");
+  assert.equal(line?.missing, false);
+  assert.equal(line?.href, undefined);
+  assert.equal(line?.text, "Email source: Apollo (risk accepted by Chris, 1 Dec)");
+  const written = readConsentWrite(canadaCard, { ...checked, emailSource: " Apollo " });
+  assert.equal(written.ok, true);
+  if (written.ok) assert.deepEqual(written.consent, { ...checked, emailSource: "Apollo" });
+});
+
+test("an https email source passes and the desk line is the link", () => {
+  const card = { ...canadaCard, consent: { ...checked, emailSource: "https://northwind.example/team" } };
+  assert.equal(consentSendRefusal(card), "");
+  const line = consentDesk(card).lines.find((item) => item.label === "emailSource");
+  assert.equal(line?.href, "https://northwind.example/team");
+  assert.equal(line?.text, "Published email URL: https://northwind.example/team");
+  assert.equal(line?.missing, false);
+  const written = readConsentWrite(canadaCard, { ...checked, emailSource: "https://northwind.example/team" });
+  assert.equal(written.ok, true);
+  if (written.ok && written.consent.country === "Canada") assert.equal(written.consent.emailSource, "https://northwind.example/team");
+});
+
+test("a missing email source is refused", () => {
+  const card = { ...canadaCard, consent: { ...checked } };
+  assert.equal(consentSendRefusal(card), "Missing: email source");
+  assert.equal(consentDesk(card).lines[0]?.text, "Missing: email source");
+  const written = readConsentWrite(canadaCard, { ...checked });
+  assert.equal(written.ok, false);
+  if (!written.ok) assert.equal(written.field, "emailSource");
+});
+
+test("a bad email source is refused", () => {
+  for (const emailSource of [
+    "http://northwind.example/team",
+    "apollo",
+    "APOLLO",
+    "not-a-url",
+    "https://user:pass@northwind.example/team",
+    "",
+    "https://",
+  ]) {
+    const card = { ...canadaCard, consent: { ...checked, emailSource } };
+    assert.equal(consentSendRefusal(card), "Missing: email source", emailSource);
+    const written = readConsentWrite(canadaCard, { ...checked, emailSource });
+    assert.equal(written.ok, false, emailSource);
+    if (!written.ok) assert.equal(written.field, "emailSource", emailSource);
+  }
+});
+
+test("a legacy publishedEmailUrl is read as the email source", () => {
+  const card = {
+    ...canadaCard,
+    consent: { ...checked, publishedEmailUrl: "https://northwind.example/team" },
+  };
+  assert.equal(consentSendRefusal(card), "");
+  const line = consentDesk(card).lines.find((item) => item.label === "emailSource");
+  assert.equal(line?.href, "https://northwind.example/team");
+  assert.equal(line?.text, "Published email URL: https://northwind.example/team");
+  assert.equal(line?.missing, false);
+});
+
+test("a missing date or role line is refused", () => {
+  const noDate = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", checkedOn: "" } };
+  assert.equal(consentSendRefusal(noDate), "Missing: date checked");
+  const timestamp = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", checkedOn: "2026-12-01T00:00:00Z" } };
+  assert.equal(consentSendRefusal(timestamp), "Missing: date checked");
+  const noRole = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", roleFit: "" } };
+  assert.equal(consentSendRefusal(noRole), "Missing: role fit");
+  const blankRole = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", roleFit: "   " } };
+  assert.equal(consentSendRefusal(blankRole), "Missing: role fit");
+  assert.equal(readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", checkedOn: "2026-11-31" }).ok, false);
+  assert.equal(readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", roleFit: "" }).ok, false);
+});
+
+test("no unsolicited statement refuses Send", () => {
+  const card = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", noUnsolicitedStatement: "no" as const } };
+  assert.equal(consentSendRefusal(card), "The published page has a statement against unsolicited email.");
+  const written = readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", noUnsolicitedStatement: "no" });
+  assert.equal(written.ok, true);
+  if (written.ok && written.consent.country === "Canada") assert.equal(written.consent.noUnsolicitedStatement, "no");
+});
+
+test("a United States card still requires a state and ignores the Canadian source", () => {
+  const place = { place: "Denver, Colorado, United States", city: "Elsewhere" };
+  assert.equal(consentSendRefusal(place), "Missing: state");
+  assert.equal(consentDesk(place).lines[0]?.text, "Missing: state");
+  const ready = { ...place, consent: { country: "United States" as const, state: "Colorado" } };
+  assert.equal(consentSendRefusal(ready), "");
+  assert.equal(consentDesk(ready).lines[0]?.text, "State: Colorado");
+  const written = readConsentWrite(place, { country: "United States", state: "co" });
+  assert.equal(written.ok, true);
+  if (written.ok) assert.deepEqual(written.consent, { country: "United States", state: "Colorado" });
+  const canadianShape = readConsentWrite(place, { ...checked, emailSource: "Apollo" });
+  assert.equal(canadianShape.ok, false);
+  if (!canadianShape.ok) assert.equal(canadianShape.field, "country");
+});
+
+test("an unknown country and any other country are refused", () => {
+  assert.equal(consentSendRefusal({ place: "", city: "Elsewhere" }), "The card's country is unknown.");
+  assert.equal(consentDesk({ place: "", city: "Elsewhere" }).lines[0]?.text, "The card's country is unknown.");
+  assert.equal(consentSendRefusal({ place: "Berlin, Germany", city: "Elsewhere" }), "This card is outside Canada and the United States.");
+  assert.equal(readConsentWrite({ place: "", city: "Elsewhere" }, { ...checked, emailSource: "Apollo" }).ok, false);
+  assert.equal(readConsentWrite({ place: "Berlin, Germany", city: "Elsewhere" }, { ...checked, emailSource: "Apollo" }).ok, false);
+});

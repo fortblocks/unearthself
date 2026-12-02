@@ -19,6 +19,7 @@ import {
   LeadCardActions,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
+import { consentDesk } from "@/lib/lead-consent";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -1316,6 +1317,7 @@ function CompanyPanel({
         draftWait={draftPanel ?? undefined}
         preview={previewFresh ? letterPreview : null}
         sendEnabled={sendEnabled}
+        consent={consentDesk(company)}
         sendReason={shownReason}
         sendRules={shownRules}
         onPreview={() => void previewLetter()}

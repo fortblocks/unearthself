@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
+import { canonicalUsState } from "./lead-consent.ts";
 import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
 import { leadOnDefaultView } from "./coco-draft.ts";
 import { composedFact, isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
@@ -686,5 +687,135 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes(HOOK.replace(/\.$/, "")), true);
     assert.equal(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored), true);
+  });
+
+  test("Archer consent uses the same token and rejects a bad url, date, or country", async () => {
+    const states: Array<[string, string]> = [
+      ["AL", "Alabama"],
+      ["CO", "Colorado"],
+      ["DC", "District of Columbia"],
+      ["NY", "New York"],
+      ["WY", "Wyoming"],
+    ];
+    for (const [code, name] of states) {
+      assert.equal(canonicalUsState(code), name);
+      assert.equal(canonicalUsState(name), name);
+    }
+    assert.equal(canonicalUsState("n.y."), "New York");
+    assert.equal(canonicalUsState("Alberta"), "");
+    const redis = use(memoryRedis());
+    const canadaCard = company({ id: "consent-ca", filedOn: TODAY });
+    const usCard = company({
+      id: "consent-us",
+      filedOn: TODAY,
+      place: "Denver, Colorado, United States",
+      city: "Elsewhere",
+    });
+    const unknownCard = company({ id: "consent-unknown", filedOn: TODAY, place: "", city: "Elsewhere" });
+    const berlin = company({ id: "consent-berlin", filedOn: TODAY, place: "Berlin, Germany", city: "Elsewhere" });
+    const testCard = { ...company({ id: "consent-test", filedOn: TODAY }), isTestCard: true as const };
+    await seed(redis, [canadaCard, usCard, unknownCard, berlin, testCard]);
+    const canada = {
+      country: "Canada",
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+    };
+    const apollo = { ...canada, emailSource: "Apollo" };
+    const calls: WakeCall[] = [];
+    async function post(cardId: string, consent: unknown, token?: string, extra?: Record<string, unknown>) {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (token) headers.authorization = `Bearer ${token}`;
+      return handleArcherFacts(
+        new Request("https://www.unearthself.xyz/api/hunter/archer", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ cardId, consent, ...extra }),
+        }),
+        wakeFetch(calls),
+      );
+    }
+    async function rejected(cardId: string, consent: unknown, field: string, extra?: Record<string, unknown>) {
+      const response = await post(cardId, consent, ARCHER_TOKEN, extra);
+      assert.equal(response.status, 400);
+      const body = (await response.json()) as { error?: string; field?: string };
+      assert.equal(body.error, "invalid");
+      assert.equal(body.field, field);
+    }
+    delete process.env[ARCHER_FACT_RETURN.tokenEnv];
+    const unset = await post("consent-ca", canada, ARCHER_TOKEN);
+    assert.equal(unset.status, 401);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const missing = await post("consent-ca", canada);
+    assert.equal(missing.status, 401);
+    const wrong = await post("consent-ca", canada, "b".repeat(32));
+    assert.equal(wrong.status, 401);
+    await rejected("consent-ca", { ...canada, emailSource: "http://northwind.example/team" }, "emailSource");
+    await rejected("consent-ca", { ...canada, emailSource: "https://user:pass@northwind.example/team" }, "emailSource");
+    await rejected("consent-ca", { ...canada, emailSource: "apollo" }, "emailSource");
+    await rejected("consent-ca", { ...canada, emailSource: "" }, "emailSource");
+    await rejected("consent-ca", { ...canada, emailSource: "not-a-url" }, "emailSource");
+    await rejected(
+      "consent-ca",
+      {
+        country: "Canada",
+        checkedOn: "2026-12-01",
+        noUnsolicitedStatement: "yes",
+        roleFit: "People Lead books team offsites.",
+      },
+      "emailSource",
+    );
+    await rejected("consent-ca", { ...canada, publishedEmailUrl: "https://northwind.example/legacy" }, "publishedEmailUrl");
+    await rejected("consent-ca", { ...canada, checkedOn: "2026-11-31" }, "checkedOn");
+    await rejected("consent-ca", { ...canada, checkedOn: "2026-12-01T00:00:00Z" }, "checkedOn");
+    await rejected("consent-ca", { ...canada, noUnsolicitedStatement: true }, "noUnsolicitedStatement");
+    await rejected("consent-ca", { ...canada, roleFit: "no" }, "roleFit");
+    await rejected("consent-ca", { ...canada, roleFit: "People Lead\nbooks offsites." }, "roleFit");
+    await rejected("consent-ca", { ...canada, state: "Alberta" }, "state");
+    await rejected("consent-ca", { ...canada, country: "United States", state: "Colorado" }, "country");
+    await rejected("consent-unknown", canada, "country");
+    await rejected("consent-berlin", canada, "country");
+    await rejected("consent-us", { country: "United States" }, "state");
+    await rejected("consent-us", { country: "United States", state: "Alberta" }, "state");
+    await rejected("consent-us", canada, "country");
+    await rejected("consent-ca", canada, "consent", {
+      hook: { text: HOOK, sourceUrl: "https://northwind.example/about", sourceDate: "2026-11-01" },
+    });
+    const skipped = await post("consent-test", canada, ARCHER_TOKEN);
+    assert.equal(skipped.status, 200);
+    assert.equal(((await skipped.json()) as { skipped?: string }).skipped, "test-card");
+    const noted = await post("consent-ca", { ...canada, noUnsolicitedStatement: " No " }, ARCHER_TOKEN);
+    assert.equal(noted.status, 200);
+    const savedNo = (await noted.json()) as { consent?: { noUnsolicitedStatement?: string } };
+    assert.equal(savedNo.consent?.noUnsolicitedStatement, "no");
+    const posted = await post("consent-ca", { ...canada, noUnsolicitedStatement: " Yes " }, ARCHER_TOKEN);
+    assert.equal(posted.status, 200);
+    const saved = (await posted.json()) as { ok?: boolean; consent?: typeof canada };
+    assert.equal(saved.ok, true);
+    assert.deepEqual(saved.consent, canada);
+    const us = await post("consent-us", { country: "United States", state: "co" }, ARCHER_TOKEN);
+    assert.equal(us.status, 200);
+    const usBody = (await us.json()) as { consent?: { country?: string; state?: string } };
+    assert.deepEqual(usBody.consent, { country: "United States", state: "Colorado" });
+    assert.deepEqual(calls, []);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const storedCa = book?.companies.find((item) => item.id === "consent-ca");
+    const storedUs = book?.companies.find((item) => item.id === "consent-us");
+    const storedTest = book?.companies.find((item) => item.id === "consent-test");
+    assert.deepEqual(storedCa?.consent, canada);
+    assert.equal(storedCa?.cocoDraft, undefined);
+    assert.equal(storedCa?.hook, undefined);
+    assert.deepEqual(storedUs?.consent, { country: "United States", state: "Colorado" });
+    assert.equal(storedTest?.consent, undefined);
+    assert.equal(JSON.stringify(saved).includes(ARCHER_TOKEN), false);
+    const apolloPosted = await post("consent-ca", { ...apollo, emailSource: " Apollo " }, ARCHER_TOKEN);
+    assert.equal(apolloPosted.status, 200);
+    const apolloSaved = (await apolloPosted.json()) as { ok?: boolean; consent?: typeof apollo };
+    assert.equal(apolloSaved.ok, true);
+    assert.deepEqual(apolloSaved.consent, apollo);
+    const afterApollo = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.deepEqual(afterApollo?.companies.find((item) => item.id === "consent-ca")?.consent, apollo);
+    assert.deepEqual(calls, []);
   });
 });

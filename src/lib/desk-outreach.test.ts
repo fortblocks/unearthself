@@ -156,6 +156,16 @@ function company(partial: Partial<Company> & { id: string }): Company {
     cocoDraft: partial.cocoDraft ?? "checked",
     hook: partial.hook,
     signals: partial.signals,
+    consent:
+      "consent" in partial
+        ? partial.consent
+        : {
+            country: "Canada",
+            publishedEmailUrl: "https://northwind.example/team",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
   };
 }
 

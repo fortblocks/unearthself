@@ -36,6 +36,7 @@ import {
 } from "./hunter-outreach.ts";
 import { dncBlocks, reserveCounter } from "./hunter-phase.ts";
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
+import { consentSendRefusal } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -113,6 +114,7 @@ type GateSnapshot = {
   humanizer: boolean | null;
   qualifying: boolean | null;
   dnc: boolean | null;
+  consent: boolean | null;
   unsubscribe: boolean | null;
   touch: boolean | null;
   contentHash: boolean | null;
@@ -129,6 +131,7 @@ function blankGates(): GateSnapshot {
     humanizer: null,
     qualifying: null,
     dnc: null,
+    consent: null,
     unsubscribe: null,
     touch: null,
     contentHash: null,
@@ -386,6 +389,14 @@ async function assessOutreachSend(input: {
     return { ok: false, reason: "do-not-contact", rules: [], recipient, subject: copy.subject };
   }
   input.gates.dnc = true;
+  // Beside the do-not-contact check. A listed contact is still refused as do-not-contact.
+  // An unknown country is refused. There is no consent shape to check, so the send fails closed.
+  const consentReason = consentSendRefusal(company);
+  if (consentReason) {
+    input.gates.consent = false;
+    return { ok: false, reason: consentReason, rules: [], recipient, subject: copy.subject };
+  }
+  input.gates.consent = true;
   if (!link) {
     input.gates.unsubscribe = false;
     return { ok: false, reason: "unsubscribe", rules: [], recipient, subject: copy.subject };

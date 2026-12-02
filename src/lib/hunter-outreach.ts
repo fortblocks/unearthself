@@ -1222,6 +1222,9 @@ export async function recordOptOut(input: {
       email: input.scope === "person" ? input.company.email : "",
       reason: "unsubscribe",
       today: edmontonToday(),
+      // Person scope copies this card only. Company scope omits consent so the
+      // same domain list the desk Stop button uses is copied.
+      ...(input.scope === "person" ? { consent: input.company.consent ?? null } : {}),
     });
   } catch {
     return { ok: false, status: 503, error: "Unavailable" };
@@ -3039,6 +3042,7 @@ export async function handleUnsubscribe(request: Request) {
           email: company.email,
           reason: "unsubscribe",
           today: edmontonToday(),
+          consent: company.consent ?? null,
         });
         return "done" as const;
       }

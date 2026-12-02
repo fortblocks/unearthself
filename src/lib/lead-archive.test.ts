@@ -4,7 +4,7 @@ import { afterEach, describe, test } from "node:test";
 import { readCocoWakeFailures } from "./coco-wake.ts";
 import { COCO_PREDRAFT_BY, HUNTER_OUTREACH_KEY, wakeCocoDraft, type OutreachRecord } from "./hunter-outreach.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
-import { mergeHunterCompanies } from "./hunter-phase.ts";
+import { applyReviewExpiry, mergeHunterCompanies } from "./hunter-phase.ts";
 import {
   ARCHIVE_BACKUP_PREFIX,
   archiveUnreviewedBeforeToday,
@@ -48,6 +48,7 @@ function card(partial: Partial<Company> & { id: string }): Company {
     filedOn: partial.filedOn,
     pipeline: partial.pipeline ?? "",
     archivedOn: partial.archivedOn,
+    consent: partial.consent,
   };
 }
 
@@ -571,5 +572,33 @@ describe("lead archive", { concurrency: 1 }, () => {
     assert.equal(text.includes("secret-key"), false);
     assert.equal(text.includes("https://coco.example/hook"), false);
     assert.equal(text.includes("webhook down"), false);
+  });
+
+  test("expiring a card into the archive keeps the consent record and its date", async () => {
+    const consent = {
+      country: "Canada" as const,
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const companies = [card({ id: "kept", review: "unreviewed", filedOn: YESTERDAY, consent })];
+    const expired = applyReviewExpiry(companies, TODAY, 1);
+    assert.equal(expired.companies[0]?.review, "expired-unreviewed");
+    assert.deepEqual(expired.companies[0]?.consent, consent);
+    assert.equal(expired.companies[0]?.consent && "checkedOn" in expired.companies[0].consent ? expired.companies[0].consent.checkedOn : "", "2026-12-01");
+
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+    const result = await archiveUnreviewedBeforeToday({ today: TODAY, now: new Date("2026-11-30T18:00:00.000Z") });
+    const book = await redis.get<LeadsBook>(LEADS_KEY);
+    const stored = book?.companies.find((item) => item.id === "kept");
+    assert.equal(stored?.review, "expired-unreviewed");
+    assert.equal(stored?.archivedOn, TODAY);
+    assert.deepEqual(stored?.consent, consent);
+    assert.deepEqual(result.backup.cards.find((item) => item.id === "kept")?.consent, consent);
+    const downloaded = await readArchiveBackup(result.backupKey);
+    assert.deepEqual(downloaded.cards.find((item) => item.id === "kept")?.consent, consent);
   });
 });
