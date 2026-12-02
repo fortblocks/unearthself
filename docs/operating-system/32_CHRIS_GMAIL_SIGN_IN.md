@@ -4,7 +4,17 @@
 **Status:** Setup checklist for Christopher  
 **Steward:** Christopher
 
-The desk sends a letter through Chris's own Gmail after he signs in. Until the required environment variables are set, the feature reports `not configured` and sends nothing. `OUTREACH_SEND_ENABLED` stays false.
+The desk sends a letter through Chris's own Gmail after he signs in. Until the required environment variables are set, the feature reports `not configured` and sends nothing. `HUMAN_SEND_MODE` is `live`. `OUTREACH_SEND_ENABLED` stays false and does not govern these human sends.
+
+## Human send
+
+`HUMAN_SEND_MODE` in `src/lib/outreach-send.ts` is `live`. Chris presses Send himself on `/admin`. A letter can go to the address on the card when the other gates pass. `test-only` and `off` stay in the code.
+
+`OUTREACH_SEND_ENABLED` stays false. It is not the switch for a human send.
+
+To switch the code back, set `HUMAN_SEND_MODE` to `test-only` or `off`. `test-only` delivers only to `chris@unearthself.xyz`. `off` sends nothing. That is a one-line change in `src/lib/outreach-send.ts`.
+
+To stop sends without a code change, set the Redis key `unearth:hunter:send-halt:v1` to `1`. There is no button on the desk. Chris or an operator sets that key in the Redis store the desk already uses (Upstash, or Vercel KV when that is the store). Any value other than empty, `0`, `false`, or `off` halts. Delete the key, or set it to `0`, `false`, or `off`, to allow sends again. The halt is checked on every send, including Send now.
 
 The Google account is `chris@unearthself.xyz`. The letter's From address is the alias `chris@badlandsbootcamp.com`. This sign-in does not store a refresh token. An access token is kept encrypted for at most 60 minutes, and sending requires a sign-in from the last 30 minutes.
 
@@ -57,5 +67,6 @@ This path is a human-initiated send. Chris clicks Send in the dashboard, through
 
 ## Changelog
 
+- 2 December 2026 — Human send mode is live. Chris presses Send on the desk. Switch back by setting `HUMAN_SEND_MODE` to `test-only` or `off`, or by setting Redis key `unearth:hunter:send-halt:v1`. `OUTREACH_SEND_ENABLED` stays false and does not govern human sends.
 - 1 December 2026 — Checklist added for Chris's Gmail send sign-in. The feature is inert until it is configured.
 - 1 December 2026 — Optional `GOOGLE_OAUTH_REDIRECT_URI` must match the production callback or the feature reports `misconfigured`. `GOOGLE_TOKEN_ENC_KEY` is set separately. Noted the Workspace AI Tools Addendum for Legal to confirm.

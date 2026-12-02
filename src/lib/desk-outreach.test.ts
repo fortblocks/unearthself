@@ -260,7 +260,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     }
   });
 
-  test("the server send refuses without a staff session, a CSRF token, or a fresh Google grant", async () => {
+  test("live mode still refuses a missing session, a non-Chris session, a missing grant, and a stale grant", async () => {
+    setHumanSendModeForTests("live");
     const cookie = await staffCookie();
     const missingSession = await withStaff(undefined, ORIGIN, () =>
       runSendDeskOutreach({ cardId: "card", contentHash: "hash", csrfToken: "token" }),
@@ -269,9 +270,27 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(missingSession.ok, false);
     assert.equal(gmailPosts.length, 0);
 
+    const notChris = await new SignJWT({ email: "other@example.com", role: "staff", jti: "not-chris" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt()
+      .setExpirationTime("7d")
+      .sign(new TextEncoder().encode(SECRET));
+    const otherSession = await withStaff(notChris, ORIGIN, () =>
+      runSendDeskOutreach({ cardId: "card", contentHash: "hash", csrfToken: "token" }),
+    );
+    assert.equal(otherSession.reason, "unauthorized");
+    assert.equal(otherSession.ok, false);
+    assert.equal(gmailPosts.length, 0);
+
     const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
     assert.equal(issued.ok, true);
     if (!issued.ok) return;
+    const absent = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreach({ cardId: "card", contentHash: "hash", csrfToken: issued.token }),
+    );
+    assert.equal(absent.reason, "reconnect");
+    assert.equal(absent.notice, RECONNECT_GOOGLE);
+    assert.equal(gmailPosts.length, 0);
     await storeGrant(redis, new Date(GRANTED).toISOString());
     const missingToken = await withStaff(cookie, ORIGIN, () =>
       runSendDeskOutreach({ cardId: "card", contentHash: "hash", csrfToken: "" }),
@@ -292,14 +311,16 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(gmailPosts.length, 0);
   });
 
-  test("a stale preview hash is refused and test-only refuses any other recipient", async () => {
+  test("a stale preview is refused, and a real address is allowed only in live mode", async () => {
     const cookie = await staffCookie();
     const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
     assert.equal(issued.ok, true);
     if (!issued.ok) return;
     await storeGrant(redis, new Date(GRANTED).toISOString());
 
+    setHumanSendModeForTests("test-only");
     const other = company({ id: "other-recipient" });
+    assert.notEqual(other.email, HUMAN_SEND_ACCOUNT);
     const otherLetter = passingLetter(other);
     await seed(redis, other, otherLetter.body, otherLetter.subject);
     const previewOther = await withStaff(cookie, ORIGIN, () => runPreviewDeskOutreach(other.id));
@@ -307,6 +328,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     if (!previewOther.ok) return;
     assert.equal(previewOther.sendRefusal, "test-only");
     assert.equal(previewOther.text.includes("Unsubscribe"), true);
+    assert.equal(previewOther.html.includes("Unsubscribe"), true);
     const refused = await withStaff(cookie, ORIGIN, () =>
       runSendDeskOutreach({ cardId: other.id, contentHash: previewOther.contentHash, csrfToken: issued.token }),
     );
@@ -314,7 +336,9 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(refused.ok, false);
     assert.equal(gmailPosts.length, 0);
 
-    const card = company({ id: "chris-card", email: HUMAN_SEND_ACCOUNT });
+    setHumanSendModeForTests(null);
+    const card = company({ id: "live-card" });
+    assert.notEqual(card.email, HUMAN_SEND_ACCOUNT);
     const letter = passingLetter(card);
     await seed(redis, card, letter.body, letter.subject);
     const preview = await withStaff(cookie, ORIGIN, () => runPreviewDeskOutreach(card.id));

@@ -277,8 +277,8 @@ describe("human outreach send", { concurrency: 1 }, () => {
     }
   });
 
-  test("the human send mode is test-only, and the old send flag and card target stay", () => {
-    assert.equal(HUMAN_SEND_MODE, "test-only");
+  test("the human send mode is live, and the old send flag and card target stay", () => {
+    assert.equal(HUMAN_SEND_MODE, "live");
     assert.equal(OUTREACH_SEND_ENABLED, false);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
     assert.equal(HUMAN_SEND_DAILY_CAP, 48);
@@ -358,7 +358,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
       logs.restore();
     }
     assert.equal(mail.sent.length, 0);
-    assert.equal(HUMAN_SEND_MODE, "test-only");
+    assert.equal(HUMAN_SEND_MODE, "live");
     const row = logged(logs.lines, card.id).at(-1);
     assert.equal(row?.reason, "mode");
     assert.equal((row as { VERCEL_GIT_COMMIT_SHA?: string } | undefined)?.VERCEL_GIT_COMMIT_SHA, "abc123deadbeef");
@@ -382,7 +382,49 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(sent.result.ok, true, sent.result.reason);
     assert.equal(sent.result.result, "sent");
     assert.equal(mail.sent.length, 1);
-    assert.equal(HUMAN_SEND_MODE, "test-only");
+    assert.equal(HUMAN_SEND_MODE, "live");
+  });
+
+  test("a real address is sent in live mode and refused in test-only", async () => {
+    setHumanSendModeForTests("live");
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "live-real" });
+    assert.notEqual(card.email, HUMAN_SEND_ACCOUNT);
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(sent.result.result, "sent");
+    assert.equal(mail.sent.length, 1);
+    assert.equal(mail.sent[0]?.includes(card.email), true);
+
+    setHumanSendModeForTests("test-only");
+    const blocked = company({ id: "live-real-blocked", email: "bea@northwind.example" });
+    const blockedLetter = passingLetter(blocked);
+    const book = await redis.get<{ companies: Company[] }>("unearth:leads:v1");
+    await redis.set("unearth:leads:v1", { ...emptyBook(), companies: [...(book?.companies ?? []), blocked] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [blocked.id]: JSON.stringify({
+        cardId: blocked.id,
+        touches: 0,
+        events: [],
+        drafts: {
+          "1": {
+            subject: blockedLetter.subject,
+            body: blockedLetter.body,
+            experimentId: "exp-1",
+            variantId: "var-a",
+          },
+        },
+      }),
+    });
+    const refused = await sendReady(redis, blocked, mail);
+    assert.equal(refused.result.reason, "test-only");
+    assert.equal(refused.result.ok, false);
+    assert.equal(mail.sent.length, 1);
+    assert.equal(HUMAN_SEND_MODE, "live");
   });
 
   test("a halt key refuses", async () => {
@@ -396,6 +438,11 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const result = await sendReady(redis, card, mail);
     assert.equal(result.result.reason, "halt");
     assert.equal(mail.sent.length, 0);
+    const log = await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1);
+    const row = JSON.parse(log.at(-1) ?? "{}") as { reason?: string; result?: string; card?: string };
+    assert.equal(row.card, card.id);
+    assert.equal(row.result, "refused");
+    assert.equal(row.reason, "halt");
   });
 
   test("cocoDraft must be checked", async () => {
@@ -471,6 +518,67 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const result = await sendReady(redis, card, mail);
     assert.equal(result.result.reason, "do-not-contact");
     assert.equal(mail.sent.length, 0);
+  });
+
+  test("opted out at person scope and at company scope is refused in live mode", async () => {
+    setHumanSendModeForTests("live");
+    const personRedis = memoryRedis();
+    useRedisClientForTests(personRedis as unknown as LeadsRedis);
+    const person = company({ id: "opt-person" });
+    const personLetter = passingLetter(person);
+    await seed(personRedis, person, personLetter.body, personLetter.subject);
+    const personEntry = makeDncEntry({
+      domain: person.domain,
+      email: person.email,
+      reason: "unsubscribe",
+      today: edmontonToday(),
+    });
+    await personRedis.hset(HUNTER_DNC_KEY, { [dncField(personEntry)]: JSON.stringify(personEntry) });
+    const personRecord = JSON.parse(String(await personRedis.hget(HUNTER_OUTREACH_KEY, person.id))) as {
+      optedOutAt?: string;
+      optOutScope?: string;
+    };
+    personRecord.optedOutAt = "2026-12-01T12:00:00.000Z";
+    personRecord.optOutScope = "person";
+    await personRedis.hset(HUNTER_OUTREACH_KEY, { [person.id]: JSON.stringify(personRecord) });
+    const personMail = sender();
+    const personResult = await sendReady(personRedis, person, personMail);
+    assert.equal(personResult.result.reason, "do-not-contact");
+    assert.equal(personMail.sent.length, 0);
+    const personLog = JSON.parse((await personRedis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).at(-1) ?? "{}") as {
+      reason?: string;
+      result?: string;
+    };
+    assert.equal(personLog.result, "refused");
+    assert.equal(personLog.reason, "do-not-contact");
+
+    const companyRedis = memoryRedis();
+    useRedisClientForTests(companyRedis as unknown as LeadsRedis);
+    const org = company({ id: "opt-company", email: "bea@northwind.example" });
+    const orgLetter = passingLetter(org);
+    await seed(companyRedis, org, orgLetter.body, orgLetter.subject);
+    const companyEntry = makeDncEntry({
+      domain: org.domain,
+      reason: "unsubscribe",
+      today: edmontonToday(),
+    });
+    assert.equal(companyEntry.email, "");
+    await companyRedis.hset(HUNTER_DNC_KEY, { [dncField(companyEntry)]: JSON.stringify(companyEntry) });
+    const companyRecord = JSON.parse(String(await companyRedis.hget(HUNTER_OUTREACH_KEY, org.id))) as {
+      optedOutAt?: string;
+      optOutScope?: string;
+    };
+    companyRecord.optedOutAt = "2026-12-01T12:00:00.000Z";
+    companyRecord.optOutScope = "company";
+    await companyRedis.hset(HUNTER_OUTREACH_KEY, { [org.id]: JSON.stringify(companyRecord) });
+    const companyMail = sender();
+    const companyResult = await sendReady(companyRedis, org, companyMail);
+    assert.equal(companyResult.result.reason, "do-not-contact");
+    assert.equal(companyMail.sent.length, 0);
+    const companyLog = JSON.parse((await companyRedis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).at(-1) ?? "{}") as {
+      reason?: string;
+    };
+    assert.equal(companyLog.reason, "do-not-contact");
   });
 
   test("a missing unsubscribe link is refused", async () => {
@@ -698,10 +806,18 @@ describe("human outreach send", { concurrency: 1 }, () => {
       assert.equal(row?.cap, 1);
       assert.equal(row?.gates?.cap, true);
       assert.equal(row?.VERCEL_GIT_COMMIT_SHA, "abc123deadbeef");
+      assert.equal((row as { recipient?: string } | undefined)?.recipient, card.email);
     } finally {
       logs.restore();
     }
     assert.equal(mail.sent.length, 1);
+    assert.notEqual(card.email, HUMAN_SEND_ACCOUNT);
+    assert.equal(decodePart(mail.sent[0] ?? "", "text/plain").includes(OUTREACH_SOLICITATION_LINE), true);
+    assert.equal(decodePart(mail.sent[0] ?? "", "text/html").includes(OUTREACH_SOLICITATION_LINE), true);
+    const sentLink = unsubscribeUrl(card.id);
+    assert.ok(sentLink);
+    assert.equal(decodePart(mail.sent[0] ?? "", "text/plain").includes(sentLink), true);
+    assert.equal(decodePart(mail.sent[0] ?? "", "text/html").includes(sentLink), true);
     assert.equal(mail.sent[0]?.includes("In-Reply-To:"), false);
     const stored = JSON.parse(String(await redis.hget(HUNTER_OUTREACH_KEY, card.id))) as {
       touches: number;

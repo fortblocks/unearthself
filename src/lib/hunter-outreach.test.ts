@@ -450,7 +450,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(draftRecord.events.some((event) => event.type === "drafted"), true);
     assert.equal(draftRecord.drafts?.["1"]?.subject, "A short note");
     assert.equal(OUTREACH_SEND_ENABLED, false);
-    assert.equal(HUMAN_SEND_MODE, "test-only");
+    assert.equal(HUMAN_SEND_MODE, "live");
   });
 
   test("5b. the human path still records sent and a follow-up", async () => {
