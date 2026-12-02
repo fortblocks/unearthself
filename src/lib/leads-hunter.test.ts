@@ -16,7 +16,6 @@ import { dailyFileRoom, isDuplicateCard, makeDncEntry, slotFromQuery } from "./h
 import { edmontonWeekRanges, queueFromQuery, segmentIdFromQuery, tallyOutcomeCards } from "./hunter-read.ts";
 import { selectPredraftCompanies } from "./coco-predraft.ts";
 import { leadOnDesk } from "./lead-card-view.ts";
-import { formatFunnelDrops } from "./hunter-drops.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import type { HunterCard } from "./leads-hunter.ts";
 import { scoreCompany, type Company } from "./lead-score.ts";
@@ -856,7 +855,7 @@ test("region weights are a soft monthly priority, and Europe matches Mexico", ()
   assert.ok(HUNTER_REGION_WEIGHTS.unitedStates > HUNTER_REGION_WEIGHTS.europe);
 });
 
-test("a company outside Canada and the United States is scored, then refused at filing", () => {
+test("a company outside Canada and the United States is scored, stored, and held", () => {
   const mexico = "Casa Norte is in Mexico City, Mexico. casa.example. We are a software company.";
   const source = "https://casa.example/about";
   const cards = verifyHunterDrafts(
@@ -877,17 +876,18 @@ test("a company outside Canada and the United States is scored, then refused at 
   assert.equal(cards.length, 1);
   assert.equal(cards[0]?.hunterBreak.travel, HUNTER_REGION_WEIGHTS.mexico);
   assert.deepEqual(cards[0]?.profileHits.map((hit) => hit.id), ["big-tech"]);
-  const refused = fileHunterCards([], cards, { today: "2026-11-18", floor: 0 });
-  assert.equal(refused.filed, 0);
-  assert.equal(refused.companies.length, 0);
-  assert.equal(refused.drops.outOfRegion, 1);
-  assert.equal(formatFunnelDrops({ drops: refused.drops }), "Dropped: 1 outside Canada and the United States");
+  const held = fileHunterCards([], cards, { today: "2026-11-18", floor: 0 });
+  assert.equal(held.filed, 1);
+  assert.equal(held.companies.length, 1);
+  assert.equal(held.companies[0]?.holdReason, "country-unconfirmed");
+  assert.equal(held.drops.outOfRegion, undefined);
   const keep = company({ id: "keep", org: "Keep Co", domain: "keep.example", place: "Calgary, Canada", city: "Calgary" });
   const untouched = fileHunterCards([keep], cards, { today: "2026-11-18", floor: 0 });
-  assert.equal(untouched.companies.length, 1);
-  assert.equal(untouched.companies[0], keep);
+  assert.equal(untouched.companies.length, 2);
+  assert.equal(untouched.companies.find((item) => item.id === "keep"), keep);
   assert.equal(keep.org, "Keep Co");
-  assert.equal(untouched.drops.outOfRegion, 1);
+  assert.equal(untouched.companies.find((item) => item.domain === "casa.example")?.holdReason, "country-unconfirmed");
+  assert.equal(untouched.drops.outOfRegion, undefined);
 });
 
 test("an affordability signal counts only when the phrase is on the page", () => {
@@ -1023,6 +1023,7 @@ test("filing keeps Canada and the United States and counts a missing country", (
   assert.ok(unknown);
   const filedUnknown = fileHunterCards([], [unknown], { today: "2026-11-18", floor: 0 });
   assert.equal(filedUnknown.filed, 1);
+  assert.equal(filedUnknown.companies[0]?.holdReason, "country-unconfirmed");
   assert.equal(filedUnknown.drops.outOfRegion, undefined);
   const [outside] = verifyHunterDrafts(
     [draft({ domain: "quiet.example", org: "Quiet Co", place: "", sourceUrl: blankSource, signals: [], profileSignals: [{ id: "big-tech", sourceUrl: blankSource }], buyer })],
@@ -1031,9 +1032,10 @@ test("filing keeps Canada and the United States and counts a missing country", (
   );
   assert.ok(outside);
   const filedOutside = fileHunterCards([], [outside], { today: "2026-11-18", floor: 0 });
-  assert.equal(filedOutside.filed, 0);
-  assert.equal(filedOutside.companies.length, 0);
-  assert.equal(filedOutside.drops.outOfRegion, 1);
+  assert.equal(filedOutside.filed, 1);
+  assert.equal(filedOutside.companies.length, 1);
+  assert.equal(filedOutside.companies[0]?.holdReason, "country-unconfirmed");
+  assert.equal(filedOutside.drops.outOfRegion, undefined);
 
   const hqSource = "https://austin.example/about";
   const hqPage = "Austin Co is a software company. Headquartered in Austin, Texas.";
@@ -1047,6 +1049,8 @@ test("filing keeps Canada and the United States and counts a missing country", (
   const filedHq = fileHunterCards([], [fromHq], { today: "2026-11-18", floor: 0, pages: { [hqSource]: hqPage } });
   assert.equal(filedHq.filed, 1);
   assert.equal(filedHq.companies[0]?.org, "Austin Co");
+  assert.equal(filedHq.companies[0]?.place, "");
+  assert.equal(filedHq.companies[0]?.holdReason, "country-unconfirmed");
 });
 
 test("a campaign run drops the previous plan note instead of stacking it", () => {

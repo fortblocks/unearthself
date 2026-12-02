@@ -406,6 +406,32 @@ export function isPhaseOneCompany(input: { place?: string | null; city?: string 
   return country === "Canada" || country === "United States";
 }
 
+/** Stored on a card whose own country is blank, unknown, or outside Canada and the United States. */
+export const COUNTRY_HOLD_REASON = "country-unconfirmed" as const;
+
+export type CountryHoldReason = typeof COUNTRY_HOLD_REASON;
+
+/**
+ * Blank, unknown, or any country other than Canada or the United States.
+ * The search that found the company is not a country.
+ */
+export function countryHoldReason(input: { place?: string | null; city?: string | null; page?: string | null }): CountryHoldReason | null {
+  if (isPhaseOneCompany(input)) return null;
+  return COUNTRY_HOLD_REASON;
+}
+
+/** Writes the hold onto a card, or clears it once the card's own country is Canada or the United States. */
+export function applyCountryHold<T extends { place?: string | null; city?: string | null; page?: string | null; holdReason?: string | null }>(company: T): T {
+  const reason = countryHoldReason(company);
+  if (reason) return { ...company, holdReason: reason };
+  if (company.holdReason === COUNTRY_HOLD_REASON) {
+    const next = { ...company };
+    delete next.holdReason;
+    return next;
+  }
+  return company;
+}
+
 /**
  * Soft regional priority inside a filed card.
  * Approved 23rd November 2026. Edmonton, Calgary, and Red Deer are 10.

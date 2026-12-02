@@ -376,14 +376,14 @@ test("company search asks for a country and an industry, never a headcount range
   assert.equal(result.organizations[0]?.country, "Canada");
 });
 
-test("a company search with no city still keeps the searched country", () => {
+test("a company search with no city does not take the searched country", () => {
   const org = readApolloOrganization(
     { id: "org-blank", name: "Blank Place", primary_domain: "blank.example" },
     "Canada",
   );
   assert.ok(org);
-  assert.equal(org?.country, "Canada");
-  assert.equal(org?.place, "Canada");
+  assert.equal(org?.country, "");
+  assert.equal(org?.place, "");
   const printed = readApolloOrganization(
     { id: "org-de", name: "Berlin Co", primary_domain: "berlin.example", country: "Germany", city: "Berlin" },
     "Canada",

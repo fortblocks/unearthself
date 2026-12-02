@@ -113,6 +113,11 @@ export type Company = {
   apolloCheckedOn?: string;
   /** Visible flags such as Stale or Apollo email not verified. */
   cardFlags?: string[];
+  /**
+   * Set when the card's own country is blank, unknown, or not Canada or the United States.
+   * The card stays stored. Coco, the leads lists, the lead counts, and Send leave it out.
+   */
+  holdReason?: "country-unconfirmed";
   /** Hunter profile score, kept with the card. The leads table still shows the 100-point score. */
   hunterScore?: number;
   hunterBreak?: { profile: number; access: number; timing: number; travel: number; total: number };

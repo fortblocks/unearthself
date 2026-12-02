@@ -5,7 +5,7 @@
  * A no-signal card, and a contact flagged Stale, are not contact-ready.
  */
 
-import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
+import { countryHoldReason, HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import type { Company, EnrichmentState } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 
@@ -151,9 +151,9 @@ export function isContactReady(company: {
   return false;
 }
 
-/** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. A staff test card does not count toward the daily cap. */
+/** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. A staff test card, and a card held for country, do not count toward the daily cap. */
 export function contactReadyFiledToday(companies: Company[], today: string) {
-  return companies.filter((company) => !isTestCard(company) && company.filedOn === today && isContactReady(company)).length;
+  return companies.filter((company) => !isTestCard(company) && !countryHoldReason(company) && company.filedOn === today && isContactReady(company)).length;
 }
 
 export function countContactReadyGain(before: Company[], after: Company[]) {
@@ -163,7 +163,7 @@ export function countContactReadyGain(before: Company[], after: Company[]) {
   const seen = new Set<string>();
   let gain = 0;
   for (const company of after) {
-    if (isTestCard(company)) continue;
+    if (isTestCard(company) || countryHoldReason(company)) continue;
     if (!company.domain || seen.has(company.domain)) continue;
     seen.add(company.domain);
     if (isContactReady(company) && !prior.get(company.domain)) gain += 1;

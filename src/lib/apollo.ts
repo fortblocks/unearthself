@@ -782,7 +782,9 @@ export function readApolloOrganization(raw: unknown, searchedCountry?: "Canada" 
   const id = text(row.id) || text(row.organization_id) || text(nested?.id);
   if (!name || !domain || !id) return null;
   const detail = organizationDetail(row);
-  const country = detail.country || searchedCountry || "";
+  // The search country is not this organization's country. A blank stays blank.
+  void searchedCountry;
+  const country = detail.country || "";
   const place = [detail.city, detail.state, country].filter(Boolean).join(", ") || detail.rawAddress;
   const latest = Array.isArray(row.funding_events) ? asRecord(row.funding_events[0]) : null;
   return {

@@ -53,7 +53,7 @@ import {
   type CompanyStatus,
   type ScoreBreak,
 } from "@/lib/lead-score";
-import { isTestCard } from "@/lib/test-card";
+import { companiesForLeadCounts } from "@/lib/lead-list";
 
 type DeskState = {
   lookingAs: Partner;
@@ -678,7 +678,7 @@ export function openPipeline(leads: Lead[]) {
 }
 
 export function companyStats(companies: Company[]) {
-  const listed = companies.filter((company) => !isTestCard(company));
+  const listed = companiesForLeadCounts(companies);
   const scored = listed.map((c) => ({ c, s: scoreCompany(c) }));
   return {
     list: listed.length,

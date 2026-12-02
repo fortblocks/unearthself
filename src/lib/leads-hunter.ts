@@ -5,7 +5,7 @@
  * Apollo may add one licensed contact when APOLLO_API_KEY is set. The key is never logged.
  */
 
-import { companyCountry, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
+import { applyCountryHold, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
 import { apolloApiKey, apolloCreditCap, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies } from "./apollo.ts";
 import {
@@ -877,22 +877,6 @@ export function fileHunterCards(
       noteDrop("duplicate");
       continue;
     }
-    const country = companyCountry({
-      place: card.place,
-      city: card.city,
-      page: opts.pages?.[card.sourceUrl],
-    });
-    const searchedHere = card.hunterRegion === "canada" || card.hunterRegion === "us";
-    const inRegion = country === "Canada" || country === "United States" || (country === "unknown" && searchedHere);
-    if (!inRegion) {
-      const stored = index === -1 ? null : next[index];
-      const storedCountry = stored ? companyCountry({ place: stored.place, city: stored.city }) : "other";
-      const existingInRegion = storedCountry === "Canada" || storedCountry === "United States";
-      if (!existingInRegion) {
-        noteDrop("outOfRegion");
-        continue;
-      }
-    }
     const apolloResearch = apolloFactsEnough(card);
     if (index === -1 && !apolloResearch && (card.profileHits.length === 0 || !passesQualityFloor(card.hunterScore, floor))) {
       noteDrop("below-quality-floor");
@@ -915,7 +899,7 @@ export function fileHunterCards(
       console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "buyer", confidence: judgment.confidence, reason: judgment.reason }));
     }
     if (index === -1) {
-      next.unshift(assignEnrichment(blankCompany({ ...card, domain }, nextCompanyId(next), opts.today), opts.today));
+      next.unshift(applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, nextCompanyId(next), opts.today), opts.today)));
       filed += 1;
       continue;
     }
@@ -923,7 +907,7 @@ export function fileHunterCards(
     if (!existing) continue;
     const signals = mergeSignals(existing.signals, card.signals);
     const profileHits = mergeHits(existing.profileHits, card.profileHits);
-    next[index] = assignEnrichment(
+    next[index] = applyCountryHold(assignEnrichment(
       asLeadCompany({
         ...existing,
         signals,
@@ -954,7 +938,7 @@ export function fileHunterCards(
         }),
       }),
       opts.today,
-    );
+    ));
     updated += 1;
   }
   return { companies: next, filed, updated, contactReady: countContactReadyGain(companies, next), drops };
@@ -2206,7 +2190,7 @@ export async function runHunterBatch(
       ? { companies, searches: 0, reveals: 0, verifiedEmails: 0, apolloNoPerson: 0, notBuyer: 0, failures: { timeout: 1 }, note: "Stopped for time.", failed: false, timedOut: true, buyerCalls: 0, buyerDollars: 0 }
       : await enrichUnderApolloCap({
           companies,
-          domains: companies.filter((company) => company.filedOn === today).map((company) => company.domain),
+          domains: companies.filter((company) => company.filedOn === today && !countryHoldReason(company)).map((company) => company.domain),
           today,
           limit: 18,
           timeLeft: () => runClock.clip(20_000),

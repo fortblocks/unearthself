@@ -34,6 +34,7 @@ import {
   type OutreachRecord,
 } from "./hunter-outreach.ts";
 import { dncBlocks, reserveCounter } from "./hunter-phase.ts";
+import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -304,6 +305,9 @@ async function assessOutreachSend(input: {
   const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
   if (!company) return { ok: false, reason: "unknown-card", rules: [], recipient: "", subject: "" };
   const recipient = mailbox(company.email);
+  if (countryHoldReason(company)) {
+    return { ok: false, reason: COUNTRY_HOLD_REASON, rules: [], recipient, subject: "" };
+  }
   if (mode === "test-only" && recipient !== HUMAN_SEND_ACCOUNT) {
     input.gates.mode = false;
     return { ok: false, reason: "test-only", rules: [], recipient, subject: "" };
