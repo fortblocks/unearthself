@@ -38,7 +38,7 @@ export const OUTREACH_SOLICITATION_LINE = "This is a business solicitation from 
  * Choice A. One line replaces the programme line and the RA Hamilton trading-name line.
  * Choice B does not include it.
  */
-export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited";
+export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited";
 
 export type BadlandsFooterChoice = "A" | "B";
 
