@@ -8,6 +8,8 @@ import {
   cardHasNothingSourced,
   deskCocoCues,
   hasCompletedCocoDraft,
+  leadConfirmedSent,
+  leadOnActiveDesk,
   leadOnDefaultView,
   leadWaitingOnCoco,
 } from "./coco-draft.ts";
@@ -209,7 +211,7 @@ describe("coco draft gate", () => {
     assert.equal(page.includes("Waiting on Coco:"), true);
     assert.equal(page.includes('id="lead-waiting-coco"'), true);
     assert.equal(page.includes("Show cards waiting on Coco"), true);
-    assert.equal(page.includes("leadOnDefaultView"), true);
+    assert.equal(page.includes("leadOnActiveDesk"), true);
     assert.equal(page.includes('kicker="This morning"'), true);
     assert.equal(page.includes('kicker="All companies"'), true);
     assert.equal(page.includes("Contact-ready"), true);
@@ -229,6 +231,79 @@ describe("coco draft gate", () => {
     assert.equal(leadOnDefaultView(card({ id: "pending", cocoDraft: "pending", filedOn: TODAY })), false);
     assert.equal(advanceCocoDraft("checked", "pending"), "checked");
     assert.equal(advanceCocoDraft("drafted", "pending"), "drafted");
+  });
+
+  test("a confirmed send leaves the active desk, and archive stays on its own toggle", () => {
+    const off = { showArchived: false, showWaiting: false, showSent: false };
+    const sent = card({ id: "sent", pipeline: "sent", cocoDraft: "checked", filedOn: TODAY });
+    const replied = card({ id: "replied", pipeline: "replied", cocoDraft: "checked", filedOn: TODAY });
+    const booked = card({ id: "booked", pipeline: "booked", cocoDraft: "pending", filedOn: TODAY });
+    const won = card({ id: "won", pipeline: "won", cocoDraft: "checked", filedOn: TODAY });
+    const checked = card({ id: "checked", cocoDraft: "checked", filedOn: TODAY });
+    const noLetter = card({ id: "noletter", cocoDraft: "checked", pipeline: "", filedOn: TODAY });
+    const pending = card({ id: "pending", cocoDraft: "pending", filedOn: TODAY });
+    const approved = card({ id: "approved", review: "approved", cocoDraft: "pending", filedOn: TODAY });
+    const lost = card({ id: "lost", pipeline: "lost", cocoDraft: "checked", filedOn: TODAY });
+    const archived = card({ id: "archived", review: "expired-unreviewed", cocoDraft: "checked", filedOn: YESTERDAY });
+    const archivedSent = card({
+      id: "archived-sent",
+      review: "expired-unreviewed",
+      pipeline: "sent",
+      cocoDraft: "checked",
+      filedOn: YESTERDAY,
+    });
+    const skipped = card({ id: "skipped", review: "skipped", cocoDraft: "checked", filedOn: YESTERDAY });
+    const rows = [sent, checked, pending, archived, archivedSent, skipped];
+    const shown = (toggles: typeof off) => rows.filter((company) => leadOnActiveDesk(company, {}, toggles)).map((company) => company.id);
+
+    assert.equal(leadConfirmedSent(sent), true);
+    assert.equal(leadConfirmedSent(checked), false);
+    assert.equal(leadConfirmedSent(noLetter), false);
+    assert.equal(leadConfirmedSent(card({ id: "lift", pipeline: "" }), { sent: true }), true);
+    assert.equal(leadConfirmedSent(checked, { sendApproved: true }), false);
+    assert.equal(leadOnDefaultView(sent), true);
+    assert.equal(leadOnDefaultView(checked), true);
+
+    assert.deepEqual(shown(off), ["checked"]);
+    assert.deepEqual(shown({ ...off, showSent: true }), ["sent", "checked"]);
+    assert.deepEqual(shown({ ...off, showArchived: true }), ["checked", "archived", "archived-sent", "skipped"]);
+    assert.deepEqual(shown({ ...off, showWaiting: true }), ["checked", "pending"]);
+    assert.deepEqual(shown({ showArchived: true, showWaiting: true, showSent: true }), [
+      "sent",
+      "checked",
+      "pending",
+      "archived",
+      "archived-sent",
+      "skipped",
+    ]);
+
+    assert.equal(leadOnActiveDesk(sent, {}, off), false);
+    assert.equal(leadOnActiveDesk(replied, {}, off), false);
+    assert.equal(leadOnActiveDesk(booked, {}, off), false);
+    assert.equal(leadOnActiveDesk(won, {}, off), false);
+    assert.equal(leadOnActiveDesk(card({ id: "stage-sent", cocoDraft: "checked", pipeline: "" }), { sent: true }, off), false);
+    assert.equal(leadOnActiveDesk(sent, deskCocoCues({ stage: "sent", stageLabel: "Sent, 1 of 3", skipNote: "" }), off), false);
+    assert.equal(leadOnActiveDesk(sent, {}, { ...off, showSent: true }), true);
+    assert.equal(leadOnActiveDesk(checked, {}, off), true);
+    assert.equal(leadOnActiveDesk(noLetter, {}, off), true);
+    assert.equal(leadOnActiveDesk(pending, {}, off), false);
+    assert.equal(leadOnActiveDesk(pending, {}, { ...off, showWaiting: true }), true);
+    assert.equal(leadOnActiveDesk(approved, { sendApproved: true }, off), true);
+    assert.equal(leadOnActiveDesk(lost, {}, off), true);
+    assert.equal(leadOnActiveDesk(archived, {}, off), false);
+    assert.equal(leadOnActiveDesk(skipped, {}, off), false);
+    assert.equal(leadOnActiveDesk(archivedSent, {}, off), false);
+    assert.equal(leadOnActiveDesk(archived, {}, { ...off, showArchived: true }), true);
+    assert.equal(leadOnActiveDesk(skipped, {}, { ...off, showArchived: true }), true);
+    assert.equal(leadOnActiveDesk(archivedSent, {}, { ...off, showArchived: true }), true);
+    assert.equal(leadOnActiveDesk(archivedSent, {}, { ...off, showSent: true }), false);
+
+    const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
+    assert.equal(page.includes("leadOnActiveDesk"), true);
+    assert.equal(page.includes("leadConfirmedSent"), true);
+    assert.equal(page.includes('id="lead-sent"'), true);
+    assert.equal(page.includes('id="lead-archived"'), true);
+    assert.equal(page.includes("leadIsArchived"), true);
   });
 
   test("the staff action permanently removes no-draft cards and leaves the rest", async () => {

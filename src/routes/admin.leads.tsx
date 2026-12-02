@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDesk } from "@/lib/desk-store";
-import { deskCocoCues, leadOnDefaultView, leadWaitingOnCoco } from "@/lib/coco-draft";
+import { deskCocoCues, leadConfirmedSent, leadOnActiveDesk, leadWaitingOnCoco } from "@/lib/coco-draft";
 import {
   cocoAwaitingDraft,
   draftPanelKind,
@@ -144,6 +144,7 @@ function LeadsPage() {
   const [band, setBand] = useState<ScoreBand | "all">("all");
   const [origin, setOrigin] = useState<(typeof ORIGINS)[number]>("all");
   const [showArchived, setShowArchived] = useState(false);
+  const [showSent, setShowSent] = useState(false);
   const [showWaiting, setShowWaiting] = useState(false);
   const [openId, setOpenId] = useState("");
   const [cocoById, setCocoById] = useState<Record<string, CocoJoin>>(loaded.coco ?? {});
@@ -212,13 +213,14 @@ function LeadsPage() {
 
   const visible = useMemo(
     () =>
-      listed.filter((company) => {
-        if (leadIsArchived(company)) return showArchived;
-        const cues = deskCocoCues(cocoById[company.id]);
-        if (leadOnDefaultView(company, cues)) return true;
-        return showWaiting;
-      }),
-    [listed, showArchived, showWaiting, cocoById],
+      listed.filter((company) =>
+        leadOnActiveDesk(company, deskCocoCues(cocoById[company.id]), {
+          showArchived,
+          showWaiting,
+          showSent,
+        }),
+      ),
+    [listed, showArchived, showSent, showWaiting, cocoById],
   );
 
   const waitingCount = useMemo(
@@ -229,6 +231,15 @@ function LeadsPage() {
   const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
 
   const heldNoEmail = useMemo(() => countHeldNoEmail(rows ?? []), [rows]);
+
+  const sentCount = useMemo(
+    () =>
+      listed.filter((company) => {
+        if (leadIsArchived(company)) return false;
+        return leadConfirmedSent(company, deskCocoCues(cocoById[company.id]));
+      }).length,
+    [listed, cocoById],
+  );
 
   const expiredBook = useMemo(() => (rows ? countExpiredBook(rows, today) : null), [rows, today]);
   const apolloUnverified = useMemo(() => (rows ? countApolloUnverified(rows) : null), [rows]);
@@ -418,6 +429,15 @@ function LeadsPage() {
           />
           Archived{archivedCount > 0 ? ` (${archivedCount})` : ""}
         </label>
+        <label className="mt-1 flex items-center gap-2 text-sm text-coal" htmlFor="lead-sent">
+          <input
+            id="lead-sent"
+            type="checkbox"
+            checked={showSent}
+            onChange={(event) => setShowSent(event.target.checked)}
+          />
+          Sent{sentCount > 0 ? ` (${sentCount})` : ""}
+        </label>
         <p className="mt-3 text-sm text-coal">Waiting on Coco: {waitingCount}</p>
         {rows ? (
           <p className="mt-1 text-sm text-coal" data-held-no-email="count">
@@ -490,9 +510,11 @@ function LeadsPage() {
           <p className="border-y border-line py-4 text-sm text-shale">
             {!showArchived && archivedCount > 0 && listed.length === archivedCount
               ? "Archived cards are hidden. Turn on Archived to see them."
-              : waitingCount > 0 && !showWaiting
-                ? "Cards waiting on Coco are hidden. Turn on Show cards waiting on Coco to see them."
-                : "No companies match."}
+              : !showSent && sentCount > 0 && listed.length === sentCount + (showArchived ? 0 : archivedCount)
+                ? "Sent cards are hidden. Turn on Sent to see them."
+                : waitingCount > 0 && !showWaiting
+                  ? "Cards waiting on Coco are hidden. Turn on Show cards waiting on Coco to see them."
+                  : "No companies match."}
           </p>
         ) : (
           <CompanyList

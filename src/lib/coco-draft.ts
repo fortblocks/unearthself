@@ -26,6 +26,7 @@
  */
 
 import { isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { leadIsArchived } from "./lead-list.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 
@@ -53,7 +54,7 @@ export function needsResearchWithNothingSourced(company: Company, skipReason: st
   return cardHasNothingSourced(company);
 }
 
-/** Already sent, or a stored send approval that has not been withdrawn. These stay on the desk. */
+/** Already sent, or a stored send approval that has not been withdrawn. The default view still includes a send. The active list hides it. */
 export function leadKeptInFlight(
   company: { review?: string | null; pipeline?: string | null },
   cues: { sent?: boolean; sendApproved?: boolean } = {},
@@ -61,6 +62,37 @@ export function leadKeptInFlight(
   if (company.pipeline && SENT_PIPELINE.has(company.pipeline)) return true;
   if (cues.sent || cues.sendApproved) return true;
   return false;
+}
+
+/** A send, reply, booking, or win already recorded on the card or the desk stage. Wording approval is not a send. */
+export function leadConfirmedSent(
+  company: { pipeline?: string | null },
+  cues: { sent?: boolean; sendApproved?: boolean } = {},
+) {
+  if (cues.sent) return true;
+  return Boolean(company.pipeline && SENT_PIPELINE.has(company.pipeline));
+}
+
+export type ActiveDeskToggles = {
+  showArchived: boolean;
+  showWaiting: boolean;
+  showSent: boolean;
+};
+
+/**
+ * One row of the leads desk. Archived cards follow only the Archived toggle.
+ * A confirmed send leaves the active list until Sent is on.
+ * An unsent card still uses leadOnDefaultView, including cocoDraft === "checked".
+ */
+export function leadOnActiveDesk(
+  company: Company,
+  cues: { sent?: boolean; sendApproved?: boolean; needsResearch?: boolean } = {},
+  toggles: ActiveDeskToggles,
+) {
+  if (leadIsArchived(company)) return toggles.showArchived;
+  if (leadConfirmedSent(company, cues)) return toggles.showSent;
+  if (leadOnDefaultView(company, cues)) return true;
+  return toggles.showWaiting;
 }
 
 /**
