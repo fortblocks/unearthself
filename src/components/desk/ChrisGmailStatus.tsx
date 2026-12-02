@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { getChrisGmailDeskStatus, type ChrisGmailDeskStatus } from "@/lib/chris-gmail-desk";
-import { disconnectChrisGmail, issueChrisGmailCsrf } from "@/lib/google-gmail-sender";
+import {
+  disconnectChrisGmail,
+  getChrisGmailDeskStatus,
+  issueChrisGmailCsrf,
+  type ChrisGmailDeskStatus,
+} from "@/lib/desk-gmail";
 
 const outlineClass =
   "inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xs border border-line-strong px-4 text-sm font-semibold text-coal hover:border-coal";

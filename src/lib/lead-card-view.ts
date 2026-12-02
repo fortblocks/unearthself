@@ -1,6 +1,7 @@
 import { createElement, useState } from "react";
 import { isPhaseOneCompany } from "../data/hunter-profile.ts";
 import { isClearBuyer, isStoredJudgment } from "./buyer-judgment.ts";
+import type { CocoJoin, DraftSource } from "./hunter-outreach.ts";
 import {
   draftEditWarnings,
   draftRejectionCheck,
@@ -9,9 +10,7 @@ import {
   ensureUnsubscribeLink,
   letterWithoutUnsubscribe,
   outreachFooterPreview,
-  type CocoJoin,
-  type DraftSource,
-} from "./hunter-outreach.ts";
+} from "./outreach-desk.ts";
 import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { sentDeskLine } from "./chris-gmail-desk.ts";

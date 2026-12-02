@@ -7,9 +7,11 @@
  */
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { createServerFn } from "@tanstack/react-start";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
+import { CHRIS_GMAIL_STEP_UP_MS } from "./chris-gmail-desk.ts";
 import { getRedisClient, type LeadsRedis } from "./leads-book.ts";
+
+export { CHRIS_GMAIL_STEP_UP_MS };
 
 export const CHRIS_GMAIL_ACCOUNT = "chris@unearthself.xyz";
 
@@ -29,13 +31,10 @@ export const GOOGLE_GMAIL_GRANT_KEY = "unearth:google:gmail:grant";
 export const GOOGLE_CSRF_PREFIX = "unearth:google:csrf:";
 
 export const GOOGLE_GRANT_MAX_TTL_SECONDS = 60 * 60;
-export const CHRIS_GMAIL_STEP_UP_MS = 30 * 60 * 1000;
-
 export const GOOGLE_CSRF_ORIGIN = UNEARTH_ORIGIN;
 
 const OAUTH_PENDING_TTL_SECONDS = 10 * 60;
 const CSRF_TTL_SECONDS = 12 * 60 * 60;
-const GRANT_AAD = Buffer.from("unearth:google:gmail:grant:v1");
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
@@ -153,6 +152,10 @@ function randomToken() {
   return randomBytes(32).toString("base64url");
 }
 
+function grantAad() {
+  return Buffer.from("unearth:google:gmail:grant:v1");
+}
+
 function codeChallenge(verifier: string) {
   return createHash("sha256").update(verifier).digest("base64url");
 }
@@ -160,7 +163,7 @@ function codeChallenge(verifier: string) {
 export function encryptAccessToken(plaintext: string, key: Buffer) {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(GRANT_AAD);
+  cipher.setAAD(grantAad());
   const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([iv, tag, ciphertext]).toString("base64url");
@@ -174,7 +177,7 @@ export function decryptAccessToken(encoded: string, key: Buffer) {
     const tag = buf.subarray(IV_BYTES, IV_BYTES + TAG_BYTES);
     const ciphertext = buf.subarray(IV_BYTES + TAG_BYTES);
     const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAAD(GRANT_AAD);
+    decipher.setAAD(grantAad());
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
     return plain || null;
@@ -334,8 +337,6 @@ export async function verifyGoogleCsrf(token: string | null | undefined): Promis
   if (!isCsrfRecord(stored) || !safeEqual(stored.token, token)) return { ok: false, error: "csrf" };
   return { ok: true };
 }
-
-export const issueChrisGmailCsrf = createServerFn({ method: "GET" }).handler(async () => issueGoogleCsrfToken());
 
 export async function handleGoogleOauthStart() {
   let session: { sessionId: string };

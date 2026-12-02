@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SignJWT } from "jose";
 import {
@@ -15,7 +15,7 @@ import {
   DESK_STAFF_TEST_EMAIL,
   createDeskStaffTestCard,
 } from "./hunter-staff-test.ts";
-import { runStaffTestCardOnDesk } from "./hunter-staff-desk.ts";
+import { runStaffTestCardOnDesk } from "./hunter-staff-desk-server.ts";
 import { type Company } from "./lead-score.ts";
 import {
   LEADS_KEY,
@@ -23,6 +23,7 @@ import {
   useRedisClientForTests,
   type LeadsRedis,
 } from "./leads-book.ts";
+import { clientBundleHits } from "./client-bundle-guard.ts";
 import { STAFF_EMAIL } from "./staff.ts";
 import { isTestCard } from "./test-card.ts";
 
@@ -308,12 +309,20 @@ describe("staff desk test card", { concurrency: 1 }, () => {
     assert.equal(desk.includes("chris@unearthself.xyz"), false);
     assert.equal(desk.includes("/api/hunter/staff/test-card"), false);
     assert.equal(desk.includes("Bearer"), false);
-    assert.match(action, /await requireStaffSession\(\)/);
-    assert.match(action, /createDeskStaffTestCard/);
-    assert.match(action, /\.handler\(runStaffTestCardOnDesk\)/);
+    assert.match(action, /await import\("\.\/hunter-staff-desk-server\.ts"\)/);
+    assert.equal(action.includes("hunter-staff-test"), false);
     assert.equal(action.includes("HUNTER_WRITE_TOKEN"), false);
     assert.equal(action.includes("/api/hunter/staff/test-card"), false);
     assert.equal(action.includes("fetch("), false);
+    const runner = readFileSync(
+      new URL("./hunter-staff-desk-server.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(runner, /await requireStaffSession\(\)/);
+    assert.match(runner, /createDeskStaffTestCard/);
+    assert.equal(runner.includes("HUNTER_WRITE_TOKEN"), false);
+    assert.equal(runner.includes("/api/hunter/staff/test-card"), false);
+    assert.equal(runner.includes("fetch("), false);
     assert.match(api, /export \{ createStaffTestCardOnDesk \}/);
     const card = readFileSync(
       new URL("./hunter-staff-test.ts", import.meta.url),
@@ -328,6 +337,24 @@ describe("staff desk test card", { concurrency: 1 }, () => {
       /export async function createStaffTestCard\(email: string\)/,
     );
     assert.match(card, /const result = await createStaffTestCard\(email\)/);
+  });
+
+  test("the client bundle guard flags Buffer, node builtins, and secret env names", () => {
+    const hits = clientBundleHits([
+      {
+        path: "leak.js",
+        text: 'h(),Buffer.from("unearth:google:gmail:grant:v1"); import "node:crypto"; ({}.HUNTER_WRITE_TOKEN)',
+      },
+      {
+        path: "safe.js",
+        text: 'typeof Buffer !== "undefined" ? Buffer.from(bytes) : btoa(bytes); const buf = node.Buffer; new ArrayBuffer(8)',
+      },
+      { path: "readme.txt", text: 'Buffer.from("not a script") and HUNTER_WRITE_TOKEN' },
+    ]);
+    assert.deepEqual(
+      hits.map((hit) => `${hit.kind}:${hit.detail}`).sort(),
+      ['buffer:h(),Buffer.from("unearth:google:gmail:grant:v1"); im', "node:\"node:crypto\"", "secret:HUNTER_WRITE_TOKEN"].sort(),
+    );
   });
 
   test(
@@ -363,9 +390,30 @@ describe("staff desk test card", { concurrency: 1 }, () => {
         assert.equal(deskText.includes("HUNTER_WRITE_TOKEN"), false);
         assert.equal(deskText.includes("chris@unearthself.xyz"), false);
         assert.equal(deskText.includes("/api/hunter/staff/test-card"), false);
+        const texts: Array<{ path: string; text: string }> = [];
         for (const path of files) {
           const text = readFileSync(path, "utf8");
           assert.equal(text.includes(sentinel), false, path);
+          texts.push({ path, text });
+        }
+        const leaks = clientBundleHits(texts).map((hit) => `${hit.kind} ${hit.file} ${hit.detail}`);
+        assert.deepEqual(leaks, []);
+        const server = await import(
+          pathToFileURL(join(root, ".vercel/output/functions/__server.func/index.mjs")).href
+        );
+        for (const [path, status, location] of [
+          ["/", 200, null],
+          ["/login", 200, null],
+          ["/admin/bots", 307, "/login"],
+          ["/admin/leads", 307, "/login"],
+        ] as const) {
+          const response = await server.default.fetch(
+            new Request(`https://preview.local${path}`, { redirect: "manual" }),
+          );
+          const body = await response.text();
+          assert.equal(response.status, status, path);
+          assert.equal(response.headers.get("location"), location, path);
+          assert.equal(body.includes("Buffer is not defined"), false, path);
         }
       } finally {
         writeFileSync(routeTree, routeTreeBefore);
