@@ -211,6 +211,7 @@ const BLOCK_COPY: Record<string, string> = {
   "email-blank": "There is no email address.",
   "bounced-email": "Mail to this address bounced.",
   "no-unsubscribe-link": "The unsubscribe link is not available.",
+  "country-unconfirmed": "The country is blank, unknown, or not Canada or the United States.",
 };
 
 export function cocoBlockCopy(rule: string) {

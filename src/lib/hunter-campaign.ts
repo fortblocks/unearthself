@@ -5,7 +5,7 @@
  * A campaign may set its own employee range. Unset means Apollo is not sent one.
  */
 
-import { HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
+import { companyCountry, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import type { ApolloOrganization } from "./apollo.ts";
 import { HUNTER_SAMPLE_FLOOR } from "./hunter-config.ts";
 import { addDays } from "./hunter-phase.ts";
@@ -453,7 +453,7 @@ function headcountPoints(employees: number | null, weight: number) {
 export function rankOrganizations(orgs: ApolloOrganization[], queue: CampaignQueue, weights: RankWeights, page: number): RankedCompany[] {
   const region: "canada" | "us" = queue === "us" ? "us" : "canada";
   const ranked = orgs
-    .filter((org) => phaseOneCountry(org.country, org.place, region))
+    .filter((org) => ownCountryDecision(org) !== "outside")
     .map((org) => {
       const inputs: string[] = [];
       let score = 0;
@@ -503,14 +503,31 @@ export function applyBuyerTitleBoost(ranked: RankedCompany[], titlesByDomain: Re
     .sort((a, b) => b.score - a.score || a.domain.localeCompare(b.domain));
 }
 
-/** Blank or unknown stays when the search itself was Canada or the United States. A printed other country does not. */
+/**
+ * A printed Canada or United States country passes.
+ * Blank, unknown, and elsewhere do not, even when the search was Canada or the United States.
+ * The searched argument is ignored. It stays so older callers still compile.
+ */
 export function phaseOneCountry(country: string, place: string, searched?: "canada" | "us") {
+  void searched;
   const hay = `${country} ${place}`.toLowerCase().trim();
-  const blank = hay === "" || hay === "unknown" || hay === "elsewhere";
-  if (blank) return searched === "canada" || searched === "us";
+  if (hay === "" || hay === "unknown" || hay === "elsewhere") return false;
   if (hay.includes("canada")) return true;
   if (hay.includes("united states") || hay.includes("usa") || hay.includes("u.s.")) return true;
   return false;
+}
+
+/**
+ * The organization's own country text. The search region is not an input.
+ * keep: Canada or the United States, including a city or abbreviation that already resolves there.
+ * hold: blank or unknown. The row can be stored, and the card is held.
+ * outside: a printed other country. It is not queued.
+ */
+export function ownCountryDecision(org: { country?: string | null; place?: string | null }): "keep" | "hold" | "outside" {
+  const named = companyCountry({ place: `${org.place ?? ""} ${org.country ?? ""}`.replace(/\s+/g, " ").trim() });
+  if (named === "Canada" || named === "United States") return "keep";
+  if (named === "unknown") return "hold";
+  return "outside";
 }
 
 export type SearchDraw = {
@@ -644,7 +661,7 @@ export function acceptPage(
       continue;
     }
     seenIds.add(org.id);
-    if (!phaseOneCountry(org.country, org.place, queue === "us" ? "us" : "canada")) {
+    if (ownCountryDecision(org) === "outside") {
       outOfRegion += 1;
       continue;
     }

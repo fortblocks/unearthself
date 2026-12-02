@@ -1,5 +1,5 @@
 import { createElement, useState } from "react";
-import { isPhaseOneCompany } from "../data/hunter-profile.ts";
+import { countryHoldReason } from "../data/hunter-profile.ts";
 import { isClearBuyer, isStoredJudgment } from "./buyer-judgment.ts";
 import type { CocoJoin, DraftSource } from "./hunter-outreach.ts";
 import {
@@ -56,7 +56,7 @@ export function hasPublishedEmail(company: { email?: string | null }) {
 
 /** Display only. A card outside Canada and the United States, or with no country, stays stored and stays off the lists. */
 export function leadInPhaseOne(company: { place?: string | null; city?: string | null }) {
-  return isPhaseOneCompany({ place: company.place, city: company.city });
+  return !countryHoldReason({ place: company.place, city: company.city });
 }
 
 /**

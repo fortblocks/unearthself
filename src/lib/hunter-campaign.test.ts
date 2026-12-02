@@ -282,11 +282,13 @@ test("an apollo-backed company keeps its place and its apollo signal when the pa
   assert.equal(filed.filed, 1);
 });
 
-test("a blank location from a Canada or United States search is kept", () => {
+test("a blank location from a Canada or United States search stays blank and is held", () => {
   const blank = readApolloOrganization({ id: "blank-1", name: "No City Co", primary_domain: "nocity.example" }, "United States");
-  assert.equal(blank?.country, "United States");
-  assert.equal(phaseOneCountry("", "", "canada"), true);
-  assert.equal(phaseOneCountry("", "", "us"), true);
+  assert.equal(blank?.country, "");
+  assert.equal(blank?.place, "");
+  assert.equal(phaseOneCountry("", "", "canada"), false);
+  assert.equal(phaseOneCountry("", "", "us"), false);
+  assert.equal(phaseOneCountry("unknown", "", "us"), false);
   assert.equal(phaseOneCountry("Germany", "Berlin", "canada"), false);
   const accepted = acceptPage(
     freshCampaign("2026-11-20"),
@@ -317,6 +319,7 @@ test("a blank location from a Canada or United States search is kept", () => {
   assert.equal(cards[0]?.place, "");
   const filed = fileHunterCards([], cards, { today: "2026-11-20", floor: 0 });
   assert.equal(filed.filed, 1);
+  assert.equal(filed.companies[0]?.holdReason, "country-unconfirmed");
   assert.equal(filed.drops.outOfRegion, undefined);
 });
 

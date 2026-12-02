@@ -37,6 +37,7 @@ import {
   scoreCompany,
   type Company,
 } from "./lead-score.ts";
+import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
 import { isTestCard } from "./test-card.ts";
 import {
   BADLANDS_BUSINESS_LINE,
@@ -198,6 +199,7 @@ const SKIP_RULES = [
   "email-blank",
   "bounced-email",
   "no-unsubscribe-link",
+  COUNTRY_HOLD_REASON,
 ] as const;
 
 type SkipRule = (typeof SKIP_RULES)[number];
@@ -1978,6 +1980,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
 
 export function qualifyingFailures(company: Company, record: OutreachRecord | null, dnc: DncEntry[], today: string): SkipRule[] {
   const failed: SkipRule[] = [];
+  if (countryHoldReason(company)) failed.push(COUNTRY_HOLD_REASON);
   if (!isContactReady(company)) failed.push("contact-ready");
   if (company.review !== "approved") failed.push("review");
   const recovered =
