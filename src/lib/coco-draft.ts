@@ -26,7 +26,9 @@
  */
 
 import { isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
+import { leadIsArchived } from "./lead-list.ts";
 import type { Company } from "./lead-score.ts";
+import { cocoBlockCopy } from "./outreach-desk.ts";
 import { isTestCard } from "./test-card.ts";
 
 export type CocoDraftStatus = "pending" | "drafted" | "checked";
@@ -53,7 +55,7 @@ export function needsResearchWithNothingSourced(company: Company, skipReason: st
   return cardHasNothingSourced(company);
 }
 
-/** Already sent, or a stored send approval that has not been withdrawn. These stay on the desk. */
+/** Already sent, or a stored send approval that has not been withdrawn. The default view still includes a send. The active list hides it. */
 export function leadKeptInFlight(
   company: { review?: string | null; pipeline?: string | null },
   cues: { sent?: boolean; sendApproved?: boolean } = {},
@@ -61,6 +63,81 @@ export function leadKeptInFlight(
   if (company.pipeline && SENT_PIPELINE.has(company.pipeline)) return true;
   if (cues.sent || cues.sendApproved) return true;
   return false;
+}
+
+/** A send, reply, booking, or win already recorded on the card or the desk stage. Wording approval is not a send. */
+export function leadConfirmedSent(
+  company: { pipeline?: string | null },
+  cues: { sent?: boolean; sendApproved?: boolean } = {},
+) {
+  if (cues.sent) return true;
+  return Boolean(company.pipeline && SENT_PIPELINE.has(company.pipeline));
+}
+
+export type ActiveDeskToggles = {
+  showArchived: boolean;
+  showWaiting: boolean;
+  showSent: boolean;
+};
+
+/**
+ * Person or company do-not-contact, as the desk already prints it.
+ * A lost outcome writes the same sentence and stays on the active list.
+ */
+export function leadStoppedOnDesk(
+  company: { pipeline?: string | null },
+  blocked: readonly string[] = [],
+) {
+  if (company.pipeline === "lost") return false;
+  return blocked.includes(cocoBlockCopy("do-not-contact"));
+}
+
+/** Not a fit and expired reviews, plus a person or company stop. View only. The book is unchanged. */
+export function leadAsideFromActive(
+  company: { review?: string | null; pipeline?: string | null },
+  blocked: readonly string[] = [],
+) {
+  return leadIsArchived(company) || leadStoppedOnDesk(company, blocked);
+}
+
+/** Cards the same stop covers. A person stop is that card. A company stop is every card on its domain. */
+export function cardsStoppedWith(
+  companies: readonly { id: string; domain?: string | null }[],
+  id: string,
+  scope: "person" | "company",
+) {
+  if (scope === "person") return [id];
+  const clicked = companies.find((row) => row.id === id);
+  const domain = (clicked?.domain ?? "").trim().toLowerCase();
+  if (!domain) return [id];
+  const ids = companies
+    .filter((row) => (row.domain ?? "").trim().toLowerCase() === domain)
+    .map((row) => row.id);
+  return ids.length > 0 ? ids : [id];
+}
+
+/** The block line a successful stop already stores. A second call does not add it again. */
+export function withDoNotContactBlock<T extends { blocked: readonly string[] }>(card: T): T {
+  const line = cocoBlockCopy("do-not-contact");
+  if (card.blocked.includes(line)) return card;
+  return { ...card, blocked: [...card.blocked, line] };
+}
+
+/**
+ * One row of the leads desk. Archived and stopped cards follow only the Archived toggle.
+ * A confirmed send leaves the active list until Sent is on.
+ * An unsent card still uses leadOnDefaultView, including cocoDraft === "checked".
+ */
+export function leadOnActiveDesk(
+  company: Company,
+  cues: { sent?: boolean; sendApproved?: boolean; needsResearch?: boolean } = {},
+  toggles: ActiveDeskToggles,
+  blocked: readonly string[] = [],
+) {
+  if (leadAsideFromActive(company, blocked)) return toggles.showArchived;
+  if (leadConfirmedSent(company, cues)) return toggles.showSent;
+  if (leadOnDefaultView(company, cues)) return true;
+  return toggles.showWaiting;
 }
 
 /**
