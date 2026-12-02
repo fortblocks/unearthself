@@ -44,6 +44,7 @@ import {
   OUTREACH_EMAIL_ADDRESS,
   OUTREACH_FOOTER_SITE_URL,
   OUTREACH_PHONE_LINE,
+  OUTREACH_SENDER_LINE,
   OUTREACH_SIGNATORY_NAME,
   OUTREACH_SOLICITATION_LINE,
   RETIRED_SENDER_LINE,
@@ -72,6 +73,7 @@ export {
   OUTREACH_FOOTER_SITE_LABEL,
   OUTREACH_FOOTER_SITE_URL,
   OUTREACH_PHONE_LINE,
+  OUTREACH_SENDER_LINE,
   OUTREACH_SIGNATORY_NAME,
   OUTREACH_SIGNATORY_TITLE,
   OUTREACH_SOLICITATION_LINE,
@@ -474,7 +476,7 @@ export function composeLetterWithFooter(body: string, link: string): string | nu
   if (!block.includes(`<a href="${escapeHtml(link)}">Unsubscribe here</a>`)) return null;
   if (!block.includes(`${UNSUBSCRIBE_NOTICE}\n${link}`)) return null;
   if (block.includes("mailto:") || block.includes("http://") || block.includes("chris@badlandsbootcamp.com")) return null;
-  if (block.includes(RETIRED_SENDER_LINE)) return null;
+  if (!block.includes(OUTREACH_SENDER_LINE)) return null;
   if (!text.startsWith(`${outreachFooterPlainLines(choice).join("\n")}\n`)) return null;
   if (!html.includes(`${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>`)) return null;
   if (!text.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n${UNSUBSCRIBE_NOTICE}\n`)) return null;

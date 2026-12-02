@@ -1110,11 +1110,13 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const link = "https://www.unearthself.xyz/u/example-not-a-live-link";
     const html = unsubscribeHtml(link);
     const text = unsubscribePlain(link);
-    const business = "Badlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited";
+    const sender = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
+    const business = "Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited";
     const address = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
     const notice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
     const solicitation = "This is a business solicitation from Unearth Self.";
     const plainLines = [
+      sender,
       "Christopher Mair",
       "Founding Partner",
       "Phone: +1 403 823 0506",
@@ -1125,6 +1127,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       notice,
     ];
     const htmlLines = [
+      sender,
       "Christopher Mair",
       "Founding Partner",
       "Phone: +1 403 823 0506",
@@ -1136,10 +1139,20 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     ];
     assert.equal(text, `${plainLines.join("\n")}\n${link}`);
     assert.equal(html, htmlLines.join("<br>"));
-    assert.equal(text.split("\n")[2], "Phone: +1 403 823 0506");
-    assert.equal(text.split("\n")[3], "https://unearthself.xyz");
+    assert.equal(text.split("\n")[0], sender);
+    assert.equal(html.split("<br>")[0], sender);
+    assert.equal(text.split("\n")[3], "Phone: +1 403 823 0506");
+    assert.equal(text.split("\n")[4], "https://unearthself.xyz");
     assert.equal(html.includes('href="https://unearthself.xyz"'), true);
     assert.equal(html.includes(">unearthself.xyz</a>"), true);
+    assert.equal(html.includes("https://unearthself.xyz"), true);
+    assert.equal(text.includes("https://unearthself.xyz"), true);
+    assert.equal(html.includes("Unearthself"), false);
+    assert.equal(text.includes("Unearthself"), false);
+    assert.equal(html.includes(sender), true);
+    assert.equal(text.includes(sender), true);
+    assert.equal(html.includes(business), true);
+    assert.equal(text.includes(business), true);
     assert.equal(html.includes(`<a href="${link}">Unsubscribe here</a>`), true);
     assert.equal(text.endsWith(`\n${link}`), true);
     assert.equal(html.includes("mailto:"), false);
@@ -1148,12 +1161,11 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(text.includes("chris@badlandsbootcamp.com"), false);
     assert.equal(html.includes("http://"), false);
     assert.equal(text.includes("http://"), false);
-    assert.equal(html.includes("Sent by Christopher Mair on behalf of"), false);
-    assert.equal(text.includes("Sent by Christopher Mair on behalf of"), false);
     assert.equal(html.includes("Badlands Bootcamp is an Unearth Self programme."), false);
     assert.equal(text.includes(`${address}\n${solicitation}\n${notice}\n${link}`), true);
     assert.equal(html.includes(`${address}<br>${solicitation}<br>Don't want these emails? <a href="${link}">Unsubscribe here</a>`), true);
     const choiceB = [
+      sender,
       "Christopher Mair",
       "Founding Partner",
       "Phone: +1 403 823 0506",
