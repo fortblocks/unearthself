@@ -12,6 +12,7 @@ import {
   collectRegion,
   holdFilingRows,
   settleFiledRows,
+  queueForOrganization,
   campaignEmployeeRanges,
   companyBuyerBlock,
   CAMPAIGN_STATE_VERSION,
@@ -367,6 +368,65 @@ test("the default campaign draw is 80 percent Canada and 20 percent the United S
   assert.equal(outside.outOfRegion, 1);
   assert.equal(phaseOneCountry("Germany", "Berlin", "canada"), false);
   assert.equal(phaseOneCountry("Canada", "Halifax", "canada"), true);
+});
+
+test("a filed company sits on the queue that matches its own country", () => {
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+  const canadaSearch = acceptPage(
+    freshCampaign("2026-11-20"),
+    "canada",
+    [
+      org({ id: "ca", domain: "north.example", name: "North Co" }),
+      org({ id: "us", domain: "south.example", name: "South Co", place: "Seattle, WA", country: "United States" }),
+      org({ id: "blank", domain: "blank.example", name: "Blank Co", place: "", country: "" }),
+      org({ id: "de", domain: "de.example", name: "Berlin Co", place: "Berlin, Germany", country: "Germany" }),
+    ],
+    "2026-11-20",
+  );
+  assert.equal(canadaSearch.added, 3);
+  assert.equal(canadaSearch.rerouted, 1);
+  assert.equal(canadaSearch.outOfRegion, 1);
+  assert.equal(canadaSearch.state.queued.find((row) => row.domain === "north.example")?.queue, "canada");
+  assert.equal(canadaSearch.state.queued.find((row) => row.domain === "south.example")?.queue, "us");
+  assert.equal(canadaSearch.state.queued.find((row) => row.domain === "south.example")?.region, "us");
+  assert.equal(canadaSearch.state.queued.find((row) => row.domain === "blank.example")?.queue, "canada");
+  assert.equal(canadaSearch.state.queued.some((row) => row.domain === "de.example"), false);
+  assert.match(pageDropNote(canadaSearch), /Moved to the matching country queue 1/);
+
+  const cities = acceptPage(
+    freshCampaign("2026-11-20"),
+    "cities",
+    [org({ id: "sea", domain: "sea.example", name: "Sea Co", place: "Seattle, WA", country: "United States" })],
+    "2026-11-20",
+  );
+  assert.equal(cities.rerouted, 1);
+  assert.equal(cities.state.queued[0]?.queue, "us");
+
+  const usSearch = acceptPage(
+    freshCampaign("2026-11-20"),
+    "us",
+    [org({ id: "cal", domain: "cal.example", name: "Cal Co", place: "Calgary, Alberta, Canada", country: "Canada" })],
+    "2026-11-20",
+  );
+  assert.equal(usSearch.rerouted, 1);
+  assert.equal(usSearch.state.queued[0]?.queue, "canada");
+  assert.equal(usSearch.state.queued[0]?.region, "canada");
+
+  const mislabeled = {
+    ...canadaSearch.state,
+    queued: canadaSearch.state.queued.map((row) =>
+      row.domain === "south.example" ? { ...row, queue: "canada" as const, region: "canada" as const } : row,
+    ),
+  };
+  const canadaDraw = collectRegion(mislabeled, "canada", new Set(), 4);
+  assert.deepEqual(canadaDraw.taken.map((row) => row.domain).sort(), ["blank.example", "north.example"]);
+  assert.equal(canadaDraw.state.queued.find((row) => row.domain === "south.example")?.queue, "us");
+  const usDraw = collectRegion(canadaDraw.state, "us", new Set(), 4);
+  assert.deepEqual(usDraw.taken.map((row) => row.domain), ["south.example"]);
+
+  assert.equal(queueForOrganization("cities", { place: "Halifax, NS", country: "" }), "cities");
+  assert.equal(queueForOrganization("us", { place: "", country: "" }), "us");
+  assert.equal(queueForOrganization("canada", { place: "Denver, CO", country: "" }), "us");
 });
 
 test("an empty Apollo page exhausts the region, and the weekly cap resets on Monday", () => {
