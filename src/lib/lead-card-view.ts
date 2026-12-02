@@ -18,6 +18,7 @@ import { wordCount } from "./lead-copy.ts";
 import type { ConsentDesk } from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
+import { hasUsableEmail } from "./usable-email.ts";
 
 export const SKIP_REASONS = [
   ["wrong-size", "Wrong size"],
@@ -86,7 +87,7 @@ export function companiesOnDesk<T extends Company>(
   companies: readonly T[],
   blockedById?: Readonly<Record<string, readonly string[] | undefined>>,
 ): T[] {
-  return companies.filter((company) => leadOnDesk(company, blockedById?.[company.id] ?? []));
+  return companies.filter((company) => hasUsableEmail(company) && leadOnDesk(company, blockedById?.[company.id] ?? []));
 }
 
 /** Stage and status stay free of the reason. The stored skip reason is one plain line. */

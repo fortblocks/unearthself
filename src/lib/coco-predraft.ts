@@ -5,13 +5,14 @@
  * Nothing here sends mail. Send All is the only send.
  */
 
-import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
+import { HUNTER_DAILY_CARD_TARGET, countryHoldReason } from "../data/hunter-profile.ts";
 import { countApolloUnverified } from "./apollo-unverified.ts";
 import { archerWebhookConfigured, wakeArcherResearch } from "./archer-wake.ts";
 import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON, noHookLetter, noHookLetterReference } from "./coco-letter.ts";
 import { noHookSlotFilled } from "./coco-no-hook.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
+import { hasUsableEmail } from "./usable-email.ts";
 import {
   COCO_PREDRAFT_BY,
   clearLeakedDrafts,
@@ -312,6 +313,7 @@ export function selectPredraftCompanies(
     companies
       .filter((company) => {
         if (isTestCard(company)) return false;
+        if (!hasUsableEmail(company) || countryHoldReason(company)) return false;
         if (!predraftCandidate(company, records, dnc, today) || !approvableLetter(company)) return false;
         if (isSourcedFact(company)) return true;
         return noHookSlotFilled();
@@ -331,6 +333,7 @@ export function selectNeedsResearchCompanies(
     companies
       .filter((company) => {
         if (isTestCard(company)) return false;
+        if (!hasUsableEmail(company) || countryHoldReason(company)) return false;
         if (!predraftCandidate(company, records, dnc, today)) return false;
         if (isSourcedFact(company)) return !approvableLetter(company);
         if (noHookSlotFilled() && approvableLetter(company)) return false;

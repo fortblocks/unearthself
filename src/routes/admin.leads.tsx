@@ -54,6 +54,7 @@ import { countApolloUnverified } from "@/lib/apollo-unverified";
 import { cardSource } from "@/lib/card-source";
 import { isContactReady } from "@/lib/hunter-cap";
 import { countExpiredBook } from "@/lib/expired-book";
+import { countHeldNoEmail, HELD_NO_EMAIL_LABEL } from "@/lib/usable-email";
 import { ExpiredBookCounts } from "@/lib/expired-book-view";
 import { DEFAULT_LEAD_SORT, deskScoreRank, nextLeadSort, sortLeadRows, type LeadSortKey } from "@/lib/leads-table";
 import {
@@ -226,6 +227,8 @@ function LeadsPage() {
   );
 
   const archivedCount = useMemo(() => listed.filter((company) => leadIsArchived(company)).length, [listed]);
+
+  const heldNoEmail = useMemo(() => countHeldNoEmail(rows ?? []), [rows]);
 
   const expiredBook = useMemo(() => (rows ? countExpiredBook(rows, today) : null), [rows, today]);
   const apolloUnverified = useMemo(() => (rows ? countApolloUnverified(rows) : null), [rows]);
@@ -416,6 +419,11 @@ function LeadsPage() {
           Archived{archivedCount > 0 ? ` (${archivedCount})` : ""}
         </label>
         <p className="mt-3 text-sm text-coal">Waiting on Coco: {waitingCount}</p>
+        {rows ? (
+          <p className="mt-1 text-sm text-coal" data-held-no-email="count">
+            {HELD_NO_EMAIL_LABEL} {heldNoEmail}
+          </p>
+        ) : null}
         <label className="mt-1 flex items-center gap-2 text-sm text-coal" htmlFor="lead-waiting-coco">
           <input
             id="lead-waiting-coco"

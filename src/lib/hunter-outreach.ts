@@ -40,6 +40,7 @@ import {
 } from "./lead-score.ts";
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
 import { isTestCard } from "./test-card.ts";
+import { countHeldNoEmail, hasUsableEmail } from "./usable-email.ts";
 import {
   BADLANDS_BUSINESS_LINE,
   BADLANDS_FOOTER_CHOICE,
@@ -2088,9 +2089,11 @@ export async function handleCardRead(url: URL) {
       return json({ view, card: cocoCard(freshCompany, freshRecord, dnc, today) }, 200);
     }
     if (view === "qualifying") {
+      const heldNoEmail = countHeldNoEmail(loaded.book.companies);
       const skipped = Object.fromEntries(SKIP_RULES.map((rule) => [rule, 0])) as Record<SkipRule, number>;
       const passed: CocoCard[] = [];
       for (const company of loaded.book.companies) {
+        if (!hasUsableEmail(company)) continue;
         if (company.review === "skipped" || company.review === "expired-unreviewed") {
           skipped.review += 1;
           continue;
@@ -2110,7 +2113,7 @@ export async function handleCardRead(url: URL) {
         return a.id.localeCompare(b.id);
       });
       const page = pageByKey(passed, limit, cursor, qualifyingKey);
-      return json({ view, total: page.total, nextCursor: page.nextCursor, skipped, cards: page.slice }, 200);
+      return json({ view, total: page.total, nextCursor: page.nextCursor, skipped, heldNoEmail, cards: page.slice }, 200);
     }
     if (view === "in-sequence") {
       const cards = loaded.book.companies
