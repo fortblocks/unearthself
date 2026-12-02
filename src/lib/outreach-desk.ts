@@ -10,7 +10,7 @@ import { hasAccess, type Company } from "./lead-score.ts";
 /** The opt-out sentence. The link sits on "Unsubscribe here". The card shows this same line as text. */
 export const UNSUBSCRIBE_NOTICE = "Don't want these emails? Unsubscribe here and we won't contact you again.";
 
-/** Legal's sender line. The footer opens with this sentence. A stored draft can still end with it. */
+/** Previous footer opener. A stored draft can still end with this sentence. */
 export const OUTREACH_SENDER_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
 
 /** Same sentence. letterWithoutUnsubscribe cuts a stored draft here. */
@@ -59,11 +59,10 @@ export function escapeHtml(value: string) {
 
 /**
  * The lines of the footer, without the unsubscribe URL.
- * The sender line opens the footer. `site` is the HTML anchor or the plain https URL.
- * Choice A inserts the business line under the site.
+ * `site` is the HTML anchor or the plain https URL. Choice A inserts the business line under the site.
  */
 function outreachFooterLines(site: string, choice: BadlandsFooterChoice): string[] {
-  const lines = [OUTREACH_SENDER_LINE, OUTREACH_SIGNATORY_NAME, OUTREACH_SIGNATORY_TITLE, OUTREACH_PHONE_LINE, site];
+  const lines = [OUTREACH_SIGNATORY_NAME, OUTREACH_SIGNATORY_TITLE, OUTREACH_PHONE_LINE, site];
   if (choice === "A") lines.push(BADLANDS_BUSINESS_LINE);
   lines.push(OUTREACH_EMAIL_ADDRESS, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE);
   return lines;
