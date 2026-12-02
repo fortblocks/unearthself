@@ -1880,7 +1880,7 @@ async function prepareCampaignDrafts(
     );
     state = accepted.state;
     const dropNote = pageDropNote(accepted);
-    console.info(JSON.stringify({ hunter: "campaign-page", region, queue, tier: draw.tier, returned: accepted.returned, seen: accepted.seen, outOfRegion: accepted.outOfRegion, added: accepted.added }));
+    console.info(JSON.stringify({ hunter: "campaign-page", region, queue, tier: draw.tier, returned: accepted.returned, seen: accepted.seen, outOfRegion: accepted.outOfRegion, rerouted: accepted.rerouted, added: accepted.added }));
     lines.push(dropNote);
     if (accepted.added > 0 && input.timeLeft() > 8_000) {
       const top = [...state.queued].filter((row) => (row.queue ?? row.region) === queue && row.page === state.nextPage[queue] - 1).sort((a, b) => b.score - a.score).slice(0, 5);

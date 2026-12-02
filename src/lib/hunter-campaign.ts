@@ -518,6 +518,10 @@ export function phaseOneCountry(country: string, place: string, searched?: "cana
   return false;
 }
 
+function organizationCountryText(org: { country?: string | null; place?: string | null } | null | undefined) {
+  return `${org?.place ?? ""} ${org?.country ?? ""}`.replace(/\s+/g, " ").trim();
+}
+
 /**
  * The organization's own country text. The search region is not an input.
  * keep: Canada or the United States, including a city or abbreviation that already resolves there.
@@ -525,10 +529,26 @@ export function phaseOneCountry(country: string, place: string, searched?: "cana
  * outside: a printed other country. It is not queued.
  */
 export function ownCountryDecision(org: { country?: string | null; place?: string | null }): "keep" | "hold" | "outside" {
-  const named = companyCountry({ place: `${org.place ?? ""} ${org.country ?? ""}`.replace(/\s+/g, " ").trim() });
+  const named = companyCountry({ place: organizationCountryText(org) });
   if (named === "Canada" || named === "United States") return "keep";
   if (named === "unknown") return "hold";
   return "outside";
+}
+
+/**
+ * Queue for the organization's own country. The desk shows that country, so a Canada
+ * draw must not file a United States headquarters, and a United States draw must not file a Canadian one.
+ * Blank and unknown stay on the queue that found them. The country hold is unchanged.
+ * A Canadian company found on the city queue stays on that queue.
+ */
+export function queueForOrganization(
+  queue: CampaignQueue,
+  org: { country?: string | null; place?: string | null } | null | undefined,
+): CampaignQueue {
+  const named = companyCountry({ place: organizationCountryText(org) });
+  if (named === "United States") return "us";
+  if (named === "Canada") return queue === "us" ? "canada" : queue;
+  return queue;
 }
 
 export type SearchDraw = {
@@ -603,6 +623,13 @@ export function collectRegion(state: CampaignState, queue: CampaignQueue, known:
   const taken: RankedCompany[] = [];
   const queued = state.queued.map((row) => ({ ...row }));
   const seenIds = new Set(state.seenIds);
+  for (const row of queued) {
+    const rowQueue = row.queue ?? (row.region === "us" ? "us" : "canada");
+    const target = queueForOrganization(rowQueue, row.organization);
+    if (target === rowQueue) continue;
+    row.queue = target;
+    row.region = target === "us" ? "us" : "canada";
+  }
   for (const row of queued) {
     if (taken.length >= limit) break;
     const rowQueue = row.queue ?? (row.region === "us" ? "us" : "canada");
@@ -693,6 +720,8 @@ export type PageAccept = {
   returned: number;
   seen: number;
   outOfRegion: number;
+  /** Phase-one companies whose own country is the other draw. They are queued there, not on this search. */
+  rerouted: number;
   exhausted: boolean;
   /** True only when Apollo returned no rows, the last page, or the weekly cap. A page of already-seen companies is not exhausted. */
   stopPulls: boolean;
@@ -708,7 +737,8 @@ export function acceptPage(
   const seenIds = new Set(state.seenIds);
   let seen = 0;
   let outOfRegion = 0;
-  const fresh: ApolloOrganization[] = [];
+  let rerouted = 0;
+  const byQueue: Record<CampaignQueue, ApolloOrganization[]> = { cities: [], canada: [], us: [] };
   for (const org of organizations) {
     if (seenIds.has(org.id)) {
       seen += 1;
@@ -729,9 +759,13 @@ export function acceptPage(
     ) {
       continue;
     }
-    fresh.push(org);
+    const target = queueForOrganization(queue, org);
+    if (target !== queue) rerouted += 1;
+    byQueue[target].push(org);
   }
-  const ranked = rankOrganizations(fresh, queue, state.weights, state.nextPage[queue]);
+  const ranked = (["cities", "canada", "us"] as const).flatMap((target) =>
+    byQueue[target].length ? rankOrganizations(byQueue[target], target, state.weights, state.nextPage[queue]) : [],
+  );
   const pagesPulled = state.pagesPulled[queue] + 1;
   const atEnd = typeof totalPages === "number" && totalPages > 0 && state.nextPage[queue] >= totalPages;
   const empty = organizations.length === 0;
@@ -751,13 +785,15 @@ export function acceptPage(
     returned: organizations.length,
     seen,
     outOfRegion,
+    rerouted,
     exhausted,
     stopPulls: exhausted,
   };
 }
 
-export function pageDropNote(result: Pick<PageAccept, "returned" | "seen" | "outOfRegion" | "added">) {
-  return `Returned ${result.returned}. Already seen ${result.seen}. Outside Canada and the United States ${result.outOfRegion}. New ${result.added}.`;
+export function pageDropNote(result: Pick<PageAccept, "returned" | "seen" | "outOfRegion" | "added" | "rerouted">) {
+  const moved = result.rerouted ? ` Moved to the matching country queue ${result.rerouted}.` : "";
+  return `Returned ${result.returned}. Already seen ${result.seen}. Outside Canada and the United States ${result.outOfRegion}. New ${result.added}.${moved}`;
 }
 
 export function needsAnotherPage(state: CampaignState, queue: CampaignQueue) {
