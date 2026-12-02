@@ -21,6 +21,10 @@ import { handleArcherFacts } from "@/lib/archer-facts";
  * }
  * sourceUrl must be https. http, a malformed URL, and a date that is not a real YYYY-MM-DD return 400.
  * isSourcedFact is unchanged. Optional pack fields are stored and do not gate the card.
+ * A consent write uses the same Authorization Bearer token and does not wake Coco.
+ * Canada: { "cardId", "consent": { "country": "Canada", "publishedEmailUrl", "checkedOn", "noUnsolicitedStatement", "roleFit" } }.
+ * United States: { "cardId", "consent": { "country": "United States", "state" } }.
+ * The URL must be https, checkedOn must be a real YYYY-MM-DD, and country must match the card.
  * { "cardId", "noFact": true, "reason", "checkedOn" } marks researched-no-fact and calls noHookLetter.
  * A dated signal with note, sourceUrl, and date is the other sourced fact.
  * A facts snippet is stored and does not by itself make the card eligible.

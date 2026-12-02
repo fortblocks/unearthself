@@ -18,6 +18,16 @@ To stop sends without a code change, set the Redis key `unearth:hunter:send-halt
 
 The Google account is `chris@unearthself.xyz`. The letter's From address is the alias `chris@badlandsbootcamp.com`. This sign-in does not store a refresh token. An access token is kept encrypted for at most 60 minutes, and sending requires a sign-in from the last 30 minutes.
 
+## Consent before Send
+
+Send also checks a consent record on the card, beside the do-not-contact check. Archer writes it with `POST /api/hunter/archer` and `Authorization: Bearer`, the same token as a fact pack (`ARCHER_WRITE_TOKEN`). No new setting is added.
+
+The shape follows the card's country (`companyCountry` on place and city). A Canadian card holds `publishedEmailUrl` (https only), `checkedOn` (a real `YYYY-MM-DD`), `noUnsolicitedStatement` (`yes` or `no`), and `roleFit` (one line). `yes` means the page has no "no unsolicited email" statement. A United States card holds `state`.
+
+A Canadian card is refused when any of those four is missing, and when `noUnsolicitedStatement` is not `yes`. A United States card is refused when the state is missing. The desk shows each gap above Send now, for example `Missing: date checked`.
+
+A card whose country is unknown is refused with `The card's country is unknown.` The place and city do not say Canada or the United States, so there is no consent shape that could clear the send. This fails closed. A card in any other country is refused with `This card is outside Canada and the United States.`
+
 ## Environment variable names
 
 These are the names. Values stay in Vercel. Do not commit them.
@@ -67,6 +77,7 @@ This path is a human-initiated send. Chris clicks Send in the dashboard, through
 
 ## Changelog
 
+- 2 December 2026 — Send refuses a card until its consent record is complete. Canada needs the published email page, the date checked, a yes on no unsolicited statement, and a role line. The United States needs a state. An unknown country is refused. Archer writes the record on `POST /api/hunter/archer`.
 - 2 December 2026 — Human send mode is live. Chris presses Send on the desk. Switch back by setting `HUMAN_SEND_MODE` to `test-only` or `off`, or by setting Redis key `unearth:hunter:send-halt:v1`. `OUTREACH_SEND_ENABLED` stays false and does not govern human sends.
 - 1 December 2026 — Checklist added for Chris's Gmail send sign-in. The feature is inert until it is configured.
 - 1 December 2026 — Optional `GOOGLE_OAUTH_REDIRECT_URI` must match the production callback or the feature reports `misconfigured`. `GOOGLE_TOKEN_ENC_KEY` is set separately. Noted the Workspace AI Tools Addendum for Legal to confirm.

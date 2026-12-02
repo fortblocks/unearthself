@@ -15,6 +15,7 @@ import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { sentDeskLine } from "./chris-gmail-desk.ts";
 import { wordCount } from "./lead-copy.ts";
+import type { ConsentDesk } from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 
@@ -165,6 +166,8 @@ export type LeadCardActionsProps = {
   draftWait?: "writing" | "late" | "rejected";
   preview?: { to: string; from: string; subject: string; html: string; text: string } | null;
   sendEnabled?: boolean;
+  /** Legal consent for this card. Shown above Send now. */
+  consent?: ConsentDesk;
   sendReason?: string;
   sendRules?: string[];
   onPreview?: () => void;
@@ -207,6 +210,46 @@ function optionButton(label: string, onClick: (() => void) | undefined, key?: st
   );
 }
 
+function consentPanel(consent?: ConsentDesk) {
+  if (!consent) return null;
+  return createElement(
+    "div",
+    {
+      className: "border border-line bg-fossil p-3",
+      "data-consent": "record",
+      "data-consent-country": consent.country,
+    },
+    createElement("p", { className: kickerClass }, "Consent"),
+    ...consent.lines.map((line) =>
+      createElement(
+        "p",
+        {
+          key: line.label,
+          className: "mt-1 text-sm text-coal",
+          "data-consent-line": line.label,
+          "data-consent-missing": line.missing ? "true" : "false",
+        },
+        line.href
+          ? createElement(
+              "span",
+              null,
+              "Published email URL: ",
+              createElement(
+                "a",
+                {
+                  href: line.href,
+                  rel: "noopener noreferrer",
+                  className: "font-semibold text-ember hover:underline",
+                },
+                line.href,
+              ),
+            )
+          : line.text,
+      ),
+    ),
+  );
+}
+
 export function LeadCardActions({
   cardId,
   coco,
@@ -226,6 +269,7 @@ export function LeadCardActions({
   draftWait,
   preview = null,
   sendEnabled = false,
+  consent,
   sendReason = "",
   sendRules = [],
   onPreview,
@@ -280,6 +324,7 @@ export function LeadCardActions({
   const receiptAt = sentAt || coco.lastSentAt;
   const receiptId = gmailMessageId || coco.gmailMessageId;
   const receipt = receiptId ? sentDeskLine(receiptAt) : "";
+  const consentBlock = consentPanel(consent);
   return createElement(
     "div",
     { className: "grid gap-4", "data-stage": coco.stage },
@@ -384,6 +429,7 @@ export function LeadCardActions({
               ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, APPROVED_LINE)
               : null,
             createElement("button", { type: "button", className: buttonClass, onClick: onPreview }, "Preview"),
+            consentBlock,
             actionButton("Send now", onSend, true, !sendEnabled),
             sendReason
               ? createElement("p", { className: "text-sm text-coal", "data-send-refusal": "true" }, sendReason)
@@ -405,8 +451,8 @@ export function LeadCardActions({
           ),
         )
       : askCoco
-        ? createElement("div", { className: "grid" }, actionButton("Ask Coco to draft", onApproveDraft, true))
-        : null,
+        ? createElement("div", { className: "grid gap-2" }, consentBlock, actionButton("Ask Coco to draft", onApproveDraft, true))
+        : consentBlock,
     createElement(
       "div",
       { className: "relative", "data-actions": "lead-card" },

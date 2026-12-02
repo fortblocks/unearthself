@@ -166,6 +166,16 @@ function company(partial: Partial<Company> & { id: string }): Company {
     cocoDraft: partial.cocoDraft ?? "checked",
     hook: partial.hook,
     signals: partial.signals,
+    consent:
+      "consent" in partial
+        ? partial.consent
+        : {
+            country: "Canada",
+            publishedEmailUrl: "https://northwind.example/team",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
   };
 }
 
@@ -853,6 +863,114 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(redis.deleted.includes(HUMAN_SEND_LOG_KEY), false);
     const log = await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1);
     assert.ok(log.length >= 2);
+  });
+
+  test("a complete Canadian consent record can send, and each gap refuses", async () => {
+    assert.equal(HUMAN_SEND_MODE, "live");
+    assert.equal(HUMAN_SEND_DAILY_CAP, 48);
+    assert.equal(HUMAN_SEND_HALT_KEY, "unearth:hunter:send-halt:v1");
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const ready = company({ id: "consent-ready" });
+    const letter = passingLetter(ready);
+    await seed(redis, ready, letter.body, letter.subject);
+    const mail = sender();
+    const sent = await sendReady(redis, ready, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(sent.result.reason, "");
+    assert.equal(mail.sent.length, 1);
+
+    const canada = {
+      country: "Canada" as const,
+      publishedEmailUrl: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    const gaps = [
+      ["publishedEmailUrl", "Missing: published email URL"],
+      ["checkedOn", "Missing: date checked"],
+      ["noUnsolicitedStatement", "Missing: no unsolicited statement"],
+      ["roleFit", "Missing: role fit"],
+    ] as const;
+    for (const [field, reason] of gaps) {
+      const consent: Record<string, string> = { ...canada };
+      delete consent[field];
+      const card = company({ id: `miss-${field}`, consent: consent as Company["consent"] });
+      await seed(redis, card, passingLetter(card).body, passingLetter(card).subject);
+      const refused = await sendReady(redis, card, mail);
+      assert.equal(refused.result.ok, false);
+      assert.equal(refused.result.result, "refused");
+      assert.equal(refused.result.reason, reason);
+    }
+    assert.equal(mail.sent.length, 1);
+
+    const unsolicited = company({
+      id: "statement-no",
+      consent: { ...canada, noUnsolicitedStatement: "no" },
+    });
+    await seed(redis, unsolicited, passingLetter(unsolicited).body, passingLetter(unsolicited).subject);
+    const no = await sendReady(redis, unsolicited, mail);
+    assert.equal(no.result.reason, "The published page has a statement against unsolicited email.");
+    assert.equal(mail.sent.length, 1);
+
+    const united = company({
+      id: "us-ready",
+      place: "Denver, Colorado, United States",
+      city: "Elsewhere",
+      consent: { country: "United States", state: "Colorado" },
+    });
+    await seed(redis, united, passingLetter(united).body, passingLetter(united).subject);
+    const usSent = await sendReady(redis, united, mail);
+    assert.equal(usSent.result.ok, true, usSent.result.reason);
+    assert.equal(mail.sent.length, 2);
+
+    const usMissing = company({
+      id: "us-missing",
+      place: "Denver, Colorado, United States",
+      city: "Elsewhere",
+      consent: undefined,
+    });
+    await seed(redis, usMissing, passingLetter(usMissing).body, passingLetter(usMissing).subject);
+    const usRefused = await sendReady(redis, usMissing, mail);
+    assert.equal(usRefused.result.reason, "Missing: state");
+    assert.equal(mail.sent.length, 2);
+
+    const unknown = company({ id: "unknown-country", place: "", city: "Elsewhere", consent: undefined });
+    await seed(redis, unknown, passingLetter(unknown).body, passingLetter(unknown).subject);
+    const unknownResult = await sendReady(redis, unknown, mail);
+    assert.equal(unknownResult.result.reason, "The card's country is unknown.");
+
+    const outside = company({
+      id: "outside-country",
+      place: "Berlin, Germany",
+      city: "Elsewhere",
+      consent: undefined,
+    });
+    await seed(redis, outside, passingLetter(outside).body, passingLetter(outside).subject);
+    const outsideResult = await sendReady(redis, outside, mail);
+    assert.equal(outsideResult.result.reason, "This card is outside Canada and the United States.");
+    assert.equal(mail.sent.length, 2);
+
+    const halted = company({ id: "halt-before-consent", consent: undefined });
+    await seed(redis, halted, passingLetter(halted).body, passingLetter(halted).subject);
+    await redis.set(HUMAN_SEND_HALT_KEY, "1");
+    const halt = await sendReady(redis, halted, mail);
+    assert.equal(halt.result.reason, "halt");
+    await redis.del(HUMAN_SEND_HALT_KEY);
+
+    const listed = company({ id: "dnc-before-consent", consent: undefined });
+    await seed(redis, listed, passingLetter(listed).body, passingLetter(listed).subject);
+    const entry = makeDncEntry({ domain: listed.domain, reason: "dont-contact", today: edmontonToday() });
+    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
+    const dnc = await sendReady(redis, listed, mail);
+    assert.equal(dnc.result.reason, "do-not-contact");
+
+    const drafted = company({ id: "coco-before-consent", cocoDraft: "drafted", consent: undefined });
+    await seed(redis, drafted, passingLetter(drafted).body, passingLetter(drafted).subject);
+    const coco = await sendReady(redis, drafted, mail);
+    assert.equal(coco.result.reason, "coco-draft");
+    assert.equal(mail.sent.length, 2);
   });
 
   test("sendRaw is only called from the send chokepoint", () => {

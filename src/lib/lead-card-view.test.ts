@@ -19,6 +19,7 @@ import {
   skipReasonLines,
 } from "./lead-card-view.ts";
 import type { CocoJoin, CocoStage } from "./hunter-outreach.ts";
+import { consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { scoreCompany, type Company } from "./lead-score.ts";
 import { deskScoreRank } from "./leads-table.ts";
 
@@ -725,4 +726,90 @@ test("draft polling stops when the draft arrives, the card closes, or the wait r
   assert.equal(draftPollDecision({ awaiting: true, elapsedMs: 1_000, closed: true }), "stop-left");
   assert.equal(COCO_DRAFT_POLL_MS >= 10_000 && COCO_DRAFT_POLL_MS <= 15_000, true);
   assert.equal(COCO_DRAFT_POLL_MS < COCO_DRAFT_WAIT_MS, true);
+});
+
+test("the staff test card shows each missing consent field above Send now", () => {
+  const staff = deskCard({
+    id: "staff-test",
+    org: "TEST CARD (staff)",
+    place: "Calgary, Alberta, Canada",
+    city: "Calgary",
+    email: "chris@unearthself.xyz",
+    buyerName: "Staff Test",
+  });
+  const view = consentDesk(staff);
+  const html = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: staff.id,
+      coco: emptyCoco({
+        stage: "wording-approved",
+        stageLabel: "Wording approved",
+        touch: 1,
+        subject: "A note",
+        body: "Hello from Drumheller.",
+        canWithdraw: true,
+      }),
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      consent: view,
+      sendEnabled: false,
+    }),
+  );
+  const consentAt = html.indexOf('data-consent="record"');
+  const sendAt = html.indexOf(">Send now</button>");
+  assert.ok(consentAt >= 0);
+  assert.ok(sendAt > consentAt);
+  assert.equal(html.includes('data-consent-country="Canada"'), true);
+  for (const line of [
+    "Missing: published email URL",
+    "Missing: date checked",
+    "Missing: no unsolicited statement",
+    "Missing: role fit",
+  ]) {
+    assert.equal(html.includes(line), true);
+    assert.ok(html.indexOf(line) < sendAt);
+  }
+  assert.equal(
+    consentSendRefusal(staff),
+    "Missing: published email URL, date checked, no unsolicited statement, role fit",
+  );
+
+  const filled = deskCard({ id: "filled", place: "Calgary, Alberta, Canada", city: "Calgary" });
+  filled.consent = {
+    country: "Canada",
+    publishedEmailUrl: "https://northwind.example/team",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+  };
+  const ready = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: filled.id,
+      coco: emptyCoco({
+        stage: "wording-approved",
+        stageLabel: "Wording approved",
+        touch: 1,
+        subject: "A note",
+        body: "Hello from Drumheller.",
+        canWithdraw: true,
+      }),
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      consent: consentDesk(filled),
+    }),
+  );
+  assert.equal(ready.includes("Missing: date checked"), false);
+  assert.equal(ready.includes("Date checked: 2026-12-01"), true);
+  assert.equal(ready.includes("No unsolicited statement: yes"), true);
+  assert.equal(ready.includes('href="https://northwind.example/team"'), true);
+  assert.equal(consentSendRefusal(filled), "");
+  assert.equal(
+    consentSendRefusal(deskCard({ id: "us", place: "Denver, Colorado, United States", city: "Elsewhere" })),
+    "Missing: state",
+  );
+  assert.equal(consentSendRefusal({ place: "", city: "Elsewhere" }), "The card's country is unknown.");
+  assert.equal(
+    consentSendRefusal({ place: "Berlin, Germany", city: "Elsewhere" }),
+    "This card is outside Canada and the United States.",
+  );
 });
