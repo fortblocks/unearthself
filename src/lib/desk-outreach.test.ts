@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { SignJWT } from "jose";
-import { cocoLetter } from "./coco-letter.ts";
+import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { chrisGmailConnectedLabel, edmontonClock } from "./chris-gmail-desk.ts";
 import { readChrisGmailDeskStatus } from "./chris-gmail-desk-server.ts";
@@ -169,7 +169,7 @@ async function seed(redis: ReturnType<typeof memoryRedis>, card: Company, body: 
 }
 
 function passingLetter(card: Company) {
-  const letter = cocoLetter(card);
+  const letter = noHookLetter(card) ?? cocoLetter(card);
   if (!letter) throw new Error(`expected a letter for ${card.id}`);
   return letter;
 }

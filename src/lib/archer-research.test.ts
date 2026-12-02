@@ -252,7 +252,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "verified")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
     assert.equal(typeof readRecord(redis, "verified")?.archerWokenAt, "string");
     assert.equal(readRecord(redis, "fresh")?.drafts?.["1"]?.noHook, true);
-    assert.equal((readRecord(redis, "fresh")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
+    assert.equal((readRecord(redis, "fresh")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     assert.equal(readRecord(redis, "fresh")?.draftSkipped, undefined);
     assert.equal(readRecord(redis, "plain")?.draftSkipped?.reason, NEEDS_RESEARCH_REASON);
     assert.equal(readRecord(redis, "plain")?.archerWokenAt, undefined);
@@ -282,7 +282,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.deepEqual(calls, []);
     assert.deepEqual(result.drafted, ["today-card"]);
     assert.equal(readRecord(redis, "today-card")?.drafts?.["1"]?.noHook, true);
-    assert.equal((readRecord(redis, "today-card")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
+    assert.equal((readRecord(redis, "today-card")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     assert.equal(result.stopped, "cap");
     assert.equal(readRecord(redis, "older-card"), null);
     assert.equal(await redis.get(predraftCounterKey(TODAY)), HUNTER_DAILY_CARD_TARGET);
@@ -399,7 +399,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     await seed(redis, [card]);
     await predraftFiledLeads({ today: TODAY, fetchImpl: async () => ({ status: 200 }) });
     assert.equal(readRecord(redis, "notes-only")?.drafts?.["1"]?.noHook, true);
-    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
+    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
@@ -431,10 +431,10 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const stored = book?.companies.find((item) => item.id === "notes-only");
     assert.ok(stored);
     assert.equal(isSourcedFact(stored), false);
-    assert.equal(approvableLetter(stored)?.body.includes("Northwind Example is an energy company"), true);
+    assert.equal(approvableLetter(stored)?.body.includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     assert.equal(stored.facts?.[0]?.snippet, "Northwind Example publishes a short about page for visitors.");
     assert.equal(readRecord(redis, "notes-only")?.draftSkipped, undefined);
-    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company"), true);
+    assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes(stored.facts?.[0]?.snippet ?? "missing"), false);
     assert.notEqual(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored, { needsResearch: true }), false);
@@ -525,7 +525,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const stored = book?.companies.find((item) => item.id === "meta");
     assert.ok(stored);
     assert.equal(isSourcedFact(stored), false);
-    assert.equal(approvableLetter(stored)?.body.includes("Northwind Example is an energy company"), true);
+    assert.equal(approvableLetter(stored)?.body.includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
     assert.equal(approvableLetter(stored)?.body.includes("They host an offsite"), false);
     assert.equal(stored.hook?.pack?.intakeLine, "IC-07");
     assert.equal(stored.hook?.pack?.segment, "brief:exclude");
@@ -587,8 +587,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(record?.touches ?? 0, 0);
     assert.equal(record?.firstSentAt, undefined);
     assert.equal((record?.drafts?.["1"]?.body ?? "").includes("Hi Ada,"), true);
-    assert.equal((record?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company."), true);
-    assert.equal((record?.drafts?.["1"]?.subject ?? ""), "A different room for the Northwind Example team");
+    assert.equal((record?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office."), true);
+    assert.equal((record?.drafts?.["1"]?.subject ?? ""), "A team retreat in the Canadian Badlands");
     assert.equal(record?.draftSkipped, undefined);
     assert.equal(record?.researchedNoFact?.reason, "No dated fact on the about page.");
     const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
@@ -641,7 +641,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "quiet")?.draftSkipped, undefined);
     assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.noHook, true);
     assert.equal(readRecord(redis, "quiet")?.sendApproved, undefined);
-    assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes("Northwind Example is an energy company."), true);
+    assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office."), true);
     assert.equal(readRecord(redis, "quiet")?.researchedNoFact?.reason, "No dated fact on the about page.");
     assert.equal(readRecord(redis, "quiet")?.researchedNoFact?.checkedOn, "2026-12-01");
     assert.equal(readRecord(redis, "quiet")?.archerWokenAt, undefined);

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { cocoLetter } from "./coco-letter.ts";
+import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import type { GmailSender } from "./gmail-sender.ts";
 import {
@@ -170,7 +170,7 @@ function company(partial: Partial<Company> & { id: string }): Company {
 }
 
 function passingLetter(card: Company) {
-  const letter = cocoLetter(card);
+  const letter = noHookLetter(card) ?? cocoLetter(card);
   if (!letter) throw new Error(`expected a letter for ${card.id}`);
   return letter;
 }

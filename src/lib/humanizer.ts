@@ -4,6 +4,7 @@
  * No model call. The check is the reject list and the house voice rules.
  */
 
+import { cameAcrossOutsideNoHookTemplate } from "./coco-no-hook.ts";
 import { draftLeaksInternal } from "./coco-letter.ts";
 import { draftHasPrice, draftSellsCanyon, letterForWordCount, wordCount } from "./lead-copy.ts";
 
@@ -86,6 +87,8 @@ export function humanizerCheck(subject: string, body: string, reference?: Letter
   for (const [label, pattern] of BANNED) {
     if (pattern.test(text)) notes.push(`The draft uses ${label}.`);
   }
+  // Not on the banned list. Only the no-hook template line may say this.
+  if (cameAcrossOutsideNoHookTemplate(subject, body)) notes.push("The draft uses I came across.");
   for (const [label, pattern] of PENDING_FACT) {
     if (pattern.test(text)) notes.push(`${label} is not confirmed, so this letter cannot be approved.`);
   }

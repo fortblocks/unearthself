@@ -1,4 +1,4 @@
-import { noHookFallback, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
+import { NO_HOOK_SUBJECT, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -483,9 +483,9 @@ function usableCompanyName(company: Company) {
 export function noHookLetterReference(company: Company): { sourcedFact: string } {
   const companyName = usableCompanyName(company);
   if (!companyName) return { sourcedFact: "" };
-  const reason = noHookCompanyReason(company);
-  if (!reason) return { sourcedFact: `the ${companyName} team` };
-  return { sourcedFact: `${companyName} is ${reason}` };
+  return {
+    sourcedFact: `I came across ${companyName} while looking for teams who might like a few days away from the office.`,
+  };
 }
 
 /**
@@ -522,8 +522,8 @@ function applyNoHookSlots(body: string, company: Company, reason: string) {
 /**
  * The no-hook letter, from the approved slot.
  * Returns null while the slot is empty, when the company name is unusable, or when the filled letter fails the same checks as a hooked letter.
- * {company} is the card org. {company_reason} is noHookCompanyReason.
- * When that phrase is empty, the fallback body replaces paragraph 2.
+ * {company} is the card org. A company reason does not change the letter.
+ * The subject is NO_HOOK_SUBJECT. Hooked letters still use cocoLetterSubject.
  */
 export function noHookLetter(company: Company): { subject: string; body: string } | null {
   const template = noHookTemplate();
@@ -531,11 +531,9 @@ export function noHookLetter(company: Company): { subject: string; body: string 
   const companyName = usableCompanyName(company);
   if (!companyName) return null;
   const reason = noHookCompanyReason(company);
-  const source = reason ? template : noHookFallback();
-  if (!source) return null;
-  const body = applyNoHookSlots(source, company, reason);
+  const body = applyNoHookSlots(template, company, reason);
   if (!body) return null;
-  const letter = { subject: cocoLetterSubject(companyName), body };
+  const letter = { subject: NO_HOOK_SUBJECT, body };
   if (!letterPasses(company, letter) || isCodeLikeFact(letter.body)) return null;
   return letter;
 }
