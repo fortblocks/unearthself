@@ -2,9 +2,11 @@
  * The only path that sends an outreach letter and records that send.
  * Bots draft only through POST /api/hunter/outreach. They do not record a send.
  * Chris sends from /admin.
- * HUMAN_SEND_MODE is test-only. Only chris@unearthself.xyz can receive.
- * Switching to live is a separate change. OUTREACH_SEND_ENABLED stays off and is not this switch.
- * Chris's Google sign-in (the GmailSender) is added in a later change. This file never calls a mail host.
+ * HUMAN_SEND_MODE is live. A checked letter can go to the address on the card.
+ * Switch back by setting HUMAN_SEND_MODE to "test-only" (only chris@unearthself.xyz) or "off" (no send).
+ * The send-halt key unearth:hunter:send-halt:v1 also stops sends. An operator sets that Redis key. There is no button.
+ * OUTREACH_SEND_ENABLED stays false and does not govern human sends.
+ * This file never calls a mail host.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -40,8 +42,8 @@ import { buildOutreachRfc822, HUMAN_SEND_FROM, outreachMessageId, renderOutreach
 export const HUMAN_SEND_MODES = ["off", "test-only", "live"] as const;
 export type HumanSendMode = (typeof HUMAN_SEND_MODES)[number];
 
-/** test-only delivers only to chris@unearthself.xyz. live sends to the card. */
-export const HUMAN_SEND_MODE: HumanSendMode = "test-only";
+/** live sends to the card. test-only delivers only to chris@unearthself.xyz. off sends nothing. */
+export const HUMAN_SEND_MODE: HumanSendMode = "live";
 
 /** Workspace user that may send. The From alias is chris@badlandsbootcamp.com. */
 export const HUMAN_SEND_ACCOUNT = "chris@unearthself.xyz";
