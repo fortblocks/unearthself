@@ -74,7 +74,9 @@ export const replaceLeadsCompanies = createServerFn({ method: "POST" })
       companies: data.companies,
       draftRevision: data.draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
     };
-    await saveBook(next);
+    const submitted = new Set(data.companies.map((company) => company.id));
+    const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
+    await saveBook(next, { removeIds });
     return next;
   });
 

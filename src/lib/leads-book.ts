@@ -105,19 +105,161 @@ async function withOutreachMarks(redis: LeadsRedis, companies: Company[]): Promi
   }
 }
 
-export async function saveBook(book: LeadsBook): Promise<void> {
+/** Card ids removed on purpose. A later stale save must not put them back. */
+export const LEADS_REMOVED_KEY = "unearth:leads:removed:v1";
+/** Short lock around the re-read and the write. Not held during MX, search, or Apollo. */
+const LEADS_LOCK_KEY = "unearth:leads:v1:lock";
+const LOCK_TTL_SECONDS = 15;
+const LOCK_ATTEMPTS = 80;
+const LOCK_WAIT_MS = 25;
+
+export type RemovedCard = { id: string; domain: string };
+export type FiledCardRef = { id: string; domain: string };
+
+export type SaveBookOptions = {
+  /** Staff deletes. Recorded before the book write so a stale snapshot cannot restore them. */
+  removeIds?: readonly string[];
+  /**
+   * Cards whose archive stamp this write may clear.
+   * A stale snapshot that still has the pre-archive card does not clear archivedOn.
+   */
+  releaseArchiveIds?: readonly string[];
+  /** New cards this write claims. Logged when the read-back does not contain them. */
+  filed?: readonly FiledCardRef[];
+};
+
+export type SaveBookResult = {
+  book: LeadsBook;
+  missingFiled: FiledCardRef[];
+};
+
+export function parseRemovedCards(raw: unknown): RemovedCard[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const seen = new Set<string>();
+  const cards: RemovedCard[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as { id?: unknown; domain?: unknown };
+    if (typeof row.id !== "string" || !row.id.trim() || seen.has(row.id)) continue;
+    seen.add(row.id);
+    cards.push({ id: row.id, domain: typeof row.domain === "string" ? row.domain : "" });
+  }
+  return cards;
+}
+
+function archiveStamp(company: Company) {
+  return company.archivedOn?.trim() ?? "";
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Union by card id. Cards only in `current` stay (a concurrent writer added them).
+ * Cards in `removeIds` or already tombstoned stay out, even if `desired` still has them.
+ * An archive stamp on `current` stays unless this write is allowed to release it.
+ */
+export function mergeSavedCompanies(
+  current: readonly Company[],
+  desired: readonly Company[],
+  removed: readonly RemovedCard[],
+  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds"> = {},
+): { companies: Company[]; removed: RemovedCard[] } {
+  const release = new Set(options.releaseArchiveIds ?? []);
+  const remove = new Set((options.removeIds ?? []).filter((id) => id.trim()));
+  const tombstones = new Map(removed.map((card) => [card.id, card]));
+  const currentById = new Map(current.map((company) => [company.id, company]));
+  const desiredById = new Map(desired.map((company) => [company.id, company]));
+  for (const id of remove) {
+    const company = currentById.get(id) ?? desiredById.get(id);
+    tombstones.set(id, { id, domain: company?.domain ?? tombstones.get(id)?.domain ?? "" });
+  }
+  const companies: Company[] = [];
+  const seen = new Set<string>();
+  const push = (company: Company) => {
+    if (!company.id || seen.has(company.id) || tombstones.has(company.id)) return;
+    seen.add(company.id);
+    companies.push(company);
+  };
+  for (const company of desired) {
+    if (currentById.has(company.id)) continue;
+    push(company);
+  }
+  for (const company of current) {
+    const incoming = desiredById.get(company.id);
+    if (!incoming) {
+      push(company);
+      continue;
+    }
+    const storedStamp = archiveStamp(company);
+    const incomingStamp = archiveStamp(incoming);
+    if (storedStamp && !incomingStamp && !release.has(company.id)) {
+      push({ ...incoming, review: company.review, archivedOn: company.archivedOn });
+      continue;
+    }
+    push(incoming);
+  }
+  return { companies, removed: [...tombstones.values()] };
+}
+
+async function acquireBookLock(redis: LeadsRedis, token: string) {
+  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+    const current = await redis.get<string>(LEADS_LOCK_KEY);
+    if (typeof current === "string" && current.length > 0) {
+      if (attempt < LOCK_ATTEMPTS - 1) await wait(LOCK_WAIT_MS);
+      continue;
+    }
+    await redis.set(LEADS_LOCK_KEY, token, { ex: LOCK_TTL_SECONDS });
+    if ((await redis.get<string>(LEADS_LOCK_KEY)) === token) return true;
+    if (attempt < LOCK_ATTEMPTS - 1) await wait(LOCK_WAIT_MS);
+  }
+  return false;
+}
+
+async function releaseBookLock(redis: LeadsRedis, token: string) {
+  if ((await redis.get<string>(LEADS_LOCK_KEY)) === token) await redis.set(LEADS_LOCK_KEY, "");
+}
+
+/**
+ * Re-reads under a short lock and unions by card id, so a stale snapshot cannot
+ * drop a card another writer stored. Uncontended this adds a lock, a re-read,
+ * and a read-back around the write: a few Redis round trips on the save path.
+ * The lock is not held across Hunter search, MX, or Apollo.
+ */
+export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): Promise<SaveBookResult> {
   const redis = await getRedisClient();
   if (!redis) throw new Error("Redis is not configured");
   const today = edmontonToday();
-  const companies = await withOutreachMarks(redis, liveCompanies(book.companies));
-  const kept = new Set(companies.map((company) => company.id));
-  const next: LeadsBook = {
-    companies: companies.map((company) => withTimingCache(company, today)),
-    morningCount: clampMorningCount(book.morningCount),
-    morning: book.morning
-      ? { ...book.morning, ids: book.morning.ids.filter((id) => kept.has(id)) }
-      : null,
-    draftRevision: book.draftRevision === DRAFT_REVISION ? DRAFT_REVISION : 0,
-  };
-  await redis.set(LEADS_KEY, next);
+  const desired = await withOutreachMarks(redis, liveCompanies(book.companies));
+  const token = crypto.randomUUID();
+  if (!(await acquireBookLock(redis, token))) throw new Error("Lead book is busy");
+  try {
+    const current = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const removed = parseRemovedCards(await redis.get<unknown>(LEADS_REMOVED_KEY));
+    const merged = mergeSavedCompanies(current.companies, desired, removed, options);
+    const companies = liveCompanies(merged.companies).map((company) => withTimingCache(company, today));
+    const kept = new Set(companies.map((company) => company.id));
+    const morning = book.morning ?? current.morning;
+    const next: LeadsBook = {
+      companies,
+      morningCount: clampMorningCount(book.morningCount),
+      morning: morning ? { ...morning, ids: morning.ids.filter((id) => kept.has(id)) } : null,
+      draftRevision: book.draftRevision === DRAFT_REVISION || current.draftRevision === DRAFT_REVISION ? DRAFT_REVISION : 0,
+    };
+    if (options.removeIds?.length) await redis.set(LEADS_REMOVED_KEY, merged.removed);
+    await redis.set(LEADS_KEY, next);
+    const stored = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const storedIds = new Set(stored.companies.map((company) => company.id));
+    const missingFiled = (options.filed ?? []).filter((card) => card.id && !storedIds.has(card.id));
+    if (missingFiled.length > 0) {
+      console.error(JSON.stringify({
+        leads: "save-book-missing",
+        missing: missingFiled.map((card) => ({ id: card.id, domain: card.domain })),
+      }));
+    }
+    return { book: stored, missingFiled };
+  } finally {
+    await releaseBookLock(redis, token);
+  }
 }

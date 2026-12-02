@@ -54,8 +54,8 @@ export function mergeRemoveNoDraft(
   return { companies: next, removed };
 }
 
-async function writeMergedBook(book: LeadsBook, companies: Company[]) {
-  await saveBook({ ...book, companies });
+async function writeMergedBook(book: LeadsBook, companies: Company[], removeIds: readonly string[]) {
+  await saveBook({ ...book, companies }, { removeIds });
 }
 
 export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult> {
@@ -77,7 +77,7 @@ export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult>
     const records = await readOutreachMap(redis);
     const merged = mergeRemoveNoDraft(fresh.book.companies, records, targetIds);
     removed = merged.removed;
-    await writeMergedBook(fresh.book, merged.companies);
+    await writeMergedBook(fresh.book, merged.companies, merged.removed.map((company) => company.id));
     const check = await loadBook();
     if (check.storage !== "redis") break;
     const checkRecords = await readOutreachMap(redis);

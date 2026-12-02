@@ -181,8 +181,13 @@ export function logHunterRunLine(line: {
   alarms: string[];
   outcome: string;
   apollo?: HunterApolloSummary;
+  /** New cards still in the book on the read-back. Id and domain only. */
+  cards?: { id: string; domain: string }[];
 }) {
-  console.log(JSON.stringify({ hunterRun: line }));
+  const cards = (line.cards ?? [])
+    .filter((card) => card.id.trim() && card.domain.trim())
+    .map((card) => ({ id: card.id, domain: card.domain }));
+  console.log(JSON.stringify({ hunterRun: { ...line, cards } }));
 }
 
 /** New rows on runs stamped this Edmonton day. A skip contributes 0. */

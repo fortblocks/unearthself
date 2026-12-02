@@ -224,7 +224,8 @@ describe("staff desk test card", { concurrency: 1 }, () => {
       true,
     );
     const writesAfterCreate = redis.writes();
-    assert.equal(writesAfterCreate, writesAfterSeed + 1);
+    // The book write takes the lock and releases it, so one create is three sets.
+    assert.equal(writesAfterCreate, writesAfterSeed + 3);
 
     const second = await asDesk(cookie, () => runStaffTestCardOnDesk());
     assert.deepEqual(second, first);
