@@ -265,10 +265,11 @@ test("a stale admin tab saving a card via persistCard keeps a stored consent rec
     // persistCard reads the desk card and saveLeadsCompany writes it through saveLeadsCompanyBook.
     const stale = card("ada", "ada.example", { buyerTitle: "People Lead" });
     assert.equal(stale.consent, undefined);
-    await saveLeadsCompanyBook(stale);
+    const returned = await saveLeadsCompanyBook(stale);
     const kept = await storedCard(redis, "ada");
     assert.equal(kept?.buyerTitle, "People Lead");
     assert.deepEqual(kept?.consent, stored);
+    assert.deepEqual(returned.companies.find((company) => company.id === "ada")?.consent, stored);
     await saveLeadsCompanyBook(card("ada", "ada.example", { buyerTitle: "Chief People Officer", consent: incoming }));
     const replaced = await storedCard(redis, "ada");
     assert.equal(replaced?.buyerTitle, "Chief People Officer");
@@ -287,10 +288,11 @@ test("replaceLeadsCompanies keeps a stored consent record when incoming cards ha
     await redis.set(LEADS_KEY, book([card("ada", "ada.example", { buyerTitle: "Director", consent: stored })]));
     const stale = card("ada", "ada.example", { buyerTitle: "People Lead" });
     assert.equal(stale.consent, undefined);
-    await replaceLeadsCompaniesBook([stale]);
+    const returned = await replaceLeadsCompaniesBook([stale]);
     const kept = await storedCard(redis, "ada");
     assert.equal(kept?.buyerTitle, "People Lead");
     assert.deepEqual(kept?.consent, stored);
+    assert.deepEqual(returned.companies.find((company) => company.id === "ada")?.consent, stored);
     await replaceLeadsCompaniesBook([card("ada", "ada.example", { buyerTitle: "Chief People Officer", consent: incoming })]);
     const replaced = await storedCard(redis, "ada");
     assert.equal(replaced?.buyerTitle, "Chief People Officer");

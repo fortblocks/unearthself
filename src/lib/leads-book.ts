@@ -282,8 +282,7 @@ export async function replaceLeadsCompaniesBook(companies: Company[], draftRevis
   };
   const submitted = new Set(companies.map((company) => company.id));
   const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
-  await saveBook(next, { removeIds });
-  return next;
+  return (await saveBook(next, { removeIds })).book;
 }
 
 /** saveLeadsCompany, which persistCard calls, writes one desk card through this. Staff auth stays on the server function. */
@@ -292,6 +291,5 @@ export async function saveLeadsCompanyBook(company: Company, draftRevision?: num
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
   const next = upsertCompany(loaded.book, company);
   if (draftRevision === DRAFT_REVISION) next.draftRevision = DRAFT_REVISION;
-  await saveBook(next);
-  return next;
+  return (await saveBook(next)).book;
 }
