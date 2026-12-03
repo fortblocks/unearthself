@@ -1793,7 +1793,7 @@ Christopher`;
       letter.body,
       `Hello,
 
-I'm Christopher, one of the founders of Unearth Self, and we run team retreats in the Canadian Badlands near Drumheller, Alberta.
+I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
 I saw that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.
 
@@ -2310,7 +2310,7 @@ Founding Partner`,
   function expectedNoHookBody(greeting: string, org: string) {
     return `${greeting}
 
-I'm Christopher, one of the founders of Unearth Self. We run team retreats in the Canadian Badlands, near Drumheller, Alberta.
+I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
 I came across ${org} while looking for teams who might like a few days away from the office.
 
@@ -2331,7 +2331,7 @@ Founding Partner`;
     assert.equal(NO_HOOK_FALLBACK, NO_HOOK_TEMPLATE);
     assert.equal(
       COCO_INTRO,
-      "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in the Canadian Badlands near Drumheller, Alberta.",
+      "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
     );
     assert.equal(cocoLetterSubject("Northwind Example"), "A different room for the Northwind Example team");
     assert.equal(OUTREACH_SEND_ENABLED, true);

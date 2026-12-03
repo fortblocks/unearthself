@@ -9,7 +9,12 @@
  */
 
 import { isCodeLikeFact, noHookCompanyReason, noHookCompanyText, noHookGreetingName } from "./coco-letter.ts";
-import { NO_HOOK_SUBJECT, noHookTemplate } from "./coco-no-hook.ts";
+import {
+  NO_HOOK_SUBJECT,
+  OLD_OPENER_CHECK,
+  noHookBodyHasRetiredOpener,
+  noHookTemplate,
+} from "./coco-no-hook.ts";
 import type { Company } from "./lead-score.ts";
 import { unsubscribeBlock } from "./outreach-desk.ts";
 
@@ -18,6 +23,11 @@ export const NO_HOOK_TEMPLATE_DRIFT = "no-hook template drift";
 
 /** Stored on draftRejected. Short enough for the existing check code. */
 export const NO_HOOK_DRIFT_CHECK = "no-hook-template-drift";
+
+/** The old opener gets its own check. Every other mismatch stays template drift. */
+export function noHookDriftCheck(body: string) {
+  return noHookBodyHasRetiredOpener(body) ? OLD_OPENER_CHECK : NO_HOOK_DRIFT_CHECK;
+}
 
 const GREETING_SLOT = "Hi {first_name},";
 

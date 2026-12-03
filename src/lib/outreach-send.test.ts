@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cocoLetter, noHookLetter } from "./coco-letter.ts";
+import { RETIRED_NO_HOOK_OPENER } from "./coco-no-hook.ts";
 import { COUNTRY_HOLD_REASON, HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import type { GmailSender } from "./gmail-sender.ts";
 import {
@@ -1141,6 +1142,61 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(old) });
     const v1 = await sendReady(redis, card, mail);
     assert.equal(v1.result.reason, "no-hook template drift");
+  });
+
+  test("an old-opener no-hook draft is refused, and the new no-hook and hooked letters send", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const opener = "I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+    const card = company({ id: "old-opener" });
+    const letter = noHookLetter(card);
+    assert.ok(letter);
+    assert.equal(letter.body.includes(opener), true);
+    assert.equal(letter.body.includes(RETIRED_NO_HOOK_OPENER), false);
+    await seed(redis, card, letter.body.replace(opener, RETIRED_NO_HOOK_OPENER), letter.subject);
+    const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+    const record = JSON.parse(raw ?? "{}") as { drafts?: { "1"?: { noHook?: boolean } } };
+    if (record.drafts?.["1"]) record.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
+    const refused = await sendReady(redis, card, mail);
+    assert.equal(refused.result.ok, false);
+    assert.equal(refused.result.reason, "no-hook template drift");
+    assert.equal(mail.sent.length, 0);
+
+    const current = company({ id: "new-no-hook" });
+    const fresh = noHookLetter(current);
+    assert.ok(fresh);
+    await seed(redis, current, fresh.body, fresh.subject);
+    const marked = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, current.id)) ?? "{}") as {
+      drafts?: { "1"?: { noHook?: boolean } };
+    };
+    if (marked.drafts?.["1"]) marked.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [current.id]: JSON.stringify(marked) });
+    const sent = await sendReady(redis, current, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+
+    const sourced = company({
+      id: "hooked-opener",
+      hook: {
+        text: "Opened a second office in Calgary.",
+        sourceUrl: "https://northwind.example/news",
+        sourceDate: "2026-11-01",
+        kind: "news",
+      },
+    });
+    const hooked = cocoLetter(sourced);
+    assert.ok(hooked);
+    assert.equal(
+      hooked.body.includes(
+        "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+      ),
+      true,
+    );
+    assert.equal(hooked.body.includes("near Drumheller"), false);
+    await seed(redis, sourced, hooked.body, hooked.subject);
+    const hookedSend = await sendReady(redis, sourced, mail);
+    assert.equal(hookedSend.result.ok, true, hookedSend.result.reason);
   });
 
   test("legal slot and footer drift is refused at send, and an exact v2 letter is sent", async () => {
