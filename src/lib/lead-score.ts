@@ -217,6 +217,19 @@ export type Company = {
   };
   fieldSources?: FieldSources;
   hook?: CardHook;
+  /**
+   * Reply Watcher log for this person. One Gmail message id is stored once.
+   * The route that writes it does not change consent, review, archive, drafts, segment, or cocoDraft.
+   */
+  replyWatch?: {
+    events: {
+      type: "reply" | "opt-out" | "bounce";
+      at: string;
+      messageId: string;
+      /** Set only when this opt-out asked to stop the whole company. */
+      removeCompany?: boolean;
+    }[];
+  };
 };
 
 export type FieldSource = {
