@@ -256,8 +256,10 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
+Kind regards,
 Christopher
-Founding Partner`;
+
+---`;
   return { subject, body };
 }
 
