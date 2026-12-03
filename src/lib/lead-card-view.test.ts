@@ -447,7 +447,7 @@ test("the card notes when the unsubscribe link was added", () => {
   assert.equal(html.includes("356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada"), true);
   assert.equal(
     html.includes(
-      "Christopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#x27;t want these emails? Unsubscribe here and we won&#x27;t contact you again.",
+      "Christopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\n\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#x27;t want these emails? Unsubscribe here and we won&#x27;t contact you again.",
     ),
     true,
   );

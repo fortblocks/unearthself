@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import { RETIRED_NO_HOOK_OPENER } from "./coco-no-hook.ts";
+import { noHookSlotsAllowPreClear } from "./no-hook-match.ts";
 import { COUNTRY_HOLD_REASON, HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import type { GmailSender } from "./gmail-sender.ts";
 import {
@@ -16,10 +17,12 @@ import {
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import {
   HUNTER_OUTREACH_KEY,
+  CURRENT_SIGN_OFF,
   OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   OUTREACH_SOLICITATION_LINE,
   RETIRED_SENDER_LINE,
+  RETIRED_SIGN_OFF,
   composeLetterWithFooter,
   outreachFooterError,
   unsubscribeBlock,
@@ -1197,6 +1200,87 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await seed(redis, sourced, hooked.body, hooked.subject);
     const hookedSend = await sendReady(redis, sourced, mail);
     assert.equal(hookedSend.result.ok, true, hookedSend.result.reason);
+  });
+
+  test("a stored old sign-off is replaced at render, and a fresh letter already has the current close", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const hook = {
+      text: "Opened a second office in Calgary.",
+      sourceUrl: "https://northwind.example/news",
+      sourceDate: "2026-11-01",
+      kind: "news" as const,
+    };
+
+    function retiredDraft(body: string) {
+      assert.equal(body.endsWith(CURRENT_SIGN_OFF), true);
+      return `${body.slice(0, -CURRENT_SIGN_OFF.length)}${RETIRED_SIGN_OFF}\n\nChristopher Mair\nFounding Partner\nPhone: +1 403 823 0506`;
+    }
+
+    function assertSentClose(html: string, text: string) {
+      assert.equal(text.split("Founding Partner").length - 1, 1);
+      assert.equal(html.split("Founding Partner").length - 1, 1);
+      assert.equal(text.includes("Kind regards,"), true);
+      assert.equal(html.includes("Kind regards,"), true);
+      assert.equal(text.includes("\n---\n"), true);
+      assert.equal(html.includes("---"), true);
+      assert.equal(text.includes(RETIRED_SIGN_OFF), false);
+    }
+
+    async function draftBody(cardId: string) {
+      const raw = await redis.hget(HUNTER_OUTREACH_KEY, cardId);
+      const record = JSON.parse(raw ?? "{}") as { drafts?: { "1"?: { body?: string } } };
+      return record.drafts?.["1"]?.body ?? "";
+    }
+
+    const hooked = company({ id: "old-close-hooked", hook });
+    const hookedLetter = cocoLetter(hooked);
+    assert.ok(hookedLetter);
+    const hookedStored = retiredDraft(hookedLetter.body);
+    await seed(redis, hooked, hookedStored, hookedLetter.subject);
+    const hookedSend = await sendReady(redis, hooked, mail);
+    assert.equal(hookedSend.result.ok, true, hookedSend.result.reason);
+    assertSentClose(hookedSend.preview.html, hookedSend.preview.text);
+    assert.equal((await draftBody(hooked.id)).includes(RETIRED_SIGN_OFF), true);
+    assert.equal((await draftBody(hooked.id)).includes("Kind regards,"), false);
+
+    const unnamed = company({ id: "old-close-name", buyerName: "Ada2 North", hook: undefined, signals: [] });
+    assert.equal(noHookSlotsAllowPreClear(unnamed), false);
+    const noHook = noHookLetter(unnamed);
+    assert.ok(noHook);
+    const noHookStored = retiredDraft(noHook.body);
+    await seed(redis, unnamed, noHookStored, noHook.subject);
+    const marked = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, unnamed.id)) ?? "{}") as {
+      drafts?: { "1"?: { noHook?: boolean } };
+    };
+    if (marked.drafts?.["1"]) marked.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [unnamed.id]: JSON.stringify(marked) });
+    const nameSend = await sendReady(redis, unnamed, mail);
+    assert.equal(nameSend.result.ok, true, nameSend.result.reason);
+    assert.notEqual(nameSend.result.reason, "no-hook template drift");
+    assertSentClose(nameSend.preview.html, nameSend.preview.text);
+    assert.equal((await draftBody(unnamed.id)).includes(RETIRED_SIGN_OFF), true);
+    assert.equal((await draftBody(unnamed.id)).includes("Kind regards,"), false);
+
+    const freshCard = company({ id: "fresh-close", hook });
+    const fresh = cocoLetter(freshCard);
+    assert.ok(fresh);
+    assert.equal(fresh.body.endsWith(CURRENT_SIGN_OFF), true);
+    await seed(redis, freshCard, fresh.body, fresh.subject);
+    const freshSend = await sendReady(redis, freshCard, mail);
+    assert.equal(freshSend.result.ok, true, freshSend.result.reason);
+    assertSentClose(freshSend.preview.html, freshSend.preview.text);
+
+    const unchecked = company({ id: "old-close-unchecked", cocoDraft: "drafted", hook });
+    const uncheckedLetter = cocoLetter(unchecked);
+    assert.ok(uncheckedLetter);
+    await seed(redis, unchecked, retiredDraft(uncheckedLetter.body), uncheckedLetter.subject);
+    const before = mail.sent.length;
+    const blocked = await sendReady(redis, unchecked, mail);
+    assert.equal(blocked.result.ok, false);
+    assert.equal(blocked.result.reason, "coco-draft");
+    assert.equal(mail.sent.length, before);
   });
 
   test("legal slot and footer drift is refused at send, and an exact v2 letter is sent", async () => {

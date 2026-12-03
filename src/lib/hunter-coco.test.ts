@@ -2449,6 +2449,7 @@ Christopher
       "Christopher Mair, Founding Partner",
       "+1 403 823 0506",
       "unearthself.xyz",
+      "",
       BADLANDS_BUSINESS_LINE,
       "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada",
       "This is a business solicitation from Unearth Self.",
@@ -2501,6 +2502,7 @@ Christopher
       "Christopher Mair, Founding Partner",
       "+1 403 823 0506",
       "unearthself.xyz",
+      "",
       legal,
     ].join("\n");
     for (const body of [hooked.body, noHook]) {
@@ -2516,6 +2518,22 @@ Christopher
       assert.equal(rendered.text.includes("Phone:"), false);
       assert.equal(rendered.text.includes("Website:"), false);
       assert.equal(rendered.text.includes("\u2014"), false);
+      assert.equal(rendered.html.includes('<meta charset="utf-8">'), true);
+      assert.equal(rendered.html.includes('<meta name="viewport" content="width=device-width, initial-scale=1">'), true);
+      assert.equal(rendered.html.includes('<div style="max-width:600px">'), true);
+      assert.equal(rendered.html.includes("font-family"), false);
+      assert.equal(
+        rendered.html.includes(
+          `<p>Christopher Mair, Founding Partner<br><a href="tel:+14038230506">+1 403 823 0506</a><br><a href="https://www.unearthself.xyz">unearthself.xyz</a></p>`,
+        ),
+        true,
+      );
+      assert.equal(
+        rendered.html.includes(
+          `<p>${BADLANDS_BUSINESS_LINE}<br>${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>Don't want these emails? <a href="${link}">Unsubscribe here</a> and we won't contact you again.</p>`,
+        ),
+        true,
+      );
       assert.equal(rendered.html.includes(OUTREACH_SOLICITATION_LINE), true);
       assert.equal(rendered.html.includes(OUTREACH_EMAIL_ADDRESS), true);
       assert.equal(rendered.html.includes(`<a href="${link}">Unsubscribe here</a>`), true);

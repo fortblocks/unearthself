@@ -23,10 +23,15 @@ export const OUTREACH_SIGNATORY_TITLE = "Founding Partner";
 export const OUTREACH_SIGNATORY_LINE = `${OUTREACH_SIGNATORY_NAME}, ${OUTREACH_SIGNATORY_TITLE}`;
 /** The phone number on its own footer line. No "Phone:" label. */
 export const OUTREACH_PHONE_LINE = "+1 403 823 0506";
+/** HTML only. The visible line stays OUTREACH_PHONE_LINE. */
+export const OUTREACH_PHONE_TEL = "tel:+14038230506";
 
-/** Hostname on its own footer line, in plain text and as the HTML link text. No "Website:" label. The anchor still points at the https URL. */
+/**
+ * Hostname on its own footer line, in plain text and as the HTML link text. No "Website:" label.
+ * The anchor uses the canonical host. Apex unearthself.xyz redirects there, and /u/ is served on the same host.
+ */
 export const OUTREACH_FOOTER_SITE_LABEL = "unearthself.xyz";
-export const OUTREACH_FOOTER_SITE_URL = "https://unearthself.xyz";
+export const OUTREACH_FOOTER_SITE_URL = "https://www.unearthself.xyz";
 
 /** The postal address already printed in the email, without the site or mailbox that used to share the line. */
 export const OUTREACH_EMAIL_ADDRESS = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
@@ -63,11 +68,12 @@ export function escapeHtml(value: string) {
 
 /**
  * The lines of the footer, without the unsubscribe URL.
- * `site` is the HTML anchor or the bare hostname. Choice A inserts the business line under the site.
- * The address, the solicitation line, and the unsubscribe line stay together, directly under the business line.
+ * `site` is the HTML anchor or the bare hostname.
+ * An empty line separates the signature (name, phone, site) from the compliance block.
+ * Choice A puts the business line first in that block. The address, solicitation line, and unsubscribe line follow it.
  */
 function outreachFooterLines(site: string, choice: BadlandsFooterChoice): string[] {
-  const lines = [OUTREACH_SIGNATORY_LINE, OUTREACH_PHONE_LINE, site];
+  const lines = [OUTREACH_SIGNATORY_LINE, OUTREACH_PHONE_LINE, site, ""];
   if (choice === "A") lines.push(BADLANDS_BUSINESS_LINE);
   lines.push(OUTREACH_EMAIL_ADDRESS, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE);
   return lines;
@@ -82,18 +88,29 @@ export function footerSiteHtml() {
   return `<a href="${escapeHtml(OUTREACH_FOOTER_SITE_URL)}">${escapeHtml(OUTREACH_FOOTER_SITE_LABEL)}</a>`;
 }
 
+function footerPhoneHtml() {
+  return `<a href="${OUTREACH_PHONE_TEL}">${escapeHtml(OUTREACH_PHONE_LINE)}</a>`;
+}
+
 function unsubscribeNoticeHtml(link: string) {
   return `Don't want these emails? <a href="${escapeHtml(link)}">Unsubscribe here</a> and we won't contact you again.`;
 }
 
-/** HTML footer. The site and "Unsubscribe here" are links. Choice A puts the business line under the site. */
+/**
+ * HTML footer. The phone, the site, and "Unsubscribe here" are links.
+ * A blank line separates the signature from the compliance block.
+ */
 export function unsubscribeHtml(link: string, choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE) {
   return outreachFooterLines(footerSiteHtml(), choice)
-    .map((line) => (line === UNSUBSCRIBE_NOTICE ? unsubscribeNoticeHtml(link) : line))
+    .map((line) => {
+      if (line === OUTREACH_PHONE_LINE) return footerPhoneHtml();
+      if (line === UNSUBSCRIBE_NOTICE) return unsubscribeNoticeHtml(link);
+      return line;
+    })
     .join("<br>");
 }
 
-/** Plain-text footer. The site line is the hostname. The unsubscribe URL is the last line. */
+/** Plain-text footer. A blank line separates the signature from the compliance block. The unsubscribe URL is the last line. */
 export function unsubscribePlain(link: string, choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE) {
   return `${outreachFooterPlainLines(choice).join("\n")}\n${link}`;
 }

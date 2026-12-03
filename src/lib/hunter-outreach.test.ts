@@ -1350,6 +1350,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       "Christopher Mair, Founding Partner",
       "+1 403 823 0506",
       "unearthself.xyz",
+      "",
       business,
       address,
       solicitation,
@@ -1357,8 +1358,9 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     ];
     const htmlLines = [
       "Christopher Mair, Founding Partner",
-      "+1 403 823 0506",
-      '<a href="https://unearthself.xyz">unearthself.xyz</a>',
+      '<a href="tel:+14038230506">+1 403 823 0506</a>',
+      '<a href="https://www.unearthself.xyz">unearthself.xyz</a>',
+      "",
       business,
       address,
       solicitation,
@@ -1372,9 +1374,10 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(html.includes(business), true);
     assert.equal(text.split("\n")[1], "+1 403 823 0506");
     assert.equal(text.split("\n")[2], "unearthself.xyz");
-    assert.equal(html.includes('href="https://unearthself.xyz"'), true);
+    assert.equal(html.includes('href="https://www.unearthself.xyz"'), true);
+    assert.equal(html.includes('href="https://unearthself.xyz"'), false);
+    assert.equal(html.includes('href="tel:+14038230506"'), true);
     assert.equal(html.includes(">unearthself.xyz</a>"), true);
-    assert.equal(html.includes("https://unearthself.xyz"), true);
     assert.equal(text.includes("https://unearthself.xyz"), false);
     assert.equal(text.includes("Phone:"), false);
     assert.equal(html.includes("Phone:"), false);
@@ -1397,6 +1400,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       "Christopher Mair, Founding Partner",
       "+1 403 823 0506",
       "unearthself.xyz",
+      "",
       address,
       solicitation,
       notice,
@@ -1417,8 +1421,8 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(sample.text.includes("mailto:"), false);
     assert.equal(sample.html.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
     assert.equal(sample.text.includes("alex.rivera@northwind.example"), true);
-    assert.equal((html.match(/<a /g) ?? []).length, 2);
-    assert.equal((sample.html.match(/<a /g) ?? []).length, 2);
+    assert.equal((html.match(/<a /g) ?? []).length, 3);
+    assert.equal((sample.html.match(/<a /g) ?? []).length, 3);
   });
 
   test("the phone gate accepts only the unlabeled number on its own line", () => {
