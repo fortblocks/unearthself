@@ -65,31 +65,16 @@ export const replaceLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[]; draftRevision?: number }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
-    const { DRAFT_REVISION, loadBook, saveBook } = await import("@/lib/leads-book");
+    const { replaceLeadsCompaniesBook } = await import("@/lib/leads-book");
     await requireStaffSession();
-    const loaded = await loadBook();
-    if (loaded.storage !== "redis") throw new Error("Redis is not configured");
-    const next: LeadsBook = {
-      ...loaded.book,
-      companies: data.companies,
-      draftRevision: data.draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
-    };
-    const submitted = new Set(data.companies.map((company) => company.id));
-    const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
-    await saveBook(next, { removeIds });
-    return next;
+    return replaceLeadsCompaniesBook(data.companies, data.draftRevision);
   });
 
 export const saveLeadsCompany = createServerFn({ method: "POST" })
   .validator((data: { company: Company; draftRevision?: number }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
-    const { DRAFT_REVISION, loadBook, saveBook, upsertCompany } = await import("@/lib/leads-book");
+    const { saveLeadsCompanyBook } = await import("@/lib/leads-book");
     await requireStaffSession();
-    const loaded = await loadBook();
-    if (loaded.storage !== "redis") throw new Error("Redis is not configured");
-    const next = upsertCompany(loaded.book, data.company);
-    if (data.draftRevision === DRAFT_REVISION) next.draftRevision = DRAFT_REVISION;
-    await saveBook(next);
-    return next;
+    return saveLeadsCompanyBook(data.company, data.draftRevision);
   });

@@ -14,6 +14,7 @@ import {
   liveCompanies,
   parseBook,
   seedBook,
+  upsertCompany,
   withTimingCache,
   type LeadsBook,
 } from "./leads-desk.ts";
@@ -164,6 +165,8 @@ function wait(ms: number) {
  * Union by card id. Cards only in `current` stay (a concurrent writer added them).
  * Cards in `removeIds` or already tombstoned stay out, even if `desired` still has them.
  * An archive stamp on `current` stays unless this write is allowed to release it.
+ * A consent record on `current` stays when the incoming card has none.
+ * An incoming card that carries a consent record still replaces the stored one.
  */
 export function mergeSavedCompanies(
   current: readonly Company[],
@@ -199,11 +202,13 @@ export function mergeSavedCompanies(
     }
     const storedStamp = archiveStamp(company);
     const incomingStamp = archiveStamp(incoming);
+    const next =
+      incoming.consent == null && company.consent != null ? { ...incoming, consent: company.consent } : incoming;
     if (storedStamp && !incomingStamp && !release.has(company.id)) {
-      push({ ...incoming, review: company.review, archivedOn: company.archivedOn });
+      push({ ...next, review: company.review, archivedOn: company.archivedOn });
       continue;
     }
-    push(incoming);
+    push(next);
   }
   return { companies, removed: [...tombstones.values()] };
 }
@@ -264,4 +269,29 @@ export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): 
   } finally {
     await releaseBookLock(redis, token);
   }
+}
+
+/** replaceLeadsCompanies writes the submitted list through this. Staff auth stays on the server function. */
+export async function replaceLeadsCompaniesBook(companies: Company[], draftRevision?: number): Promise<LeadsBook> {
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") throw new Error("Redis is not configured");
+  const next: LeadsBook = {
+    ...loaded.book,
+    companies,
+    draftRevision: draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
+  };
+  const submitted = new Set(companies.map((company) => company.id));
+  const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
+  await saveBook(next, { removeIds });
+  return next;
+}
+
+/** saveLeadsCompany, which persistCard calls, writes one desk card through this. Staff auth stays on the server function. */
+export async function saveLeadsCompanyBook(company: Company, draftRevision?: number): Promise<LeadsBook> {
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") throw new Error("Redis is not configured");
+  const next = upsertCompany(loaded.book, company);
+  if (draftRevision === DRAFT_REVISION) next.draftRevision = DRAFT_REVISION;
+  await saveBook(next);
+  return next;
 }

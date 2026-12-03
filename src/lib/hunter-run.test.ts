@@ -893,3 +893,47 @@ test("a run clock that is already out leaves a stored false mailbox for the next
     await restore(globalThis.fetch, env);
   }
 });
+
+test("the MX recheck keeps a stored consent record missing from its snapshot and still accepts an incoming one", async () => {
+  const redis = memoryRedis();
+  const previousFetch = globalThis.fetch;
+  const storedConsent = {
+    country: "Canada" as const,
+    emailSource: "Apollo",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes" as const,
+    roleFit: "People Lead books the offsite.",
+  };
+  const incomingConsent = { country: "United States" as const, state: "Colorado" };
+  install(redis);
+  useMxLookupForTests(async () => {
+    const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const companies = (current?.companies ?? []).map((company) =>
+      company.id === "C-held" ? { ...company, consent: storedConsent } : company,
+    );
+    await redis.set(LEADS_KEY, { ...emptyBook(), ...current, companies });
+    return [{ exchange: "mail.held.test" }];
+  });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [heldCard("C-held", "held.test")] });
+  try {
+    const first = await recheckStoredEmailMx();
+    assert.equal(first.checked, 1);
+    const keptBook = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const kept = keptBook?.companies.find((company) => company.id === "C-held");
+    assert.equal(kept?.email, "ada@held.test");
+    assert.equal(kept?.emailMx, true);
+    assert.deepEqual(kept?.consent, storedConsent);
+    await redis.set(LEADS_KEY, {
+      ...emptyBook(),
+      companies: [{ ...heldCard("C-held", "held.test"), consent: incomingConsent }],
+    });
+    const second = await recheckStoredEmailMx();
+    assert.equal(second.checked, 1);
+    const replacedBook = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const replaced = replacedBook?.companies.find((company) => company.id === "C-held");
+    assert.equal(replaced?.emailMx, true);
+    assert.deepEqual(replaced?.consent, incomingConsent);
+  } finally {
+    await restore(previousFetch, {});
+  }
+});
