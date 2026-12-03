@@ -486,7 +486,7 @@ export const HUNTER_DAILY_CARD_TARGET = 48;
 
 export const HUNTER_ROSTER = {
   name: "Hunter",
-  job: "One run. Every 30 minutes in working hours, Hunter works a signed Apollo campaign list. The first segment is technology companies in Canada and the United States, with no headcount cap. Canada is 70 percent of the draws unless a segment logs a different split. 48 contact-ready cards a day is the target under test. The nightly 4am sweep is stopped. Never sends.",
+  job: "One run. Every 30 minutes in working hours, Hunter works a signed Apollo campaign list. The first segment is technology companies in Canada and the United States, with no headcount cap. The approved split is 80 percent Canada and 20 percent the United States, with no Europe for now. 48 contact-ready cards a day is the target under test. The nightly 4am sweep is stopped. Never sends.",
   trigger: "Every 30 minutes from 7am to 7pm Edmonton",
   owner: "christopher" as const,
   escalate: "A company that cannot be confirmed on a public page.",

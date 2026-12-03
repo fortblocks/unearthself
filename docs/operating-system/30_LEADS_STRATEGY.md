@@ -5,7 +5,7 @@
 **Owner:** Christopher  
 **Governs:** `26_LEADS_PRODUCT_EVOLUTION.md`, `27_LEADS_SAMPLE_EMAILS.md`, `28_LEADS_OPEN_ITEMS.md`, `29_LEAD_HUNTER_BOT.md`, and the Hunter branch `cursor/hunter-phase-one-hardening-1ff2`  
 **Updated:** 19th November 2026. Christopher's strategy the same day replaces the daily model-call cap. Decision 5 is unchanged.  
-**Updated:** 24th November 2026 to match `31_HUNTER_STANDING_BRIEF.md`, on Christopher's approval. Hunter picks and switches segments without sign-off, and conversion is the yardstick.
+**Updated:** 3 December 2026. Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3. Conversion is the yardstick.
 
 Christopher set this on 19th November 2026. Every leads task follows from this file.
 
@@ -88,7 +88,7 @@ The Find step is on main. 48 contact-ready cards is the target, and the day stil
 
 Applied on main and live on production as of 19th November 2026:
 
-- There is no daily model-call cap. The always-on run is every 30 minutes from 7am to 7pm Edmonton. It works the Apollo campaign list for the segment Hunter has chosen. Hunter picks and switches segments without sign-off and judges itself on how its leads convert (`31_HUNTER_STANDING_BRIEF.md`). The nightly 4am sweep is removed. The first segment is technology companies, Canada and the United States, with no headcount cap. The default draw is 70 percent Canada and 30 percent the United States, Canada first. Hunter may log a different split for a segment that clearly leans one way. A company outside those two countries is not filed. The 30 minute cron is unchanged.
+- There is no daily model-call cap. The always-on run is every 30 minutes from 7am to 7pm Edmonton. It works the Apollo campaign list for the segment Hunter has chosen. Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3, and judges itself on how its leads convert (`31_HUNTER_STANDING_BRIEF.md`). The nightly 4am sweep is removed. The first segment is technology companies, Canada and the United States, with no headcount cap. The default draw is 80 percent Canada and 20 percent the United States, Canada first, with no Europe for now. Hunter may log a different split for a segment that clearly leans one way. A company outside those two countries is not filed. The 30 minute cron is unchanged.
 - `HUNTER_MONTHLY_DOLLAR_CAP` defaults to 60. It counts known xAI cost for the calendar month. At 60 dollars Hunter stops calling until the next month. That monthly cap is the spending guardrail. There is no Apollo credit cap. The plan is Basic. Company-search credits, sizing, and reveals are counted and shown. A low-credit note is not a stop. People search still costs nothing. The reveal safety limit of 48 a day stays.
 - A new card needs a verified fit signal. A score of 25 with no fit signal is rejected. A stale or unverified database row is flagged, not used silently. If the named contact has left, Hunter looks on that same public page for who holds the role now, and never guesses. The aim is 48 contact-ready cards. Total cards filed in a day still stop at 48, and contact-ready cards stop at 48. The monthly xAI cap is settled at $60 US a month of known xAI spend (Christopher, 20th November 2026).
 - Alarms are stored in Redis. Delivery order is Rex, then Bo, then Derek, through `HUNTER_ALARM_WEBHOOK_URL` and `HUNTER_ALARM_CC_WEBHOOK_URLS`. Both are unset.
@@ -102,6 +102,8 @@ Not applied. Still open:
 
 ## Changelog
 
+- 2026-12-03 — O1. Current split text is 80/20 Canada/US, with no Europe for now. The 55-call budget is not a current setting.
+- 3 Dec 2026: Christopher approved the 80/20 Canada/US split, in effect from 1 Dec 2026; no Europe for now.
 - 19th November 2026. Frame opened from Chris's call. Purpose, three steps, and the governing rule recorded. Files 26 to 29 and the Hunter branch mapped to the steps. Differences logged in `28`, not resolved.
 - 19th November 2026. Eight decisions recorded from Chris's call.
 - 19th November 2026. On the Hunter branch only, and not live: decision 5, the Apollo CASL basis, is applied in code. Decisions 1, 2, and 4 are not.
