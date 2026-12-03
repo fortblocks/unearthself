@@ -16,7 +16,7 @@ import {
   loadDoNotContact,
 } from "./leads-hunter.ts";
 import { dncBlocks, type DncEntry, type DncReason, type PipelineMark } from "./hunter-phase.ts";
-import { noHookSlotFilled } from "./coco-no-hook.ts";
+import { noHookBodyHasRetiredOpener, noHookSlotFilled, OLD_OPENER_REASON } from "./coco-no-hook.ts";
 import {
   draftLeaksInternal,
   draftMentionsTessAndI,
@@ -29,7 +29,7 @@ import {
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
-import { NO_HOOK_DRIFT_CHECK, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
+import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
   edmontonToday,
@@ -1931,7 +1931,12 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const shown = link && storedBody.trim() && !storedBody.includes(link) ? ensureUnsubscribeLink(storedBody, link) : { body: storedBody, appended: false };
   const blocked = cocoBlockReasons(company, record, dnc, today).map((rule) => cocoBlockCopy(rule));
   const flagged = draftFlagged(record);
-  const draftFlag = flagged ? draftRejectionReason(record?.draftRejected?.check ?? "rejected") : "";
+  const retiredOpener = draft?.noHook === true && noHookBodyHasRetiredOpener(storedBody);
+  const draftFlag = retiredOpener
+    ? OLD_OPENER_REASON
+    : flagged
+      ? draftRejectionReason(record?.draftRejected?.check ?? "rejected")
+      : "";
   const body = shown.body;
   const shownSubject = subject;
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
@@ -1952,7 +1957,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   return {
     stage,
     stageLabel: stageLabel(stage, record),
-    status: flagged ? draftFlag : statusFor(stage, record),
+    status: draftFlag ? draftFlag : statusFor(stage, record),
     touch,
     subject: shownSubject,
     body,
@@ -2284,7 +2289,7 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
     if (draft.noHook === true && noHookSlotsAllowPreClear(company)) {
       const match = noHookTemplateMatches(company, copy.subject, copy.body, link);
       if (match) delete record.draftRejected;
-      else record.draftRejected = { at: new Date().toISOString(), check: NO_HOOK_DRIFT_CHECK };
+      else record.draftRejected = { at: new Date().toISOString(), check: noHookDriftCheck(copy.body) };
       draft.humanizerPass = false;
       record.drafts = { ...record.drafts, [key]: draft };
       await writeOutreachRecord(redis, record);
@@ -2331,7 +2336,7 @@ export async function settleStaleNoHookDraft(company: Company, options?: { reque
         { at: new Date().toISOString(), touch: 1, subject: copy.subject, body: copy.body, reason: NO_HOOK_DRIFT_CHECK },
       ];
     }
-    record.draftRejected = { at: new Date().toISOString(), check: NO_HOOK_DRIFT_CHECK };
+    record.draftRejected = { at: new Date().toISOString(), check: noHookDriftCheck(copy.body) };
     const requeue = options?.requeue === true;
     const alreadyQueued = already && record.queue?.queuedBy === STALE_NO_HOOK_BY;
     if (requeue && !alreadyQueued) {
@@ -2740,6 +2745,15 @@ export async function enqueueOutreach(input: { cardId: string; queuedBy: string 
   return { ok: true, stage: cocoStage(company, stored, Date.now(), dnc, today) };
 }
 
+/** A no-hook letter that still prints the retired opener. The card shows this before a settle write. */
+function noHookCopyHasRetiredOpener(record: OutreachRecord | null) {
+  const touch = nextTouchNumber(record);
+  if (touch == null) return false;
+  const draft = draftAt(record, touch);
+  if (draft?.noHook !== true) return false;
+  return noHookBodyHasRetiredOpener(draft.editedBody ?? draft.body ?? "");
+}
+
 /** Clears a flagged letter, queues it, and wakes Coco. Does not set review and does not send. */
 export async function redraftFlaggedDraft(input: { cardId: string; queuedBy: string }): Promise<DeskCocoResult> {
   const redis = await getRedisClient();
@@ -2751,7 +2765,7 @@ export async function redraftFlaggedDraft(input: { cardId: string; queuedBy: str
   const dnc = await loadDoNotContact(redis);
   const today = edmontonToday();
   const existing = await readOutreachRecord(redis, company.id);
-  if (!draftFlagged(existing)) return { ok: false, error: "draft" };
+  if (!draftFlagged(existing) && !noHookCopyHasRetiredOpener(existing)) return { ok: false, error: "draft" };
   const reasons = cocoBlockReasons(company, existing, dnc, today);
   if (reasons.length > 0) return { ok: false, error: "blocked", reasons };
   let stored: OutreachRecord | null = null;

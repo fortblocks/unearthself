@@ -4,6 +4,7 @@
  */
 
 import { draftLeaksInternal, draftMentionsTessAndI, greetingNameCheck } from "./coco-letter.ts";
+import { OLD_OPENER_CHECK, OLD_OPENER_REASON } from "./coco-no-hook.ts";
 import { draftHasPrice } from "./lead-copy.ts";
 import { hasAccess, type Company } from "./lead-score.ts";
 
@@ -193,6 +194,7 @@ export function draftRejectionReason(check: string) {
     "no-unsubscribe": "The unsubscribe link is not available.",
     "draft-error": "The draft failed before it could be saved.",
     "no-hook-template-drift": "no-hook template drift",
+    [OLD_OPENER_CHECK]: OLD_OPENER_REASON,
     humanizer: "The Copy Humanizer did not pass.",
     rejected: "The draft was rejected.",
   };

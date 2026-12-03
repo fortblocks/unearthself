@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { cocoLetter, noHookCompanyText, noHookFirstNameText, noHookLetter } from "./coco-letter.ts";
+import { cocoLetter, letterVoiceReference, noHookCompanyText, noHookFirstNameText, noHookLetter } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import {
+  cocoJoin,
   HUNTER_OUTREACH_KEY,
   RETIRED_SENDER_LINE,
   setDraftHumanizerForTests,
@@ -16,7 +17,7 @@ import { STALE_NO_HOOK_BY } from "./hunter-outreach.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
 import { redisLockStore } from "./redis-fake.ts";
-import { NO_HOOK_SUBJECT } from "./coco-no-hook.ts";
+import { NO_HOOK_SUBJECT, OLD_OPENER_REASON, RETIRED_NO_HOOK_OPENER } from "./coco-no-hook.ts";
 import { noHookTemplateMatches } from "./no-hook-match.ts";
 
 const WRITE = "w".repeat(32);
@@ -188,6 +189,82 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     await storeBackgroundDraft({ company: card, subject: letter.subject, body: letter.body, noHook: true });
     assert.equal(calls, 0);
     assert.equal(await draftStatus(redis, card.id), "checked");
+  });
+
+  test("an old no-hook opener is flagged for a re-draft, and the new openers are not", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "old-opener", cocoDraft: "checked" });
+    const letter = noHookLetter(card);
+    assert.ok(letter);
+    const opener =
+      "I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+    assert.equal(letter.body.includes(opener), true);
+    const oldBody = letter.body.replace(opener, RETIRED_NO_HOOK_OPENER);
+    const link = unsubscribeUrl(card.id);
+    assert.equal(noHookTemplateMatches(card, letter.subject, letter.body, link), true);
+    assert.equal(noHookTemplateMatches(card, letter.subject, oldBody, link), false);
+    const record: OutreachRecord = {
+      cardId: card.id,
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: letter.subject, body: oldBody, noHook: true, draftedAt: "2026-12-01T00:00:00.000Z" } },
+    };
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
+    const shown = cocoJoin(card, record, [], "2026-12-02");
+    assert.equal(shown.draftFlag, OLD_OPENER_REASON);
+    assert.equal(shown.status, OLD_OPENER_REASON);
+    const settled = await settleStaleNoHookDraft(card, { requeue: true });
+    assert.equal(settled.kind, "stale");
+    const after = await recordOf(redis, card.id);
+    assert.equal(after?.drafts?.["1"]?.body, oldBody);
+    assert.equal(after?.draftRejected?.check, "old-opener");
+    assert.equal(cocoJoin(card, after, [], "2026-12-02").draftFlag, OLD_OPENER_REASON);
+
+    const current = company({ id: "new-opener", cocoDraft: "checked" });
+    const fresh = noHookLetter(current);
+    assert.ok(fresh);
+    const freshRecord: OutreachRecord = {
+      cardId: current.id,
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: fresh.subject, body: fresh.body, noHook: true } },
+    };
+    assert.equal(cocoJoin(current, freshRecord, [], "2026-12-02").draftFlag, "");
+
+    const sourced = company({
+      id: "hooked-opener",
+      hook: {
+        text: "Opened a second office in Calgary.",
+        sourceUrl: "https://northwind.example/news",
+        sourceDate: "2026-11-01",
+        kind: "news",
+      },
+    });
+    const hooked = cocoLetter(sourced);
+    assert.ok(hooked);
+    assert.equal(hooked.body.includes("near Drumheller"), false);
+    const voice = humanizerCheck(hooked.subject, hooked.body, letterVoiceReference(sourced));
+    assert.equal(voice.pass, true);
+    const hookedRecord: OutreachRecord = {
+      cardId: sourced.id,
+      touches: 0,
+      events: [],
+      drafts: {
+        "1": {
+          subject: hooked.subject,
+          body: hooked.body.replace(
+            "in Drumheller, Alberta, in the Canadian Badlands.",
+            "in the Canadian Badlands near Drumheller, Alberta.",
+          ),
+        },
+      },
+    };
+    assert.equal(cocoJoin(sourced, hookedRecord, [], "2026-12-02").draftFlag, "");
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card, sourced] });
+    await redis.hset(HUNTER_OUTREACH_KEY, { [sourced.id]: JSON.stringify(hookedRecord) });
+    assert.equal((await settleStaleNoHookDraft(sourced, { requeue: true })).kind, "none");
   });
 
   test("a failing slot or an inexact footer is not pre-cleared", async () => {

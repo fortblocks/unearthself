@@ -12,6 +12,20 @@ export const NO_HOOK_SUBJECT = "A team retreat in the Canadian Badlands";
 export const NO_HOOK_CAME_ACROSS_LINE =
   "I came across {company} while looking for teams who might like a few days away from the office.";
 
+/** The opener this letter used before the town-first sentence. The template check does not accept it. */
+export const RETIRED_NO_HOOK_OPENER =
+  "I'm Christopher, one of the founders of Unearth Self. We run team retreats in the Canadian Badlands, near Drumheller, Alberta.";
+
+/** Stored on draftRejected when a no-hook letter still uses the retired opener. */
+export const OLD_OPENER_CHECK = "old-opener";
+
+/** The sentence the card shows for that check. */
+export const OLD_OPENER_REASON = "Old opener: re-draft needed";
+
+export function noHookBodyHasRetiredOpener(body: string) {
+  return body.includes(RETIRED_NO_HOOK_OPENER);
+}
+
 export const NO_HOOK_TEMPLATE = `Hi {first_name},
 
 I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
