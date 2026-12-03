@@ -3,7 +3,7 @@
 **Status:** DRAFT for partner approval. Nothing is built, changed or published from this file until a partner approves it.  
 **Date:** 24th November 2026  
 **Written by:** Rex, from Christopher's brief on a voice call, 24th November 2026  
-**Revised:** 3 December 2026. Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3.  
+**Revised:** 3rd December 2026. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3).  
 **Owner:** Christopher  
 **Supersedes:** nothing yet (see "Effect on existing rules"). `30_LEADS_STRATEGY.md` and `29_LEAD_HUNTER_BOT.md` still govern until this draft is approved and they are updated to match.  
 **Related:** `29_LEAD_HUNTER_BOT.md` (Hunter spec), `30_LEADS_STRATEGY.md` (leads frame), Apollo campaign scope v2.6 (20th November 2026, Rex's working scope, approved by Christopher on 20th November and built in commit 5b809f8)
@@ -20,10 +20,10 @@ Noted 25th November 2026, from the approved pipeline fix. The leads list now kee
 
 ## Layer 2. Weekly segment
 
-Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3.
+Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3).
 
 - At the start of each week, Hunter picks from that list and presents the segments and the rationale: why each is good and relevant to Unearth Self in the corporate retreat market.
-- A segment that is not on the list, and any change to the list, waits for Chris.
+- A segment that is not on the list, and any change to the list, waits for Christopher's approval.
 
 ## Layer 3. Quality lead provision
 
@@ -37,7 +37,7 @@ Conversion is the yardstick. Hunter judges its own performance on how its leads 
 
 ## Effect on existing rules
 
-Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3. This brief does not let Hunter switch segments without Chris's sign-off.
+Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3). This brief does not let Hunter switch segments without Christopher's sign-off. Docs 29 and 30 are updated to match in this same PR.
 
 ## Current gap, as of 24th November 2026
 
@@ -64,4 +64,4 @@ No target in this draft is set beyond 48 a day. Any new target needs a partner d
 
 ## Changelog
 
-- 2026-12-03 — O1. Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3.
+- 3rd December 2026 — O1. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3).

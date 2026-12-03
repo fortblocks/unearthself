@@ -5,7 +5,7 @@
 **Status:** Spec. Live on main as of 19th November 2026.  
 **Date:** 18th November 2026  
 **Updated:** 20th November 2026, on Christopher's approval. 48 contact-ready cards a day is the target. The run still stops at 48, so the day does not go past it. The monthly xAI cap is settled at $60 US a month of known xAI spend (Christopher, 20th November 2026). There is no daily model-call cap.  
-**Updated:** 3 December 2026. Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3. Conversion is the yardstick.  
+**Updated:** 3rd December 2026. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3). Conversion is the yardstick.  
 **Owner:** Christopher  
 **Builds on:** `07_WS_SALES_MARKETING.md`, `26_LEADS_PRODUCT_EVOLUTION.md`, `27_LEADS_SAMPLE_EMAILS.md`, `28_LEADS_OPEN_ITEMS.md`  
 **Code this spec describes, and does not change:** `src/lib/leads-scout.ts` (Hunter's nightly run; the file name stays), `src/lib/leads-hunter.ts`, `src/lib/lead-score.ts`, `src/lib/leads-book.ts`, `src/routes/admin.leads.tsx`, `src/routes/admin.bots.tsx`, `src/data/bots.ts`
@@ -250,7 +250,7 @@ Per Chris, 18th November. The Hunter follows this strategy and proposes the best
 
 ### 1. One segment a week, weighted by place
 
-- Hunter picks weekly from the brief's segment list (currently tech and energy). Chris approves any change to the list, per brief section 7.3 (`31_HUNTER_STANDING_BRIEF.md`). The first segment was technology companies, Canada and the United States, with no headcount cap, signed off with the build on 20th November 2026.
+- Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3) (`31_HUNTER_STANDING_BRIEF.md`). The first segment was technology companies, Canada and the United States, with no headcount cap, signed off with the build on 20th November 2026.
 - There is no headcount filter. A company of 6 to 24 people ranks higher. A larger company stays on the list and ranks lower. Size is never a reason to drop a company.
 - Phase one files Canada and the United States only. The default draw is 80 percent Canada and 20 percent the United States, Canada first, with no Europe for now. Hunter may change that split for a segment that clearly leans one way, and logs the split and the reason. Europe and Mexico are not searched. Travel weights inside a filed card are reviewed monthly, as in section 2.
 
@@ -290,7 +290,7 @@ Each day, the aim is 48 contact-ready cards, highest-converting first. The run s
 ### Learning from results
 
 - The strategy is a living document. Conversion is the yardstick. The Hunter reviews it once a month against how its leads convert: cards reviewed, approved, sent, replied, and booked, and which sectors respond, by industry, signal, region, and company size. It optimizes toward leads that convert, not a volume of random companies. The day still stops at 48. Region weights are part of that review. The fit band is one of the splits.
-- From that review the Hunter applies its own dated revision: which signals and regions to weight up or down, and why, with the numbers behind it. Weekly ranking weights apply on their own once 30 cards have been reviewed, and the plan note records each change. They do not wait for sign-off. The weekly segment pick is from the brief's segment list (currently tech and energy), and Chris approves any change to that list (`31_HUNTER_STANDING_BRIEF.md`). Rex keeps oversight.
+- From that review the Hunter applies its own dated revision: which signals and regions to weight up or down, and why, with the numbers behind it. Weekly ranking weights apply on their own once 30 cards have been reviewed, and the plan note records each change. They do not wait for sign-off. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3) (`31_HUNTER_STANDING_BRIEF.md`). Rex keeps oversight.
 - A revision can only change weights, signals, industries, regions, and sequencing. It cannot change the hard rules, the guardrails below, the 48 a day target (the day still stops at 48), the monthly dollar cap, or the two-phase job of finding and filing, then enrichment. At most three changes a month. Hunter's own segment choices are not counted in that limit (`31_HUNTER_STANDING_BRIEF.md`).
 - Rex, the Chief of Staff, keeps ongoing oversight of the Hunter's performance and strategy outcomes as part of running Unearth Self. Rex reviews the results and each revision and flags anything that needs human attention. The Hunter's monthly self-adjustments do not wait for that review.
 - Opens are not an outcome. Cards reviewed, approved, sent, replied, and booked count, and so does which sectors respond. The number of cards filed is volume, not conversion. Read nothing until at least 20 sends. Compare only groups with at least 10 sends each. Put the count beside every rate. Read noes separately from silences. With too few sends to read, the Hunter says so and changes nothing.
