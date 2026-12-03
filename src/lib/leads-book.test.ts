@@ -9,7 +9,9 @@ import {
   emptyBook,
   mergeSavedCompanies,
   releaseBookLock,
+  replaceLeadsCompaniesBook,
   saveBook,
+  saveLeadsCompanyBook,
   useRedisClientForTests,
   type LeadsBook,
   type LeadsRedis,
@@ -77,6 +79,25 @@ function memoryRedis(now: () => number = () => 0) {
       return [];
     },
   };
+}
+
+function canadaConsent() {
+  return {
+    country: "Canada" as const,
+    emailSource: "Apollo",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes" as const,
+    roleFit: "People Lead books the offsite.",
+  };
+}
+
+function coloradoConsent() {
+  return { country: "United States" as const, state: "Colorado" };
+}
+
+async function storedCard(redis: ReturnType<typeof memoryRedis>, id: string) {
+  const saved = await redis.get<LeadsBook>(LEADS_KEY);
+  return saved?.companies.find((company) => company.id === id);
 }
 
 function ids(value: unknown) {
@@ -232,4 +253,74 @@ test("an expired lock can be taken again, and the old token cannot clear the new
   assert.equal(await redis.get(LEADS_LOCK_KEY), "new");
   await releaseBookLock(redis as unknown as LeadsRedis, "new");
   assert.equal(await redis.get(LEADS_LOCK_KEY), null);
+});
+
+test("a stale admin tab saving a card via persistCard keeps a stored consent record and still accepts an incoming one", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const stored = canadaConsent();
+  const incoming = coloradoConsent();
+  try {
+    await redis.set(LEADS_KEY, book([card("ada", "ada.example", { buyerTitle: "Director", consent: stored })]));
+    // persistCard reads the desk card and saveLeadsCompany writes it through saveLeadsCompanyBook.
+    const stale = card("ada", "ada.example", { buyerTitle: "People Lead" });
+    assert.equal(stale.consent, undefined);
+    const returned = await saveLeadsCompanyBook(stale);
+    const kept = await storedCard(redis, "ada");
+    assert.equal(kept?.buyerTitle, "People Lead");
+    assert.deepEqual(kept?.consent, stored);
+    assert.deepEqual(returned.companies.find((company) => company.id === "ada")?.consent, stored);
+    await saveLeadsCompanyBook(card("ada", "ada.example", { buyerTitle: "Chief People Officer", consent: incoming }));
+    const replaced = await storedCard(redis, "ada");
+    assert.equal(replaced?.buyerTitle, "Chief People Officer");
+    assert.deepEqual(replaced?.consent, incoming);
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("replaceLeadsCompanies keeps a stored consent record when incoming cards have none and still accepts an incoming one", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const stored = canadaConsent();
+  const incoming = coloradoConsent();
+  try {
+    await redis.set(LEADS_KEY, book([card("ada", "ada.example", { buyerTitle: "Director", consent: stored })]));
+    const stale = card("ada", "ada.example", { buyerTitle: "People Lead" });
+    assert.equal(stale.consent, undefined);
+    const returned = await replaceLeadsCompaniesBook([stale]);
+    const kept = await storedCard(redis, "ada");
+    assert.equal(kept?.buyerTitle, "People Lead");
+    assert.deepEqual(kept?.consent, stored);
+    assert.deepEqual(returned.companies.find((company) => company.id === "ada")?.consent, stored);
+    await replaceLeadsCompaniesBook([card("ada", "ada.example", { buyerTitle: "Chief People Officer", consent: incoming })]);
+    const replaced = await storedCard(redis, "ada");
+    assert.equal(replaced?.buyerTitle, "Chief People Officer");
+    assert.deepEqual(replaced?.consent, incoming);
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("a stale save keeps a stored consent record on an archived card, and an incoming consent record still wins", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const stored = canadaConsent();
+  const incoming = coloradoConsent();
+  try {
+    await saveBook(book([card("old", "old.example", { review: "expired-unreviewed", archivedOn: "2026-12-01", consent: stored })]));
+    await saveBook(book([card("old", "old.example", { review: "unreviewed", buyerTitle: "People Lead" })]));
+    const kept = await storedCard(redis, "old");
+    assert.equal(kept?.archivedOn, "2026-12-01");
+    assert.equal(kept?.review, "expired-unreviewed");
+    assert.equal(kept?.buyerTitle, "People Lead");
+    assert.deepEqual(kept?.consent, stored);
+    await saveBook(book([card("old", "old.example", { review: "unreviewed", consent: incoming })]));
+    const replaced = await storedCard(redis, "old");
+    assert.equal(replaced?.archivedOn, "2026-12-01");
+    assert.equal(replaced?.review, "expired-unreviewed");
+    assert.deepEqual(replaced?.consent, incoming);
+  } finally {
+    useRedisClientForTests(null);
+  }
 });
