@@ -239,7 +239,7 @@ export function letterParagraph(text: string) {
 
 /**
  * Chris's GAM Tech letter. The greeting, the company, and paragraph 2 are the only slots.
- * Paragraph 2 is the sourced fact, word for word, then a short bridge when the fact does not already close the letter.
+ * Paragraph 2 names the page the fact came from, then says why Christopher is writing.
  */
 export function renderCocoLetter(input: { org: string; greeting: string; hookParagraph: string }) {
   const subject = cocoLetterSubject(input.org);
@@ -252,7 +252,7 @@ ${hookParagraph}
 
 Your team would be out in the coulees, among the hoodoos, instead of sitting in a meeting room. It's a much easier place to have a proper conversation.
 
-The days follow PACE, a retreat concept we built around Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. It makes for good team building, and for knowing yourself a little better. The evenings end at Basecamp, our retreat centre in downtown Drumheller.
+The days follow PACE, a retreat concept we built around Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. PACE makes for good team building, and for knowing yourself a little better. The evenings end at Basecamp, our retreat centre in downtown Drumheller.
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
@@ -309,31 +309,6 @@ function isWhyText(text: string, why: string) {
   return internal.includes(fact) || fact.includes(internal);
 }
 
-function descriptionQuote(company: Company) {
-  const snippets = [
-    ...(company.profileHits ?? []).map((hit) => hit.snippet ?? ""),
-    ...(company.facts ?? []).map((fact) => fact.snippet),
-  ];
-  for (const snippet of snippets) {
-    const quote = usableQuote(snippet, company);
-    if (quote && !isWebsiteLine(quote, company.org)) return quote;
-  }
-  return "";
-}
-
-/** Colour for a letter that already has a sourced fact. Never a source on its own. */
-function letterColour(company: Company, sourced: string) {
-  if (!sourced) return "";
-  const quote = descriptionQuote(company);
-  if (!quote || isCodeLikeFact(quote) || isWebsiteLine(quote, company.org)) return "";
-  const fact = sourced.toLowerCase();
-  const tint = quote.toLowerCase();
-  if (fact.includes(tint) || tint.includes(fact)) return "";
-  const composed = composedFact(company).toLowerCase();
-  if (composed && tint === composed) return "";
-  return quote;
-}
-
 function industryFact(company: Pick<Company, "org" | "why" | "industry" | "apolloIndustry">) {
   const printed = cleanLetterReason(company.apolloIndustry ?? "");
   if (
@@ -373,44 +348,119 @@ export function composedFact(company: Company) {
   return isCodeLikeFact(sentence) || isCodeLikeFact(org) ? "" : sentence;
 }
 
-function alreadyBridged(text: string) {
-  return /why I(?:'m| am) writing/i.test(text) || /it matters to us too/i.test(text);
+/** Page names the letter can say after "I saw on {company}'s". The URL wins. Kind is the fallback. */
+const HOOK_PAGE_LABELS: Array<[RegExp, string]> = [
+  [/^(?:about(?:-us)?|our-story|who-we-are)$/i, "about page"],
+  [/^(?:news|press|media)$/i, "news page"],
+  [/^(?:blog|posts|insights|stories|updates|articles)$/i, "blog"],
+  [/^(?:careers?|jobs|join-us|work-with-us)$/i, "careers page"],
+  [/^(?:team|people|leadership)$/i, "team page"],
+  [/^(?:culture|values)$/i, "culture page"],
+];
+
+const HOOK_KIND_LABELS: Record<string, string> = {
+  about: "about page",
+  news: "news page",
+  press: "news page",
+  blog: "blog",
+  career: "careers page",
+  careers: "careers page",
+  jobs: "careers page",
+  hiring: "careers page",
+  team: "team page",
+  culture: "culture page",
+};
+
+function hookPageFromUrl(url: string) {
+  try {
+    const parts = new URL(url).pathname.split("/").filter(Boolean);
+    for (const part of parts) {
+      for (const [pattern, label] of HOOK_PAGE_LABELS) {
+        if (pattern.test(part)) return label;
+      }
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+/** The page a hooked paragraph names. An unknown source stays "website". */
+export function hookSourceLabel(url: string, kind = "") {
+  return hookPageFromUrl(url) || HOOK_KIND_LABELS[kind.trim().toLowerCase()] || "website";
+}
+
+function possessiveName(org: string) {
+  const name = org.trim();
+  if (!name) return name;
+  return /s$/i.test(name) ? `${name}'` : `${name}'s`;
+}
+
+function clauseKeepsCase(org: string, text: string) {
+  const name = org.trim();
+  if (!name) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}\\b`, "i").test(text);
+}
+
+function startClause(org: string, text: string) {
+  const clause = text.trim();
+  if (!clause || clauseKeepsCase(org, clause)) return clause;
+  return clause.charAt(0).toLowerCase() + clause.slice(1);
+}
+
+/** The quoted fact as the "that ..." clause. The source-naming lead is not repeated. */
+export function hookObservation(org: string, quote: string) {
+  let text = cleanLetterReason(quote);
+  text = text.replace(/^I saw (?:on\b.+?\s+)?that\s+/i, "");
+  text = text.replace(/,?\s+which tells me\b[\s\S]*$/i, "");
+  text = text.replace(/\.\s+It matters to us too\b[\s\S]*$/i, "");
+  text = cleanLetterReason(text);
+  const framed = text.match(
+    /^(?:the\s+)?(?:about page|news post|news page|careers page|blog post|press page|team page)\s+(names|says|describes|notes|mentions)\s+(.+)$/i,
+  );
+  if (framed) {
+    const verb = framed[1].toLowerCase();
+    const rest = framed[2].trim();
+    if (verb === "says" || verb === "notes" || verb === "mentions") return startClause(org, rest);
+    if (/\boffsite\b/i.test(rest)) return `you run ${rest}`;
+    return `you have ${rest}`;
+  }
+  if (/^(?:opened|hired|booked|launched|added|expanded|announced|named|won)\b/i.test(text)) {
+    return `you ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+  }
+  return startClause(org, text);
+}
+
+function signalBacking(company: Company) {
+  const signals = company.signals ?? [];
+  for (let index = signals.length - 1; index >= 0; index -= 1) {
+    const item = signals[index];
+    const note = item?.note?.trim() ?? "";
+    const date = item?.date?.trim() ?? "";
+    const url = item?.sourceUrl?.trim() ?? "";
+    if (!note || !SOURCE_DATE.test(date) || !/^https?:\/\//i.test(url)) continue;
+    return { url, kind: item?.kind ?? "" };
+  }
+  return { url: "", kind: "" };
 }
 
 /**
- * A short close that names a value only when the quoted fact supports it.
- * B Corp and living wage use the GAM Tech reading, staff welfare.
- * Any other value word has to appear in the quote. Industry and place are copied from the card.
+ * Paragraph 2 of a hooked letter.
+ * One plain observation, the page it came from, and why Christopher is writing.
  */
-export function companyBridge(company: Company, quoted: string) {
-  if (alreadyBridged(quoted)) return "";
-  if (/\b(living wage|b corporation|b corp)\b/i.test(quoted)) {
-    return "That tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.";
-  }
-  const named = quoted.match(/\b(offsite|sustainability|hiring|leadership)\b/i);
-  if (named?.[1]) {
-    return `That tells me ${named[1].toLowerCase()} matters to you. It matters to us too, and it's why I'm writing.`;
-  }
-  const industry = industryFact(company);
-  const location = locationFact(company);
-  if (industry && location) {
-    return `The ${industry} work in ${location} matters to you. It matters to us too, and it's why I'm writing.`;
-  }
-  if (location) return `The work in ${location} matters to you. It matters to us too, and it's why I'm writing.`;
-  if (industry) return `The ${industry} work matters to you. It matters to us too, and it's why I'm writing.`;
-  return "It matters to us too, and it's why I'm writing.";
-}
-
-function paragraphWithBridge(quoted: string, bridge: string, colour = "") {
-  if (isCodeLikeFact(quoted)) return "";
-  const fact = letterParagraph(quoted);
-  if (!fact || isCodeLikeFact(fact)) return "";
-  const tint = colour.trim() ? letterParagraph(colour) : "";
-  const lead = tint && !fact.toLowerCase().includes(tint.toLowerCase()) ? `${fact} ${tint}` : fact;
-  if (isCodeLikeFact(lead)) return "";
-  const extra = bridge.trim();
-  if (!extra || isCodeLikeFact(extra) || alreadyBridged(lead)) return lead;
-  const paragraph = `${lead} ${extra}`;
+export function sourcedHookParagraph(company: Company) {
+  const { hookText, signalNote, sourcedFact } = letterSpecifics(company);
+  const quote = hookText || signalNote || sourcedFact;
+  if (!quote || isCodeLikeFact(quote)) return "";
+  const backing = hookText
+    ? { url: company.hook?.sourceUrl ?? "", kind: company.hook?.kind ?? "" }
+    : signalNote
+      ? signalBacking(company)
+      : { url: "", kind: "" };
+  const clause = hookObservation(company.org, quote);
+  if (!clause || isCodeLikeFact(clause)) return "";
+  const paragraph = `I saw on ${possessiveName(company.org)} ${hookSourceLabel(backing.url, backing.kind)} that ${clause}. It's why I'm writing.`;
   return isCodeLikeFact(paragraph) ? "" : paragraph;
 }
 
@@ -424,28 +474,19 @@ function letterPasses(company: Company, letter: { subject: string; body: string 
 
 /**
  * The desk letter Coco can file before anyone presses approve.
- * Paragraph 2 keeps one sourced fact word for word, then a bridge built from that fact.
- * A scraped description may follow that fact as colour. It is not a source.
+ * Paragraph 2 is a plain observation that names its source.
  * Returns null when the card has no usable fact, or when no wording passes the approve gate.
  * The unsubscribe link is added later, by the draft store.
  */
-export function cocoLetter(company: Company, options?: { colour?: boolean }): { subject: string; body: string } | null {
-  const { hookText, signalNote, sourcedFact } = letterSpecifics(company);
+export function cocoLetter(company: Company, _options?: { colour?: boolean }): { subject: string; body: string } | null {
+  const { sourcedFact } = letterSpecifics(company);
   if (!sourcedFact || isCodeLikeFact(sourcedFact)) return null;
   const name = usableFirstName(company.buyerName);
   const greeting = name ? `Hi ${name},` : "Hello,";
-  const sourced = hookText || signalNote;
-  const colour = options?.colour === false || !sourced ? "" : letterColour(company, sourced);
-  const bridges = [companyBridge(company, sourcedFact), "It matters to us too, and it's why I'm writing.", ""];
-  const tints = colour ? [colour, ""] : [""];
-  for (const tint of tints) {
-    for (const bridge of bridges) {
-      const hookParagraph = paragraphWithBridge(sourcedFact, bridge, tint);
-      if (!hookParagraph || isCodeLikeFact(hookParagraph)) continue;
-      const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
-      if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;
-    }
-  }
+  const hookParagraph = sourcedHookParagraph(company);
+  if (!hookParagraph || isCodeLikeFact(hookParagraph)) return null;
+  const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
+  if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;
   return null;
 }
 
@@ -534,7 +575,11 @@ export function noHookLetterReference(company: Company): { sourcedFact: string }
  */
 export function letterVoiceReference(company: Company, draft?: { noHook?: boolean } | null) {
   if (draft?.noHook === true || (!isSourcedFact(company) && noHookSlotFilled())) return noHookLetterReference(company);
-  return letterSpecifics(company);
+  const specifics = letterSpecifics(company);
+  if (!isSourcedFact(company)) return specifics;
+  const paragraph = sourcedHookParagraph(company);
+  if (!paragraph) return specifics;
+  return { hookText: paragraph, signalNote: "", sourcedFact: specifics.sourcedFact };
 }
 
 function applyNoHookSlots(body: string, company: Company, reason: string) {
