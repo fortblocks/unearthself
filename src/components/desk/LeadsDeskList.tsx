@@ -1,21 +1,19 @@
-import * as Collapsible from "@radix-ui/react-collapsible";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ShieldAlert, Copy } from "lucide-react";
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { StatusChip } from "@/components/desk/StatusChip";
 import { deskButtonClass, deskFocusRing, deskLabelClass } from "@/lib/desk-styles";
 import {
-  collapsedRepeats,
   DESK_GROUP_LABEL,
   DESK_GROUP_PAGE,
   formatCount,
-  groupRows,
   listOpenKey,
   placeLabel,
   placeShort,
   repeatLine,
-  SIZE_UNKNOWN_LABEL,
+  SIZE_UNKNOWN_CELL,
   sizeDisplay,
   type DeskGroupKind,
+  type DeskGroupLayout,
   type RowChip,
 } from "@/lib/desk-view";
 import type { LeadSortKey } from "@/lib/leads-table";
@@ -65,7 +63,7 @@ export function SortHeader({
     <span className={`flex min-w-0 items-center ${align === "right" ? "justify-end" : ""} ${className}`}>
       <button
         type="button"
-        className={`inline-flex min-h-10 items-center gap-1 rounded-xs bg-transparent px-0 text-xs font-semibold tracking-widest uppercase transition-colors duration-150 ease-brand hover:text-coal ${deskFocusRing} ${active ? "text-coal" : "text-sandstone-ink"}`}
+        className={`relative inline-flex min-h-10 items-center gap-1 rounded-xs bg-transparent px-0 after:absolute after:inset-x-0 after:-inset-y-0.5 after:content-[''] text-xs font-semibold tracking-widest uppercase transition-colors duration-150 ease-brand hover:text-coal ${deskFocusRing} ${active ? "text-coal" : "text-sandstone-ink"}`}
         onClick={() => onSort(column)}
       >
         {align === "right" ? arrow : null}
@@ -116,43 +114,45 @@ export function DeskListSkeleton({ rows, sizeVisible = false }: { rows: number; 
   );
 }
 
+/**
+ * The grouped list (§7.5). One flat <ul> per group, keyed by lead id. The layout (which rows, which group) comes
+ * from deskGroupLayout() in the parent, so an open row stays put and keeps its panel state (W2).
+ */
 export function DeskGroupedList({
   scope,
-  rows,
+  groups,
   chipFor,
   openKey,
   onToggle,
-  groupOpen,
   onGroupOpen,
+  onShowAll,
   sizeVisible,
   selected,
   renderCheckbox,
   renderPanel,
 }: {
   scope: "morning" | "all";
-  rows: DeskListRow[];
+  groups: ReadonlyArray<DeskGroupLayout<DeskListRow>>;
   chipFor: (company: Company) => RowChip;
   openKey: string;
   onToggle: (key: string) => void;
-  groupOpen: (kind: DeskGroupKind) => boolean;
   onGroupOpen: (kind: DeskGroupKind, open: boolean) => void;
+  onShowAll: (kind: DeskGroupKind, all: boolean) => void;
   sizeVisible: boolean;
   selected?: ReadonlySet<string>;
   renderCheckbox?: (company: Company) => ReactNode;
   renderPanel: (row: DeskListRow, chip: RowChip) => ReactNode;
 }) {
-  const groups = groupRows(rows, (row) => chipFor(row.company));
   return (
     <div className="grid" data-desk-list={scope}>
       {groups.map((group) => (
         <DeskGroup
           key={group.kind}
           scope={scope}
-          kind={group.kind}
-          rows={group.rows}
+          group={group}
           chipFor={chipFor}
-          open={groupOpen(group.kind)}
           onOpen={(open) => onGroupOpen(group.kind, open)}
+          onShowAll={(all) => onShowAll(group.kind, all)}
           openKey={openKey}
           onToggle={onToggle}
           sizeVisible={sizeVisible}
@@ -167,11 +167,10 @@ export function DeskGroupedList({
 
 function DeskGroup({
   scope,
-  kind,
-  rows,
+  group,
   chipFor,
-  open,
   onOpen,
+  onShowAll,
   openKey,
   onToggle,
   sizeVisible,
@@ -180,11 +179,10 @@ function DeskGroup({
   renderPanel,
 }: {
   scope: "morning" | "all";
-  kind: DeskGroupKind;
-  rows: DeskListRow[];
+  group: DeskGroupLayout<DeskListRow>;
   chipFor: (company: Company) => RowChip;
-  open: boolean;
   onOpen: (open: boolean) => void;
+  onShowAll: (all: boolean) => void;
   openKey: string;
   onToggle: (key: string) => void;
   sizeVisible: boolean;
@@ -192,78 +190,70 @@ function DeskGroup({
   renderCheckbox?: (company: Company) => ReactNode;
   renderPanel: (row: DeskListRow, chip: RowChip) => ReactNode;
 }) {
-  const [all, setAll] = useState(false);
+  const { kind, rows, open, showAll, repeats, bandOf, mounted } = group;
   const headerId = `${scope}-group-${kind}`;
-  const chips = rows.map((row) => ({ row, chip: chipFor(row.company) }));
-  const { repeats, covered } = collapsedRepeats(chips.map(({ row, chip }) => ({ id: row.id, detail: chip.detail })));
-  // Each repeat band sits directly above the rows it covers (B1-10): banded rows first, in sort order, then the rest.
-  const bandOf = new Map<string, string>();
-  for (const repeat of repeats) for (const id of repeat.ids) bandOf.set(id, repeat.detail);
-  const ordered = [
-    ...repeats.flatMap((repeat) => rows.filter((row) => bandOf.get(row.id) === repeat.detail)),
-    ...rows.filter((row) => !covered.has(row.id)),
-  ];
-  const shown = all ? ordered : ordered.slice(0, DESK_GROUP_PAGE);
+  const listId = `${scope}-group-${kind}-rows`;
   const label = DESK_GROUP_LABEL[kind];
   return (
-    <Collapsible.Root open={open} onOpenChange={onOpen} asChild>
-      <section aria-labelledby={headerId} data-desk-group={kind}>
-        <Collapsible.Trigger
-          id={headerId}
-          className={`${deskGrid(sizeVisible)} sticky top-10 z-10 h-10 w-full items-center border-b border-line bg-fossil px-4 text-left ${deskFocusRing} focus-visible:-outline-offset-2`}
-        >
-          <span className="flex items-center justify-start">
-            <ChevronDown
-              size={16}
-              strokeWidth={1.75}
-              aria-hidden="true"
-              className={`text-shale transition-transform duration-150 ease-brand ${open ? "" : "-rotate-90"}`}
-            />
+    <section aria-labelledby={headerId} data-desk-group={kind} data-state={open ? "open" : "closed"}>
+      <button
+        type="button"
+        id={headerId}
+        aria-expanded={open}
+        aria-controls={listId}
+        onClick={() => onOpen(!open)}
+        className={`${deskGrid(sizeVisible)} sticky top-10 z-10 h-10 w-full items-center border-b border-line bg-fossil px-4 text-left ${deskFocusRing} focus-visible:-outline-offset-2`}
+      >
+        <span className="flex items-center justify-start">
+          <ChevronDown
+            size={16}
+            strokeWidth={1.75}
+            aria-hidden="true"
+            className={`text-shale transition-transform duration-150 ease-brand ${open ? "" : "-rotate-90"}`}
+          />
+        </span>
+        <span className={`col-[2/-1] flex items-center gap-2 ${deskLabelClass}`}>
+          {label}
+          <span className="font-semibold tabular-nums text-coal">{formatCount(rows.length)}</span>
+        </span>
+      </button>
+      {/* Closed: the list stays mounted but hidden, holding only the open row, so its typed text survives (W2). */}
+      <ul id={listId} className="grid" hidden={!open}>
+        {mounted.map((row, index) => {
+          const chip = chipFor(row.company);
+          const key = listOpenKey(scope, row.id);
+          const band = bandOf.get(row.id);
+          const startsBand = open && band != null && (index === 0 || bandOf.get(mounted[index - 1]?.id ?? "") !== band);
+          const repeat = startsBand ? repeats.find((item) => item.detail === band) : undefined;
+          return (
+            <Fragment key={row.id}>
+              {repeat ? <RepeatBand kind={kind} count={repeat.ids.length} detail={repeat.detail} /> : null}
+              <DeskRow
+                row={row}
+                chip={chip}
+                banded={band != null}
+                open={openKey === key}
+                onToggle={() => onToggle(openKey === key ? "" : key)}
+                sizeVisible={sizeVisible}
+                selected={Boolean(selected?.has(row.id))}
+                checkbox={renderCheckbox?.(row.company)}
+                panel={openKey === key ? renderPanel(row, chip) : null}
+              />
+            </Fragment>
+          );
+        })}
+      </ul>
+      {open && rows.length > DESK_GROUP_PAGE ? (
+        <div className="flex h-14 items-center border-b border-line bg-paper px-4">
+          <button type="button" className={deskButtonClass("tertiary")} onClick={() => onShowAll(!showAll)}>
+            {showAll ? `Show first ${formatCount(DESK_GROUP_PAGE)}` : `Show all ${formatCount(rows.length)}`}
+          </button>
+          <span className="sr-only" aria-live="polite">
+            {`Showing ${formatCount(group.visible.length)} of ${formatCount(rows.length)}`}
           </span>
-          <span className={`col-[2/-1] flex items-center gap-2 ${deskLabelClass}`}>
-            {label}
-            <span className="font-semibold tabular-nums text-coal">{formatCount(rows.length)}</span>
-          </span>
-        </Collapsible.Trigger>
-        <Collapsible.Content>
-          <ul className="grid">
-            {shown.map((row, index) => {
-              const chip = chipFor(row.company);
-              const key = listOpenKey(scope, row.id);
-              const band = bandOf.get(row.id);
-              const startsBand = band != null && (index === 0 || bandOf.get(shown[index - 1]?.id ?? "") !== band);
-              const repeat = startsBand ? repeats.find((item) => item.detail === band) : undefined;
-              return (
-                <Fragment key={row.id}>
-                  {repeat ? <RepeatBand kind={kind} count={repeat.ids.length} detail={repeat.detail} /> : null}
-                  <DeskRow
-                    row={row}
-                    chip={chip}
-                    banded={band != null}
-                    open={openKey === key}
-                    onToggle={() => onToggle(openKey === key ? "" : key)}
-                    sizeVisible={sizeVisible}
-                    selected={Boolean(selected?.has(row.id))}
-                    checkbox={renderCheckbox?.(row.company)}
-                    panel={openKey === key ? renderPanel(row, chip) : null}
-                  />
-                </Fragment>
-              );
-            })}
-          </ul>
-          {rows.length > DESK_GROUP_PAGE ? (
-            <div className="flex h-14 items-center border-b border-line bg-paper px-4">
-              <button type="button" className={deskButtonClass("tertiary")} onClick={() => setAll((value) => !value)}>
-                {all ? `Show first ${formatCount(DESK_GROUP_PAGE)}` : `Show all ${formatCount(rows.length)}`}
-              </button>
-              <span className="sr-only" aria-live="polite">
-                {`Showing ${formatCount(shown.length)} of ${formatCount(rows.length)}`}
-              </span>
-            </div>
-          ) : null}
-        </Collapsible.Content>
-      </section>
-    </Collapsible.Root>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -349,11 +339,16 @@ function DeskRow({
           {place}
         </span>
         {sizeVisible ? (
-          <span
-            className={`hidden text-sm font-normal xl:block ${size.empty ? "text-muted" : "text-shale"}`}
-            aria-label={size.empty ? SIZE_UNKNOWN_LABEL : undefined}
-          >
-            {size.value}
+          <span className={`hidden text-sm font-normal xl:block ${size.empty ? "text-muted" : "text-shale"}`}>
+            {/* B1-13 / W8: the dash is decoration; the name is real text a screen reader reads. */}
+            {size.empty ? (
+              <>
+                <span aria-hidden="true">{size.value}</span>
+                <span className="sr-only">{SIZE_UNKNOWN_CELL}</span>
+              </>
+            ) : (
+              size.value
+            )}
           </span>
         ) : null}
         <span className="col-start-3 row-start-1 text-right text-sm tabular-nums text-coal sm:col-start-auto sm:row-start-auto">

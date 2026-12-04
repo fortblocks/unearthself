@@ -42,7 +42,9 @@ test("counts use en-CA thousands separators everywhere, and 0 stays 0", () => {
   assert.equal(formatCount(5678), "5,678");
   assert.equal(formatCount(0), "0");
   assert.equal(formatCount(Number.NaN), "0");
-  assert.equal(showingLine(1234, 5678), "Showing 1,234 of 5,678");
+  assert.equal(showingLine(1234, 5678), "Showing 1,234 of 5,678 companies · 4,444 hidden by filters");
+  assert.equal(showingLine(7, 7), "Showing 7 of 7 companies");
+  assert.equal(showingLine(1, 1), "Showing 1 of 1 company");
   assert.equal(toggleChipLabel("Archived on desk", 1031), "Archived on desk 1,031");
   assert.equal(toggleChipLabel("Archived on desk", 0), "Archived on desk");
   assert.equal(toggleChipLabel("Sent", null), "Sent …");

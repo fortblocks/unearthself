@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CircleX, Inbox, Search } from "lucide-react";
 import { useChrisGmailStatus } from "@/components/desk/useChrisGmailStatus";
@@ -49,20 +49,25 @@ import {
   sendDeskOutreach,
   sendDeskOutreachAll,
 } from "@/lib/desk-gmail";
-import { GMAIL_STATUS_UNKNOWN, type DeskGmailStatus } from "@/lib/desk-gmail-status";
+import { GMAIL_STATUS_UNKNOWN, GMAIL_UNKNOWN_CARD, type DeskGmailStatus } from "@/lib/desk-gmail-status";
 import {
   deskDay,
+  deskGroupLayout,
   deskRowChip,
   deskStatusItems,
   DESK_GROUP_DEFAULT_OPEN,
   DESK_GROUPS_STORAGE_KEY,
   filtersActive,
   formatCount,
+  listOpenKey,
+  selectAllScopeLine,
   showingLine,
   sizeColumnVisible,
   sizeDisplay,
   SIZE_UNKNOWN_LABEL,
+  visibleIds,
   type DeskGroupKind,
+  type DeskPin,
   type RowChip,
 } from "@/lib/desk-view";
 import {
@@ -189,7 +194,10 @@ function LeadsPage() {
   const [openKey, setOpenKey] = useState("");
   const [cocoById, setCocoById] = useState<Record<string, CocoJoin>>(loaded.coco ?? {});
   const google = useChrisGmailStatus();
-  const googleConnected = google.status?.state === "connected";
+  // W7b: a Send All stop of "reconnect" holds the desk at Not connected until the page reloads, as main did.
+  const [googleStopped, setGoogleStopped] = useState(false);
+  const googleStatus: DeskGmailStatus | null = googleStopped ? { state: "not-connected", label: "Not connected" } : google.status;
+  const googleConnected = googleStatus?.state === "connected";
   const statusRef = useRef<HTMLDivElement>(null);
   const [groupsOpen, setGroupsOpen] = useState<Record<string, boolean>>({});
   const [bulkSending, setBulkSending] = useState(false);
@@ -314,29 +322,33 @@ function LeadsPage() {
   }
 
   /** One chip per row (§7.4). Reads values the desk already loads; adds no gate. */
-  function chipFor(company: Company): RowChip {
-    const coco = cocoById[company.id];
-    return deskRowChip({
-      sent: leadConfirmedSent(company, deskCocoCues(coco)),
-      sentAt: company.pipelineOn ?? "",
-      draftFlag: coco?.draftFlag,
-      blocked: coco?.blocked ?? [],
-      bulkResult: bulkLines[company.id] ?? null,
-      cocoDraft: company.cocoDraft,
-      contactReady: isContactReady(company),
-      consentRefusal: consentSendRefusal(company),
-      hasLetter: Boolean(coco?.subject.trim() && coco?.body.trim()),
-      touch: coco?.touch ?? null,
-    });
-  }
+  const chipOf = useCallback(
+    (company: Company): RowChip => {
+      const coco = cocoById[company.id];
+      return deskRowChip({
+        sent: leadConfirmedSent(company, deskCocoCues(coco)),
+        sentAt: company.pipelineOn ?? "",
+        draftFlag: coco?.draftFlag,
+        blocked: coco?.blocked ?? [],
+        bulkResult: bulkLines[company.id] ?? null,
+        cocoDraft: company.cocoDraft,
+        contactReady: isContactReady(company),
+        consentRefusal: consentSendRefusal(company),
+        hasLetter: Boolean(coco?.subject.trim() && coco?.body.trim()),
+        touch: coco?.touch ?? null,
+      });
+    },
+    [cocoById, bulkLines],
+  );
+  // W11: one chip per card per change, shared by the tile, both lists and the groups.
+  const chipCache = useMemo(() => new Map(listed.map((company) => [company.id, chipOf(company)])), [listed, chipOf]);
+  const chipFor = useCallback((company: Company) => chipCache.get(company.id) ?? chipOf(company), [chipCache, chipOf]);
 
   /** The Ready to send tile counts the whole book on the desk, not the filtered list (FE-6). */
   const readyCount = useMemo(
     () =>
       listed.filter((company) => !leadAsideFromActive(company, cocoById[company.id]?.blocked ?? []) && chipFor(company).kind === "ready").length,
-    // chipFor reads cocoById and bulkLines.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [listed, cocoById, bulkLines],
+    [listed, cocoById, chipFor],
   );
 
   const sentCount = useMemo(
@@ -368,10 +380,10 @@ function LeadsPage() {
 
   const statusItems = useMemo(
     () =>
-      storage && google.status
-        ? deskStatusItems({ google: google.status, webhookReady: loaded.webhookReady, wakeFailures: loaded.wakeFailures, storage })
+      storage && googleStatus
+        ? deskStatusItems({ google: googleStatus, webhookReady: loaded.webhookReady, wakeFailures: loaded.wakeFailures, storage })
         : null,
-    [storage, google.status, loaded.webhookReady, loaded.wakeFailures],
+    [storage, googleStatus, loaded.webhookReady, loaded.wakeFailures],
   );
 
   const needsResearch = useMemo(
@@ -469,7 +481,7 @@ function LeadsPage() {
       for (const item of result.results) lines[item.cardId] = { line: item.line, result: item.result, reason: item.reason };
       setBulkLines((current) => ({ ...current, ...lines }));
       if (result.notice) toast(result.notice);
-      if (result.stopReason === "reconnect") void google.reload();
+      if (result.stopReason === "reconnect") setGoogleStopped(true);
       if (storage === "redis") {
         const fresh = await getLeadsBook();
         if (fresh.storage === "redis") {
@@ -499,6 +511,8 @@ function LeadsPage() {
   }
 
   function showReadyToSend() {
+    // W10: if search or a select hides every ready card, clear them first so the Ready group exists to scroll to.
+    if (!filtered.some(({ company }) => chipFor(company).kind === "ready")) clearFilters();
     setGroupOpen("all", "ready", true);
     requestAnimationFrame(() => {
       const header = document.getElementById("all-group-ready");
@@ -611,11 +625,17 @@ function LeadsPage() {
           <DeskEmpty
             icon={Inbox}
             title="No new leads this morning."
-            body="Hunter files new cards overnight. The ready cards from earlier days are below."
+            body={
+              readyCount > 0
+                ? "Hunter files new cards overnight. The ready cards from earlier days are below."
+                : "Hunter files new cards overnight. No letters are ready to send yet."
+            }
             action={
-              <button type="button" className={deskButtonClass("secondary")} onClick={showReadyToSend}>
-                Show ready to send
-              </button>
+              readyCount > 0 ? (
+                <button type="button" className={deskButtonClass("secondary")} onClick={showReadyToSend}>
+                  Show ready to send
+                </button>
+              ) : undefined
             }
           />
         ) : (
@@ -634,7 +654,7 @@ function LeadsPage() {
         />
         {rows && anyFilter ? (
           <p className="text-sm tabular-nums text-shale" aria-live="polite" data-desk-showing="">
-            {showingLine(filtered.length, listed.length)}
+            {showingLine(filtered.length, visible.length)}
           </p>
         ) : null}
         {rows == null ? (
@@ -790,11 +810,18 @@ function CompanyList({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirming, setConfirming] = useState(false);
   const sendingRef = useRef(false);
+  const [groupsAll, setGroupsAll] = useState<Partial<Record<DeskGroupKind, boolean>>>({});
   const sorted = useMemo(() => sortLeadRows(rows, sort), [rows, sort]);
-  const cards = useMemo(() => sorted.map((row) => bulkCard(row.company, cocoById[row.company.id])), [sorted, cocoById]);
+  // Send All batch and confirm order stay ready-first, as on main (W6b), whatever the list groups show.
+  const cards = useMemo(
+    () =>
+      [...sorted.filter(({ company }) => isContactReady(company)), ...sorted.filter(({ company }) => !isContactReady(company))].map((row) =>
+        bulkCard(row.company, cocoById[row.company.id]),
+      ),
+    [sorted, cocoById],
+  );
   const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
   const chosen = selectedSendableIds(sendableIds, selected);
-  const selection = bulkSelectionState(sendableIds.length, chosen.length);
   const confirmItems = cards
     .filter((card) => chosen.includes(card.id))
     .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
@@ -804,6 +831,24 @@ function CompanyList({
   );
   const byId = useMemo(() => new Map(listRows.map((row) => [row.id, row.full])), [listRows]);
   const sizeVisible = sizeColumnVisible(sorted.map((row) => row.company));
+  // W2: the open row keeps the group it was opened in until it closes, so its panel never remounts.
+  const pinRef = useRef<DeskPin>(null);
+  const openPrefix = listOpenKey(scope, "");
+  const openId = openKey.startsWith(openPrefix) ? openKey.slice(openPrefix.length) : "";
+  if ((pinRef.current?.id ?? "") !== openId) {
+    const openRow = listRows.find((row) => row.id === openId);
+    pinRef.current = openRow ? { id: openId, kind: chipFor(openRow.company).kind } : null;
+  }
+  const groups = deskGroupLayout(listRows, (row) => chipFor(row.company), {
+    isOpen: (kind) => groupOpen(scope, kind),
+    showAll: (kind) => groupsAll[kind] ?? false,
+    pin: pinRef.current,
+  });
+  // LD-12: Select all picks only the sendable letters a person can see.
+  const shown = new Set(visibleIds(groups));
+  const shownSendableIds = sendableIds.filter((id) => shown.has(id));
+  const scopeLine = bulk ? selectAllScopeLine(shownSendableIds.length, sendableIds.length) : "";
+  const selection = bulkSelectionState(shownSendableIds.length, shownSendableIds.filter((id) => selected.has(id)).length);
   function toggleOne(id: string) {
     setSelected((current) => {
       const next = new Set(current);
@@ -816,14 +861,14 @@ function CompanyList({
     <div className="grid gap-4">
       {bulk ? (
         <LeadBulkBar
-          sendableCount={sendableIds.length}
+          sendableCount={shownSendableIds.length}
           selectedCount={chosen.length}
           selection={selection}
           googleConnected={bulk.googleConnected}
           sending={bulk.sending}
           confirming={confirming}
           confirmItems={confirmItems}
-          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
+          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(shownSendableIds, current))}
           onOpenConfirm={() => {
             if (chosen.length > 0 && bulk.googleConnected) setConfirming(true);
           }}
@@ -840,6 +885,11 @@ function CompanyList({
           onCancel={() => setConfirming(false)}
         />
       ) : null}
+      {scopeLine ? (
+        <p className="text-sm text-shale" data-desk-select-scope="">
+          {scopeLine}
+        </p>
+      ) : null}
       <div className="border-t border-line">
         <DeskColumnHeader
           sort={sort}
@@ -848,12 +898,12 @@ function CompanyList({
         />
         <DeskGroupedList
           scope={scope}
-          rows={listRows}
+          groups={groups}
           chipFor={chipFor}
           openKey={openKey}
           onToggle={onToggle}
-          groupOpen={(kind) => groupOpen(scope, kind)}
           onGroupOpen={(kind, open) => onGroupOpen(scope, kind, open)}
+          onShowAll={(kind, all) => setGroupsAll((current) => ({ ...current, [kind]: all }))}
           sizeVisible={sizeVisible}
           selected={bulk ? new Set(chosen) : undefined}
           renderCheckbox={
@@ -1149,7 +1199,15 @@ function CompanyPanel({
 
   const previewFresh = letterPreview != null && letterPreview.stamp === `${subject}\n${body}`;
   const googleReason =
-    gmail == null ? "" : gmail.state === "not-configured" ? "Not configured" : gmail.state === "connected" ? "" : "Reconnect Google";
+    gmail == null
+      ? ""
+      : gmail.state === "not-configured"
+        ? "Not configured"
+        : gmail.state === "connected"
+          ? ""
+          : gmail.state === "unknown"
+            ? GMAIL_UNKNOWN_CARD // W7a: same words as the status panel, not "Reconnect Google".
+            : "Reconnect Google";
   const gateReason = previewFresh && letterPreview ? letterPreview.sendRefusal : "";
   const shownReason = googleReason || gateReason || clickedRefusal;
   const shownRules = previewFresh && letterPreview && !googleReason && gateReason ? letterPreview.sendRules : [];
@@ -1183,9 +1241,8 @@ function CompanyPanel({
           <h3 className={deskLabelClass}>Company</h3>
           <p className="mt-2 text-sm text-coal">
             {company.org} · {company.place?.trim() || company.city} · {company.industry} ·{" "}
-            <span className={`font-normal ${size.empty ? "text-muted" : ""}`} aria-label={size.empty ? SIZE_UNKNOWN_LABEL : undefined}>
-              {size.value}
-            </span>
+            {/* B1-13 / W8: a sentence line prints the words, not a bare dash. */}
+            <span className={`font-normal ${size.empty ? "text-muted" : ""}`}>{size.empty ? SIZE_UNKNOWN_LABEL : size.value}</span>
           </p>
           <p className="mt-1 text-sm text-shale">{company.domain}</p>
           {company.sourceUrl ? (

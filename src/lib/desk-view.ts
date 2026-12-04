@@ -17,9 +17,15 @@ export function formatCount(n: number) {
   return COUNT.format(Number.isFinite(n) ? n : 0);
 }
 
-/** The list header when filters hide rows (FE-6). */
+/**
+ * The All companies header when filters are on (FE-6, B1-15, QA W5). `total` is the cards in the current view
+ * (after the Archived / Sent / Waiting chips), so X matches the list below and Y − X is what search and selects hide.
+ */
 export function showingLine(shown: number, total: number) {
-  return `Showing ${formatCount(shown)} of ${formatCount(total)}`;
+  const noun = total === 1 ? "company" : "companies";
+  const hidden = Math.max(0, total - shown);
+  const line = `Showing ${formatCount(shown)} of ${formatCount(total)} ${noun}`;
+  return hidden > 0 ? `${line} · ${formatCount(hidden)} hidden by filters` : line;
 }
 
 /** "a, b and c" (§9). */
@@ -173,6 +179,72 @@ export function collapsedRepeats(rows: ReadonlyArray<{ id: string; detail: strin
   return { repeats, covered: new Set(repeats.flatMap((repeat) => repeat.ids)) };
 }
 
+/** An open row stays in the group it was opened in until it closes (W2), so its panel never remounts. */
+export type DeskPin = { id: string; kind: DeskGroupKind } | null;
+
+export type DeskGroupLayout<T extends { id: string }> = {
+  kind: DeskGroupKind;
+  /** Every row in the group, for the count. */
+  rows: T[];
+  open: boolean;
+  showAll: boolean;
+  repeats: Array<{ detail: string; ids: string[] }>;
+  /** Row id → the repeat detail that covers it. */
+  bandOf: Map<string, string>;
+  /** Rows to mount, in display order. A closed group mounts only its pinned open row (hidden). */
+  mounted: T[];
+  /** Rows a person can see: an open group's first page (or all), plus the pinned row. */
+  visible: T[];
+};
+
+/**
+ * The grouped list, as data (§7.5, LD-12, W2). Repeat bands sit directly above the rows they cover, banded rows
+ * first in sort order, then the rest. The pinned open row keeps its group and is always mounted.
+ */
+export function deskGroupLayout<T extends { id: string }>(
+  rows: readonly T[],
+  chipOf: (row: T) => RowChip,
+  options: { isOpen: (kind: DeskGroupKind) => boolean; showAll: (kind: DeskGroupKind) => boolean; pin?: DeskPin },
+): Array<DeskGroupLayout<T>> {
+  const pin = options.pin ?? null;
+  const kindOf = (row: T) => (pin && row.id === pin.id ? pin.kind : chipOf(row).kind);
+  const grouped = new Map<DeskGroupKind, T[]>();
+  for (const row of rows) {
+    const kind = kindOf(row);
+    const list = grouped.get(kind) ?? [];
+    list.push(row);
+    grouped.set(kind, list);
+  }
+  return DESK_GROUP_ORDER.filter((kind) => grouped.has(kind)).map((kind) => {
+    const groupRowsList = grouped.get(kind) ?? [];
+    const { repeats, covered } = collapsedRepeats(groupRowsList.map((row) => ({ id: row.id, detail: chipOf(row).detail })));
+    const bandOf = new Map<string, string>();
+    for (const repeat of repeats) for (const id of repeat.ids) bandOf.set(id, repeat.detail);
+    const ordered = [
+      ...repeats.flatMap((repeat) => groupRowsList.filter((row) => bandOf.get(row.id) === repeat.detail)),
+      ...groupRowsList.filter((row) => !covered.has(row.id)),
+    ];
+    const open = options.isOpen(kind);
+    const showAll = options.showAll(kind);
+    const pinned = (row: T) => pin != null && row.id === pin.id;
+    const page = showAll ? ordered : ordered.filter((row, index) => index < DESK_GROUP_PAGE || pinned(row));
+    const mounted = open ? page : ordered.filter(pinned);
+    return { kind, rows: groupRowsList, open, showAll, repeats, bandOf, mounted, visible: open ? page : [] };
+  });
+}
+
+/** Sendable ids a person can see, in list order: what Select all picks (LD-12). */
+export function visibleIds<T extends { id: string }>(groups: ReadonlyArray<DeskGroupLayout<T>>) {
+  return groups.flatMap((group) => group.visible.map((row) => row.id));
+}
+
+/** "Select all picks the 50 letters shown. Use Show all to include the rest." when some are off screen (LD-12). */
+export function selectAllScopeLine(shownSendable: number, allSendable: number) {
+  if (shownSendable >= allSendable) return "";
+  const letters = shownSendable === 1 ? "letter" : "letters";
+  return `Select all picks the ${formatCount(shownSendable)} ${letters} shown. Use Show all to include the rest.`;
+}
+
 /** The repeat line's words. Consent repeats name the fields once. */
 export function repeatLine(count: number, detail: string) {
   const cards = `${formatCount(count)} cards`;
@@ -194,8 +266,10 @@ export function sizeColumnVisible(rows: ReadonlyArray<{ sizeBand?: string | null
   return rows.some((row) => Boolean(row.sizeBand) && row.sizeBand !== "unknown");
 }
 
-/** Empty size is always an em dash in muted, announced as "Size unknown". */
+/** Empty size: a muted em dash in the Size column (read as "Unknown"); the words "Size unknown" in a sentence line. */
 export const SIZE_UNKNOWN_LABEL = "Size unknown";
+/** The Size column cell's screen-reader word under the "Size" header (B1-13). */
+export const SIZE_UNKNOWN_CELL = "Unknown";
 
 export function sizeDisplay(sizeBand?: string | null): { value: string; empty: boolean } {
   if (sizeBand && sizeBand !== "unknown") return { value: sizeBand, empty: false };

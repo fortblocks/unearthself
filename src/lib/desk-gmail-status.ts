@@ -22,3 +22,6 @@ export const GMAIL_STATUS_UNKNOWN: DeskGmailUnknown = {
 };
 
 export const GMAIL_UNKNOWN_DETAIL = "Couldn't check Google. Refresh to try again.";
+
+/** The open card's send-panel line for the same state (W7a): matches the status panel chip, never "Reconnect Google". */
+export const GMAIL_UNKNOWN_CARD = "Google status unknown. Refresh the page to check again.";
