@@ -7,8 +7,6 @@ import {
   draftRejectionCheck,
   draftRejectionReason,
   emailableLead,
-  ensureUnsubscribeLink,
-  letterWithoutUnsubscribe,
   outreachFooterPreview,
 } from "./outreach-desk.ts";
 import { greetingNameCheck } from "./coco-letter.ts";
@@ -301,7 +299,7 @@ export function LeadCardActions({
   const hasDraft = hasDraftCopy(subject, body, coco.subject, coco.body);
   const showEditor = hasDraft || Boolean(coco.draftFlag);
   const link = coco.unsubscribeUrl;
-  const letter = link ? letterWithoutUnsubscribe(body, link) : body;
+  const letter = body;
   const rows = Math.min(
     40,
     Math.max(4, letter.split("\n").reduce((total, line) => total + Math.max(1, Math.ceil(line.length / 68)), 0)),
@@ -397,15 +395,14 @@ export function LeadCardActions({
               value: letter,
               readOnly: !editable,
               onChange: (event: { target: { value: string } }) => {
-                const next = event.target.value;
-                onBody?.(link ? ensureUnsubscribeLink(next, link).body : next);
+                onBody?.(event.target.value);
               },
             }),
           ),
           createElement(
             "p",
             { className: "mt-1 whitespace-pre-line text-xs leading-tight text-shale", "data-unsubscribe": "preview" },
-            outreachFooterPreview(),
+            outreachFooterPreview(link),
           ),
           createElement(
             "p",
