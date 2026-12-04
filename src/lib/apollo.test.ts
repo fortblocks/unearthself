@@ -145,6 +145,38 @@ test("a verified Apollo email can count, and an unverified one cannot", () => {
   assert.equal(hasBuyerContact(verified), true);
   assert.equal(isContactReady(verified), true);
   assert.equal(verified.cardFlags?.includes(APOLLO_EMAIL_NOT_VERIFIED), false);
+  const sameAddress = applyApolloContact(
+    company({ email: "jordan.blake@acme.example", emailSource: "Apollo", emailMx: true }),
+    {
+      id: "person-1",
+      name: "Jordan Blake",
+      title: "Head of People",
+      email: "jordan.blake@acme.example",
+      emailStatus: "verified",
+      updatedOn: "2026-06-01",
+      organizationName: "Acme Alpine",
+      organizationDomain: "acme.example",
+    },
+    "2026-11-18",
+  );
+  assert.equal(sameAddress.emailMx, true);
+  const replaced = applyApolloContact(
+    company({ email: "old@acme.example", emailSource: "https://acme.example/team", emailMx: true }),
+    {
+      id: "person-1",
+      name: "Jordan Blake",
+      title: "Head of People",
+      email: "jordan.blake@acme.example",
+      emailStatus: "verified",
+      updatedOn: "2026-06-01",
+      organizationName: "Acme Alpine",
+      organizationDomain: "acme.example",
+    },
+    "2026-11-18",
+  );
+  assert.equal(replaced.email, "jordan.blake@acme.example");
+  assert.equal(replaced.emailSource, "Apollo");
+  assert.equal(Object.hasOwn(replaced, "emailMx"), false);
 
   for (const status of ["guessed", "extrapolated", "unavailable", "catch-all", "likely to engage"]) {
     const card = applyApolloContact(company(), {

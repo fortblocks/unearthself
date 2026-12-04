@@ -1,0 +1,50 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { runFalseEmailMxRecheck, staffEmailMxRecheckMode } from "@/lib/email-mx-recheck";
+import { requireStaffSession } from "@/lib/staff-session";
+
+const NO_STORE = { "cache-control": "no-store" };
+const MAX_BODY_BYTES = 2048;
+
+/**
+ * Staff-only mailbox recheck. GET is a dry run and writes nothing.
+ * POST writes only when the JSON body is { "mode": "write" }.
+ * The Hunter cron does not call this route.
+ */
+async function handle(request: Request) {
+  try {
+    await requireStaffSession();
+  } catch (error) {
+    if (error instanceof Error && error.message === "Unauthorized") {
+      return Response.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
+    }
+    throw error;
+  }
+  if (request.method !== "GET" && request.method !== "POST") {
+    return Response.json({ error: "Method not allowed" }, { status: 405, headers: NO_STORE });
+  }
+  let body: unknown = null;
+  if (request.method === "POST") {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength > MAX_BODY_BYTES) {
+      return Response.json({ error: "Payload too large" }, { status: 413, headers: NO_STORE });
+    }
+    if (bytes.byteLength > 0) {
+      try {
+        body = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        return Response.json({ error: "Invalid JSON" }, { status: 400, headers: NO_STORE });
+      }
+    }
+  }
+  const report = await runFalseEmailMxRecheck({ mode: staffEmailMxRecheckMode(request.method, body) });
+  return Response.json(report, { headers: NO_STORE });
+}
+
+export const Route = createFileRoute("/api/hunter/staff/email-mx-recheck")({
+  server: {
+    handlers: {
+      GET: ({ request }) => handle(request),
+      POST: ({ request }) => handle(request),
+    },
+  },
+});
