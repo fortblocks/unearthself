@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   collapsedRepeats,
   consentMissingCopy,
+  deskGroupLayout,
   deskRowChip,
   deskStatusItems,
   expiredCaption,
@@ -14,6 +15,8 @@ import {
   placeLabel,
   placeShort,
   rowRefusalCopy,
+  selectAllScopeLine,
+  visibleIds,
   REFUSAL_ROW_FALLBACK,
   repeatLine,
   showingLine,
@@ -22,6 +25,7 @@ import {
   sizeDisplay,
   statusSummary,
   toggleChipLabel,
+  type RowChip,
   type RowChipInput,
 } from "./desk-view.ts";
 import { CONSENT_OUTSIDE_COUNTRY, CONSENT_UNKNOWN_COUNTRY } from "./lead-consent.ts";
@@ -184,6 +188,29 @@ test("open keys are scoped per list, and small helpers behave", () => {
   assert.equal(filtersActive({ query: "", city: "all", industry: "all", band: "all", origin: "all" }), false);
   assert.equal(filtersActive({ query: " acme ", city: "all", industry: "all", band: "all", origin: "all" }), true);
   assert.equal(filtersActive({ query: "", city: "all", industry: "all", band: "all", origin: "all", showSent: true }), true);
+});
+
+test("the grouped layout: repeat lines only for reasons, an open row pinned to its group, Select all scope", () => {
+  const rows = ["a", "b", "c", "d"].map((id) => ({ id }));
+  const kinds: Record<string, RowChip> = {
+    a: { kind: "ready", label: "Ready to send", detail: "Consent complete, letter checked." },
+    b: { kind: "ready", label: "Ready to send", detail: "Consent complete, letter checked." },
+    c: { kind: "ready", label: "Ready to send", detail: "Consent complete, letter checked." },
+    d: { kind: "consent", label: "Needs consent", detail: "Missing role fit." },
+  };
+  const open = { isOpen: () => true, showAll: () => false };
+  const [ready] = deskGroupLayout(rows, (row) => kinds[row.id], open);
+  assert.equal(ready.kind, "ready");
+  assert.deepEqual(ready.repeats, [], "no repeat line for the fixed Ready sentence");
+  kinds.a = { kind: "blocked", label: "Blocked", detail: "Today's send limit is reached." };
+  const pinned = deskGroupLayout(rows, (row) => kinds[row.id], { ...open, pin: { id: "a", kind: "ready" } });
+  assert.deepEqual(pinned.find((group) => group.kind === "ready")?.rows.map((row) => row.id), ["a", "b", "c"]);
+  assert.equal(pinned.some((group) => group.kind === "blocked"), false);
+  const closed = deskGroupLayout(rows, (row) => kinds[row.id], { isOpen: () => false, showAll: () => false, pin: { id: "a", kind: "ready" } });
+  assert.deepEqual(closed.find((group) => group.kind === "ready")?.mounted.map((row) => row.id), ["a"], "a closed group keeps only the open row mounted");
+  assert.deepEqual(visibleIds(closed), [], "nothing in a closed group is on screen");
+  assert.equal(selectAllScopeLine(50, 57), "Select all picks the 50 letters shown. Use Show all to include the rest.");
+  assert.equal(selectAllScopeLine(3, 3), "");
 });
 
 test("R-6: /admin/bots keeps main's ChrisGmailStatus; the unknown state and Refresh stay on the leads desk", async () => {

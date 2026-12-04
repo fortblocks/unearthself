@@ -179,6 +179,8 @@ export function collapsedRepeats(rows: ReadonlyArray<{ id: string; detail: strin
   return { repeats, covered: new Set(repeats.flatMap((repeat) => repeat.ids)) };
 }
 
+const NO_REPEATS = new Set<DeskGroupKind>(["ready", "sent"]);
+
 /** An open row stays in the group it was opened in until it closes (W2), so its panel never remounts. */
 export type DeskPin = { id: string; kind: DeskGroupKind } | null;
 
@@ -217,7 +219,10 @@ export function deskGroupLayout<T extends { id: string }>(
   }
   return DESK_GROUP_ORDER.filter((kind) => grouped.has(kind)).map((kind) => {
     const groupRowsList = grouped.get(kind) ?? [];
-    const { repeats, covered } = collapsedRepeats(groupRowsList.map((row) => ({ id: row.id, detail: chipOf(row).detail })));
+    // Ready and Sent rows all carry the same fixed sentence, so a repeat line there says nothing (§7.5 is for reasons).
+    const { repeats, covered } = NO_REPEATS.has(kind)
+      ? { repeats: [], covered: new Set<string>() }
+      : collapsedRepeats(groupRowsList.map((row) => ({ id: row.id, detail: chipOf(row).detail })));
     const bandOf = new Map<string, string>();
     for (const repeat of repeats) for (const id of repeat.ids) bandOf.set(id, repeat.detail);
     const ordered = [
