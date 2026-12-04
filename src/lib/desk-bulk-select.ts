@@ -140,6 +140,7 @@ export function LeadBulkBar({
   selectedCount,
   selection,
   googleConnected,
+  googleUnknown = false,
   sending,
   confirming,
   confirmItems,
@@ -152,6 +153,8 @@ export function LeadBulkBar({
   selectedCount: number;
   selection: BulkSelection;
   googleConnected: boolean;
+  /** Google's status couldn't be loaded (CO-10). The reason then matches the status panel, not "Reconnect Google". */
+  googleUnknown?: boolean;
   sending: boolean;
   confirming: boolean;
   confirmItems: Array<{ id: string; to: string; email: string; subject: string }>;
@@ -161,7 +164,7 @@ export function LeadBulkBar({
   onCancel: () => void;
 }) {
   const sendDisabled = !googleConnected || selectedCount === 0 || sending;
-  const title = !googleConnected ? "Reconnect Google" : selectedCount === 0 ? "Select a letter to send" : undefined;
+  const title = !googleConnected ? (googleUnknown ? "Google status unknown" : "Reconnect Google") : selectedCount === 0 ? "Select a letter to send" : undefined;
   // W9: the reason is a visible line tied to the button, so keyboard and touch users get it too (not only title).
   const reason = sending ? "Sending…" : sendDisabled ? title : undefined;
   const nodes: ReactNode[] = [
