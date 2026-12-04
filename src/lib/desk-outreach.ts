@@ -14,6 +14,7 @@ import {
   OutreachPreviewError,
   outreachSendRefusal,
   previewOutreach,
+  logConflictSkip,
   sendOutreachCurrent,
   sendOutreachNow,
   type OutreachSendResult,
@@ -237,10 +238,22 @@ export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfTok
     }
     try {
       if (await conflictSkip(cardId)) {
+        await logConflictSkip({
+          cardId,
+          actor: session.email,
+          googleEmail: sender.sender.accountEmail,
+          googleSub: sender.sender.googleSub,
+        });
         results.push(bulkItem(cardId, "refused", CONSENT_CONFLICT_OPEN));
         continue;
       }
     } catch {
+      await logConflictSkip({
+        cardId,
+        actor: session.email,
+        googleEmail: sender.sender.accountEmail,
+        googleSub: sender.sender.googleSub,
+      });
       results.push(bulkItem(cardId, "refused", CONSENT_CONFLICT_OPEN));
       continue;
     }

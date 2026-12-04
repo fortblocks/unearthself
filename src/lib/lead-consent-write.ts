@@ -11,6 +11,8 @@ import {
   appendConfirmation,
   appendConflict,
   conflictFromFinding,
+  conflictStatus,
+  CONSENT_REASON_MAX,
   CONSENT_RESOLUTIONS,
   type ConsentResolution,
 } from "./consent-conflict.ts";
@@ -216,7 +218,15 @@ async function keepStaffRecord(
   const compared = conflictDraft
     ? conflictFromFinding(
         { ...company, consentPendingReview: pending },
-        { findingId: entry.id, finding, ...conflictDraft },
+        {
+          findingId: entry.id,
+          finding,
+          findingOptedOut: conflictDraft.findingOptedOut,
+          humanOptedOut: conflictDraft.humanOptedOut,
+          narrows: conflictDraft.narrows,
+          sourceUrl: entry.sourceUrl,
+          quote: entry.quote,
+        },
         recordedAt,
       )
     : {};
@@ -309,6 +319,11 @@ export type ResolveConflictResult =
  * Staff only. Appends one resolve event. Does not change the conflict's original fields,
  * the human consent record, or the Archer finding. Archer cannot call this.
  */
+/** Drops zero-width characters, then Unicode whitespace. A reason of only those is blank. */
+export function consentReasonText(value: string): string {
+  return value.replace(/[\u200B-\u200D\uFEFF\u2060]/g, "").trim();
+}
+
 export async function resolveConsentConflictRecord(input: {
   cardId: string;
   conflictId: string;
@@ -316,9 +331,10 @@ export async function resolveConsentConflictRecord(input: {
   reason: string;
   writer: string;
 }): Promise<ResolveConflictResult> {
-  const reason = input.reason.trim();
+  const reason = consentReasonText(input.reason);
   const writer = input.writer.trim();
   if (!reason) return { ok: false, error: "A reason is required." };
+  if (reason.length > CONSENT_REASON_MAX) return { ok: false, error: "Reason is too long." };
   if (!writer || writer === "archer") return { ok: false, error: "Only staff can resolve a consent conflict." };
   if (!CONSENT_RESOLUTIONS.includes(input.resolution as ConsentResolution)) {
     return { ok: false, error: "Unknown resolution." };
@@ -336,7 +352,11 @@ export async function resolveConsentConflictRecord(input: {
     const index = conflicts.findIndex((item) => item.id === input.conflictId);
     const conflict = index >= 0 ? conflicts[index] : undefined;
     if (!company || !conflict) return { ok: false, error: "Unknown conflict." };
-    if (conflict.events.length > 0) return { ok: false, error: "Already resolved." };
+    if (!Array.isArray(conflict.events)) return { ok: false, error: "The conflict record could not be read." };
+    if (conflictStatus(conflict) === "resolved") return { ok: false, error: "Already resolved." };
+    if (resolution === "new staff check" && !((company.consent?.recordedAt ?? "") > conflict.humanRecordedAt)) {
+      return { ok: false, error: "Record a new staff check before this resolution." };
+    }
     const nextConflicts = conflicts.map((item, itemIndex) =>
       itemIndex === index
         ? {

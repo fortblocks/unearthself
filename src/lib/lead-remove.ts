@@ -1,6 +1,7 @@
 /**
  * Staff delete for lead cards that have no completed Coco draft.
  * Removes the card from the book. Does not write a backup.
+ * Consent conflict logs, confirmations, and pending review leave with the card. They are not archived.
  * Does not touch archived cards, archive backup keys, do-not-contact, or outreach records.
  * The book is re-read and merged, so a card Hunter adds during the run stays.
  */

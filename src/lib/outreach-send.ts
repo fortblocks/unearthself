@@ -223,6 +223,13 @@ async function releaseCap(redis: LeadsRedis, key: string) {
   await redis.decr(key);
 }
 
+let beforeSendRaw: (() => Promise<void>) | null = null;
+
+/** Tests change the book after the first consent check and before the send. Production leaves this unset. */
+export function useBeforeOutreachSendRawForTests(hook: (() => Promise<void>) | null) {
+  beforeSendRaw = hook;
+}
+
 type LogEntry = {
   time: string;
   card: string;
@@ -243,6 +250,38 @@ type LogEntry = {
   rules: string[];
   VERCEL_GIT_COMMIT_SHA: string;
 };
+
+/** A Send All conflict skip never reaches sendOutreachNow, so the refusal is logged here. */
+export async function logConflictSkip(input: {
+  cardId: string;
+  actor: string;
+  googleEmail: string;
+  googleSub: string;
+}) {
+  const redis = await getRedisClient();
+  const gates = blankGates();
+  gates.consent = false;
+  await writeSendLog(redis, {
+    time: new Date().toISOString(),
+    card: input.cardId,
+    touch: 0,
+    actor: input.actor,
+    googleEmail: input.googleEmail,
+    googleSub: input.googleSub,
+    recipient: "",
+    from: HUMAN_SEND_FROM,
+    subject: "",
+    contentHash: "",
+    gates,
+    cap: null,
+    gmailId: "",
+    threadId: "",
+    result: "refused",
+    reason: CONSENT_CONFLICT_OPEN,
+    rules: [],
+    VERCEL_GIT_COMMIT_SHA: deployCommit(),
+  });
+}
 
 async function writeSendLog(redis: LeadsRedis | null, entry: LogEntry) {
   const line = JSON.stringify(entry);
@@ -643,6 +682,26 @@ export async function sendOutreachNow(input: {
     return finish("refused", "mime");
   }
 
+  if (beforeSendRaw) await beforeSendRaw();
+  let sendingCompany = company;
+  try {
+    const freshBook = await loadBook();
+    const fresh =
+      freshBook.storage === "redis" ? freshBook.book.companies.find((item) => item.id === input.cardId) : undefined;
+    if (!fresh || openConflicts(consentConflictsForSend(fresh)).length > 0) {
+      gates.consent = false;
+      await releaseCap(redis, capKey);
+      await releaseClaim(redis, claimKey);
+      return finish("refused", CONSENT_CONFLICT_OPEN);
+    }
+    sendingCompany = fresh;
+  } catch {
+    gates.consent = false;
+    await releaseCap(redis, capKey);
+    await releaseClaim(redis, claimKey);
+    return finish("refused", CONSENT_CONFLICT_OPEN);
+  }
+
   let sent: { id: string; threadId: string };
   try {
     sent = await input.sender.sendRaw(built.rawRfc822Base64Url);
@@ -664,15 +723,15 @@ export async function sendOutreachNow(input: {
 
   const recorded = await recordHumanOutreachSend({
     redis,
-    company,
+    company: sendingCompany,
     touch: input.touch,
     subject: preview.subject,
     body: preview.text,
     messageId: entry.gmailId,
     threadId: input.touch > 1 && record?.threadId ? record.threadId : entry.threadId,
-    consentRecordedAt: company.consent?.recordedAt ?? "",
-    consentHash: consentRecordHash(company.consent),
-    conflictOpen: openConflicts(company.consentConflicts).length > 0,
+    consentRecordedAt: sendingCompany.consent?.recordedAt ?? "",
+    consentHash: consentRecordHash(sendingCompany.consent),
+    conflictOpen: openConflicts(sendingCompany.consentConflicts).length > 0,
   });
   if (!recorded.ok) return finish("sent", `record:${recorded.error}`);
   return finish("sent", "");

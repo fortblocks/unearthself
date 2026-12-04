@@ -312,7 +312,7 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
           : undefined,
         conflict: preview.ok
           ? {
-              findingOptedOut: optedOut,
+              findingOptedOut: false,
               humanOptedOut: optedOut,
               narrows: consentFindingNarrows({
                 cardFlags: company.cardFlags,

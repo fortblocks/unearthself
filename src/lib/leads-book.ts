@@ -425,10 +425,6 @@ function withoutClientPending(company: Company): Company {
   return next;
 }
 
-function storedPending(company: Company) {
-  return company.consentPendingReview ? [...company.consentPendingReview] : undefined;
-}
-
 /** An existing card keeps the consent already stored. Incoming consent is not applied. */
 function consentFromStored(incoming: Company, stored: Company): Company {
   if (stored.consent == null) {
@@ -440,25 +436,29 @@ function consentFromStored(incoming: Company, stored: Company): Company {
   return { ...incoming, consent: stored.consent };
 }
 
-/** An existing card keeps its conflict and confirmation logs. A stale save cannot shorten them. */
-function withStoredConsentLogs(incoming: Company, stored: Company): Company {
-  const next = withStoredPendingReview(incoming, storedPending(stored));
-  const withConflicts = stored.consentConflicts?.length
-    ? { ...next, consentConflicts: [...stored.consentConflicts] }
-    : next;
-  if (!stored.consentConfirmations?.length) return withConflicts;
-  return { ...withConflicts, consentConfirmations: [...stored.consentConfirmations] };
+type ServerLogKey = "consentPendingReview" | "consentConflicts" | "consentConfirmations";
+
+/**
+ * The server owns pending review, conflicts, and confirmations.
+ * An empty stored list stays empty. A non-array stays as stored. Client entries are ignored.
+ * Server writers append. This merge does not.
+ */
+function keepServerLog(incoming: Company, stored: Company, key: ServerLogKey): Company {
+  if (Object.hasOwn(stored, key)) {
+    const value = stored[key] as unknown;
+    return { ...incoming, [key]: Array.isArray(value) ? [...value] : value } as Company;
+  }
+  if (!Object.hasOwn(incoming, key)) return incoming;
+  const next = { ...incoming };
+  delete next[key];
+  return next;
 }
 
-/** An existing card keeps its pending-review list. A stale save cannot shorten or replace it. */
-function withStoredPendingReview(incoming: Company, pending: Company["consentPendingReview"]): Company {
-  if (!pending?.length) {
-    if (!incoming.consentPendingReview) return incoming;
-    const cleared = { ...incoming };
-    delete cleared.consentPendingReview;
-    return cleared;
-  }
-  return { ...incoming, consentPendingReview: pending };
+function withStoredConsentLogs(incoming: Company, stored: Company): Company {
+  return (["consentPendingReview", "consentConflicts", "consentConfirmations"] as const).reduce(
+    (company, key) => keepServerLog(company, stored, key),
+    incoming,
+  );
 }
 
 /** replaceLeadsCompanies writes the submitted list through this. Staff auth stays on the server function. */

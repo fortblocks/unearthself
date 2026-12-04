@@ -1,6 +1,6 @@
 /**
  * Consent conflicts. Append-only. A conflict is never edited or deleted.
- * Resolving appends an event. Open means that event list is empty.
+ * Resolving appends an event. Open means no valid staff resolve event.
  * These records do not replace the human consent record.
  */
 
@@ -32,6 +32,10 @@ export type ConsentConflict = {
   humanRecordedAt: string;
   humanHash: string;
   fields: string[];
+  /** Staff facts at the time the conflict opened. The staff consent record itself is not replaced. */
+  human?: ConflictFacts;
+  /** Archer's facts at the time the conflict opened, including values that differ from the staff record. */
+  finding?: ConflictFacts;
   narrows: boolean;
   events: ConsentConflictEvent[];
 };
@@ -44,6 +48,8 @@ export type ConsentConfirmation = {
   findingId: string;
   humanRecordedAt: string;
   humanHash: string;
+  /** Set when this confirmation repeats a finding that an already-resolved conflict already recorded. */
+  conflictId?: string;
 };
 
 export type ConflictFacts = {
@@ -66,12 +72,34 @@ const FACT_KEYS: (keyof ConflictFacts)[] = [
   "optOut",
 ];
 
-export function conflictStatus(conflict: ConsentConflict): "open" | "resolved" {
-  return conflict.events.length > 0 ? "resolved" : "open";
+/** A resolve counts only when staff wrote it, with a resolution and a reason. Archer and blank events do not. */
+function validResolveEvent(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  const row = event as Record<string, unknown>;
+  const writer = typeof row.resolvedBy === "string" ? row.resolvedBy.trim() : "";
+  const reason = typeof row.reason === "string" ? row.reason.trim() : "";
+  const at = typeof row.resolvedAt === "string" ? row.resolvedAt.trim() : "";
+  return (
+    writer.length > 0 &&
+    writer !== "archer" &&
+    reason.length > 0 &&
+    at.length > 0 &&
+    (row.resolution === "keep human record" || row.resolution === "new staff check")
+  );
+}
+
+/**
+ * Resolved only when a full staff event is present.
+ * A missing or non-array event list is unreadable and blocks Send.
+ * "x", [null], and {length:1} stay open or unreadable. A list length is not a resolution.
+ */
+export function conflictStatus(conflict: { events?: unknown }): "open" | "resolved" | "unreadable" {
+  if (!Array.isArray(conflict.events)) return "unreadable";
+  return conflict.events.some((event) => validResolveEvent(event)) ? "resolved" : "open";
 }
 
 export function openConflicts(conflicts: readonly ConsentConflict[] | undefined): ConsentConflict[] {
-  return (conflicts ?? []).filter((conflict) => conflictStatus(conflict) === "open");
+  return (conflicts ?? []).filter((conflict) => conflictStatus(conflict) !== "resolved");
 }
 
 /** True when Send must stop. An unreadable conflict list fails closed. */
@@ -149,20 +177,139 @@ export function differingConsentFields(human: ConflictFacts, finding: ConflictFa
   return FACT_KEYS.filter((key) => human[key] !== finding[key]);
 }
 
-/** Stable hash of the legal record plus its stamp. Not a client-supplied value. */
-export function consentRecordHash(consent: LeadConsent | undefined): string {
-  const facts = consentFacts(consent, false);
-  const payload = JSON.stringify({
-    ...facts,
+export const CONSENT_FACT_LABELS: Record<keyof ConflictFacts, string> = {
+  basis: "Basis",
+  country: "Country",
+  state: "State",
+  emailSource: "Published email URL",
+  addressPublished: "Address published",
+  noUnsolicitedStatement: "No unsolicited statement",
+  optOut: "Opt-out",
+};
+
+/** The desk reason field. The server refuses anything longer. */
+export const CONSENT_REASON_MAX = 500;
+
+/** Canonical JSON of the full record, including roleFit, checkedOn, and history. */
+export function consentHashPayload(consent: LeadConsent | undefined): string {
+  const history = (consent?.history ?? []).map((entry) => ({
+    country: entry.country,
+    emailSource: entry.emailSource ?? "",
+    publishedEmailUrl: entry.publishedEmailUrl ?? "",
+    checkedOn: entry.checkedOn ?? "",
+    noUnsolicitedStatement: entry.noUnsolicitedStatement ?? "",
+    roleFit: entry.roleFit ?? "",
+    state: entry.state ?? "",
+    recordedAt: entry.recordedAt ?? "",
+    writer: entry.writer ?? "",
+  }));
+  if (consent?.country === "United States") {
+    return JSON.stringify({
+      country: "United States",
+      state: consent.state,
+      emailSource: "",
+      publishedEmailUrl: "",
+      checkedOn: "",
+      noUnsolicitedStatement: "",
+      roleFit: "",
+      recordedAt: consent.recordedAt ?? "",
+      writer: consent.writer ?? "",
+      history,
+    });
+  }
+  return JSON.stringify({
+    country: consent?.country ?? "",
+    state: "",
+    emailSource: consent && "emailSource" in consent ? (consent.emailSource ?? "") : "",
+    publishedEmailUrl: consent && "publishedEmailUrl" in consent ? (consent.publishedEmailUrl ?? "") : "",
+    checkedOn: consent && "checkedOn" in consent ? consent.checkedOn : "",
+    noUnsolicitedStatement: consent && "noUnsolicitedStatement" in consent ? consent.noUnsolicitedStatement : "",
+    roleFit: consent && "roleFit" in consent ? consent.roleFit : "",
     recordedAt: consent?.recordedAt ?? "",
     writer: consent?.writer ?? "",
+    history,
   });
-  let hash = 2166136261;
-  for (let index = 0; index < payload.length; index += 1) {
-    hash ^= payload.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
+}
+
+/** SHA-256 of the full canonical record. Pure JS so the desk bundle does not import node:crypto. */
+export function consentRecordHash(consent: LeadConsent | undefined): string {
+  return sha256Hex(consentHashPayload(consent));
+}
+
+function rotr(value: number, bits: number) {
+  return (value >>> bits) | (value << (32 - bits));
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256Hex(message: string): string {
+  const data = new TextEncoder().encode(message);
+  const bitLength = data.length * 8;
+  const padded = new Uint8Array(((data.length + 9 + 63) >> 6) << 6);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bitLength / 0x100000000));
+  view.setUint32(padded.length - 4, bitLength >>> 0);
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let index = 0; index < 16; index += 1) w[index] = view.getUint32(offset + index * 4);
+    for (let index = 16; index < 64; index += 1) {
+      const s0 = rotr(w[index - 15] ?? 0, 7) ^ rotr(w[index - 15] ?? 0, 18) ^ ((w[index - 15] ?? 0) >>> 3);
+      const s1 = rotr(w[index - 2] ?? 0, 17) ^ rotr(w[index - 2] ?? 0, 19) ^ ((w[index - 2] ?? 0) >>> 10);
+      w[index] = ((w[index - 16] ?? 0) + s0 + (w[index - 7] ?? 0) + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let index = 0; index < 64; index += 1) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + s1 + ch + (SHA256_K[index] ?? 0) + (w[index] ?? 0)) >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
   }
-  return (hash >>> 0).toString(16).padStart(8, "0");
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((word) => word.toString(16).padStart(8, "0")).join("");
 }
 
 export function legacyUnstamped(consent: LeadConsent | undefined): boolean {
@@ -183,6 +330,7 @@ export function scanConsentMigration(companies: readonly Company[]): {
   stamped: number;
   legacy: number;
   archerAfterStaff: number;
+  historyWithoutWriter: number;
   wouldMarkMigrated: string[];
   wouldOpen: Array<{ cardId: string; reason: string }>;
   write: false;
@@ -190,6 +338,7 @@ export function scanConsentMigration(companies: readonly Company[]): {
   let stamped = 0;
   let legacy = 0;
   let archerAfterStaff = 0;
+  let historyWithoutWriter = 0;
   const wouldMarkMigrated: string[] = [];
   const wouldOpen: Array<{ cardId: string; reason: string }> = [];
   for (const company of companies) {
@@ -202,13 +351,16 @@ export function scanConsentMigration(companies: readonly Company[]): {
       stamped += 1;
     }
     const history = consent.history ?? [];
+    for (const entry of history) {
+      if (!entry.writer?.trim()) historyWithoutWriter += 1;
+    }
     const humanBefore = history.some((entry) => entry.writer && entry.writer !== "archer");
     if (humanBefore && consent.writer === "archer") {
       archerAfterStaff += 1;
       wouldOpen.push({ cardId: company.id, reason: "history shows an Archer write after a human record" });
     }
   }
-  return { stamped, legacy, archerAfterStaff, wouldMarkMigrated, wouldOpen, write: false };
+  return { stamped, legacy, archerAfterStaff, historyWithoutWriter, wouldMarkMigrated, wouldOpen, write: false };
 }
 
 export function consentMigrationWriteRefused(): { ok: false; error: string } {
@@ -221,7 +373,44 @@ export type ConflictDraft = {
   findingOptedOut: boolean;
   humanOptedOut: boolean;
   narrows: boolean;
+  sourceUrl: string;
+  quote: string;
 };
+
+function sameFacts(left: ConflictFacts, right: ConflictFacts) {
+  return FACT_KEYS.every((key) => left[key] === right[key]);
+}
+
+function sameFields(left: readonly string[], right: readonly string[]) {
+  return [...left].sort().join("\0") === [...right].sort().join("\0");
+}
+
+/**
+ * A repeat of a resolved conflict's finding, against an unchanged governing record, confirms that resolution.
+ * Any change in the differing facts, the source, the quote, or the governing record opens a new conflict.
+ */
+function resolvedFindingMatch(
+  company: Company,
+  draft: ConflictDraft,
+  fields: string[],
+  humanFacts: ConflictFacts,
+  findingFacts: ConflictFacts,
+  humanRecordedAt: string,
+  humanHash: string,
+): ConsentConflict | undefined {
+  let match: ConsentConflict | undefined;
+  for (const conflict of company.consentConflicts ?? []) {
+    if (conflictStatus(conflict) !== "resolved") continue;
+    if (conflict.humanRecordedAt !== humanRecordedAt || conflict.humanHash !== humanHash) continue;
+    if (!conflict.finding || !conflict.human) continue;
+    if (!sameFields(conflict.fields, fields)) continue;
+    if (!sameFacts(conflict.finding, findingFacts) || !sameFacts(conflict.human, humanFacts)) continue;
+    const prior = findingForConflict(company.consentPendingReview, conflict);
+    if (!prior || prior.sourceUrl !== draft.sourceUrl || prior.quote !== draft.quote) continue;
+    match = conflict;
+  }
+  return match;
+}
 
 export function conflictFromFinding(
   company: Company,
@@ -229,13 +418,15 @@ export function conflictFromFinding(
   nowIso: string,
 ): { conflict?: ConsentConflict; confirmation?: ConsentConfirmation } {
   const human = company.consent;
-  const fields = differingConsentFields(
-    consentFacts(human, draft.humanOptedOut),
-    consentFacts(draft.finding, draft.findingOptedOut),
-  );
+  const humanFacts = consentFacts(human, draft.humanOptedOut);
+  const findingFacts = consentFacts(draft.finding, draft.findingOptedOut);
+  const fields = differingConsentFields(humanFacts, findingFacts);
   const humanRecordedAt = human?.recordedAt ?? "";
   const humanHash = consentRecordHash(human);
-  if (fields.length === 0) {
+  const linked = fields.length
+    ? resolvedFindingMatch(company, draft, fields, humanFacts, findingFacts, humanRecordedAt, humanHash)
+    : undefined;
+  if (fields.length === 0 || linked) {
     return {
       confirmation: {
         id: crypto.randomUUID(),
@@ -244,6 +435,7 @@ export function conflictFromFinding(
         findingId: draft.findingId,
         humanRecordedAt,
         humanHash,
+        ...(linked ? { conflictId: linked.id } : {}),
       },
     };
   }
@@ -256,6 +448,8 @@ export function conflictFromFinding(
       humanRecordedAt,
       humanHash,
       fields,
+      human: humanFacts,
+      finding: findingFacts,
       narrows: draft.narrows,
       events: [],
     },

@@ -868,6 +868,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.deepEqual(skipped.blockedIds, [first.id]);
     assert.equal(skipped.results.find((item) => item.cardId === first.id)?.reason, CONSENT_CONFLICT_OPEN);
     assert.equal(skipped.results.find((item) => item.cardId === second.id)?.reason, CONSENT_SENDING_HELD_REASON);
+    const skipLog = (await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).map((line) => JSON.parse(line) as { card?: string; reason?: string });
+    assert.equal(skipLog.some((entry) => entry.card === first.id && entry.reason === CONSENT_CONFLICT_OPEN), true);
     assert.equal(gmailPosts.length, 0);
     const gmail = readFileSync(new URL("./desk-gmail.ts", import.meta.url), "utf8");
     assert.match(gmail, /runSendDeskOutreach\(/);

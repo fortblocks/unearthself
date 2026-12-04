@@ -22,6 +22,7 @@ import {
   PREDRAFT_LOOKBACK_DAYS,
 } from "./coco-predraft.ts";
 import { handleHunterRead } from "./hunter-read.ts";
+import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED, type OutreachRecord, type WakeFetch } from "./hunter-outreach.ts";
 import { LEADS_KEY, emptyBook, useNoRedisForTests, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
@@ -920,7 +921,63 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(stored?.consentConflicts?.[0]?.narrows, true);
     assert.equal(stored?.consentConflicts?.[0]?.events.length, 0);
     assert.equal(stored?.consentConflicts?.[0]?.findingId, pending?.id);
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.emailSource, "https://other.example/team");
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.noUnsolicitedStatement, "no");
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.optOut, false);
+    assert.equal(stored?.consentConflicts?.[0]?.human?.emailSource, "https://northwind.example/team");
+    assert.equal(stored?.consentConflicts?.[0]?.human?.noUnsolicitedStatement, "yes");
     assert.equal(stored?.consentConfirmations, undefined);
+  });
+
+  test("a do-not-contact flag is the human opt-out, not Archer's finding", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    const staff = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    await seed(redis, [
+      company({ id: "dnc-card", domain: "dnc-card.example", email: "ada@dnc-card.example", filedOn: TODAY, consent: staff }),
+    ]);
+    await redis.hset(
+      HUNTER_DNC_KEY,
+      "dnc-card.example|ada@dnc-card.example",
+      JSON.stringify({
+        domain: "dnc-card.example",
+        email: "ada@dnc-card.example",
+        reason: "unsubscribe",
+        addedOn: "2026-12-01",
+        until: "never",
+      }),
+    );
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "dnc-card",
+          consent: {
+            country: "Canada",
+            emailSource: "https://northwind.example/team",
+            checkedOn: "2026-12-04",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+          quote: "The page still lists the address.",
+        }),
+      }),
+    );
+    assert.equal(response.status, 409);
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "dnc-card");
+    assert.deepEqual(stored?.consent, staff);
+    assert.deepEqual(stored?.consentConflicts?.[0]?.fields, ["optOut"]);
+    assert.equal(stored?.consentConflicts?.[0]?.human?.optOut, true);
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.optOut, false);
   });
 
   test("an identical Archer finding is a confirmation and does not open a conflict", async () => {

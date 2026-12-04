@@ -29,7 +29,6 @@ import {
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
 import { consentDesk, consentSendingHeld } from "@/lib/lead-consent";
-import { sendBlockedByConflict } from "@/lib/consent-conflict";
 import { ConsentConflictPanel } from "@/lib/consent-conflict-view";
 import {
   clampMorningCount,
@@ -162,6 +161,7 @@ function LeadsPage() {
   const [googleConnected, setGoogleConnected] = useState(false);
   const [bulkSending, setBulkSending] = useState(false);
   const [bulkLines, setBulkLines] = useState<Record<string, { line: string; result: string; reason: string }>>({});
+  const [conflictSkip, setConflictSkip] = useState<string[]>([]);
   const rowsRef = useRef<Company[]>([]);
   rowsRef.current = rows ?? [];
   const today = edmontonToday();
@@ -346,6 +346,11 @@ function LeadsPage() {
     return err;
   }
 
+  function applyConsentBook(book: { companies: Company[] }) {
+    setRows(book.companies);
+    useDesk.setState({ companies: book.companies });
+  }
+
   async function changeCount(value: string) {
     const count = clampMorningCount(Number(value));
     setMorningCount(count);
@@ -371,6 +376,7 @@ function LeadsPage() {
         return;
       }
       const result = await sendDeskOutreachAll({ data: { cardIds: ids, csrfToken: issued.token } });
+      setConflictSkip(result.blockedIds);
       const lines: Record<string, { line: string; result: string; reason: string }> = {};
       for (const item of result.results) lines[item.cardId] = { line: item.line, result: item.result, reason: item.reason };
       setBulkLines((current) => ({ ...current, ...lines }));
@@ -537,6 +543,7 @@ function LeadsPage() {
             onToggle={setOpenId}
             onMutate={mutate}
             onStopped={markStopped}
+            onConsentBook={applyConsentBook}
           />
         )}
       </Section>
@@ -557,6 +564,14 @@ function LeadsPage() {
                   : "No companies match."}
           </p>
         ) : (
+          <>
+          {conflictSkip.length > 0 ? (
+            <p className="mb-3 text-sm text-coal" data-conflict-skipped={String(conflictSkip.length)}>
+              {conflictSkip.length} cards skipped:{" "}
+              {conflictSkip.map((id) => rows?.find((company) => company.id === id)?.org ?? id).join(", ")}. Resolve
+              the consent conflict on each card, then send again.
+            </p>
+          ) : null}
           <CompanyList
             rows={filtered}
             openId={openId}
@@ -567,6 +582,7 @@ function LeadsPage() {
             onToggle={setOpenId}
             onMutate={mutate}
             onStopped={markStopped}
+            onConsentBook={applyConsentBook}
             bulk={{
               googleConnected,
               sending: bulkSending,
@@ -574,6 +590,7 @@ function LeadsPage() {
               onSend: sendSelected,
             }}
           />
+          </>
         )}
       </Section>
     </div>
@@ -636,6 +653,7 @@ function CompanyList({
   onToggle,
   onMutate,
   onStopped,
+  onConsentBook,
   bulk,
 }: {
   rows: Array<{ company: Company; score: ReturnType<typeof scoreCompany> }>;
@@ -647,6 +665,7 @@ function CompanyList({
   onToggle: (id: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
   onStopped: (id: string, scope: "person" | "company") => void;
+  onConsentBook: (book: { companies: Company[] }) => void;
   bulk?: {
     googleConnected: boolean;
     sending: boolean;
@@ -669,14 +688,7 @@ function CompanyList({
     () => [...ordered.ready, ...ordered.research].map((row) => bulkCard(row.company, cocoById[row.company.id])),
     [ordered, cocoById],
   );
-  const blockedIds = useMemo(
-    () => (rows ?? []).filter((row) => sendBlockedByConflict(row.company)).map((row) => row.company.id),
-    [rows],
-  );
-  const sendableIds = useMemo(
-    () => (bulk ? bulkSendableIds(cards).filter((id) => !blockedIds.includes(id)) : []),
-    [bulk, cards, blockedIds],
-  );
+  const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
   const chosen = selectedSendableIds(sendableIds, selected);
   const selection = bulkSelectionState(sendableIds.length, chosen.length);
   const confirmItems = cards
@@ -699,17 +711,13 @@ function CompanyList({
     onToggle,
     onMutate,
     onStopped,
+    onConsentBook,
     bulk,
     selected,
     onSelect: toggleOne,
   };
   return (
     <div>
-      {blockedIds.length > 0 ? (
-        <p className="mb-3 text-sm text-coal" data-conflict-skipped={String(blockedIds.length)}>
-          Send blocked: consent conflict. {blockedIds.length} skipped.
-        </p>
-      ) : null}
       {bulk ? (
         <LeadBulkBar
           sendableCount={sendableIds.length}
@@ -774,6 +782,7 @@ function CompanyRow({
   onToggle,
   onMutate,
   onStopped,
+  onConsentBook,
   bulk,
   selected,
   onSelect,
@@ -787,6 +796,7 @@ function CompanyRow({
   onToggle: (id: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
   onStopped: (id: string, scope: "person" | "company") => void;
+  onConsentBook: (book: { companies: Company[] }) => void;
   bulk?: {
     googleConnected: boolean;
     sending: boolean;
@@ -819,6 +829,7 @@ function CompanyRow({
         ) : null}
         <button
           type="button"
+          id={`lead-card-${company.id}`}
           className="flex min-w-0 flex-1 items-center gap-4 text-left"
           aria-expanded={open}
           onClick={() => onToggle(open ? "" : company.id)}
@@ -871,6 +882,7 @@ function CompanyRow({
           threads={threads.filter((thread) => thread.companyId === company.id)}
           onCoco={onCoco}
           onMutate={onMutate}
+          onConsentBook={onConsentBook}
           onStopped={(scope) => onStopped(company.id, scope)}
         />
       ) : null}
@@ -912,6 +924,7 @@ function CompanyPanel({
   threads,
   onCoco,
   onMutate,
+  onConsentBook,
   onStopped,
 }: {
   company: Company;
@@ -921,6 +934,7 @@ function CompanyPanel({
   threads: Array<{ id: string; dir: string; subject: string; at: string }>;
   onCoco: (id: string, card: CocoJoin) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
+  onConsentBook: (book: { companies: Company[] }) => void;
   onStopped: (scope: "person" | "company") => void;
 }) {
   const [subject, setSubject] = useState(coco.subject);
@@ -1296,12 +1310,7 @@ function CompanyPanel({
         </div>
       </form>
 
-      <ConsentConflictPanel
-        company={company}
-        onResolved={() => {
-          void onMutate(company.id, () => null);
-        }}
-      />
+      <ConsentConflictPanel company={company} onResolved={onConsentBook} />
       <LeadCardActions
         cardId={company.id}
         coco={coco}
