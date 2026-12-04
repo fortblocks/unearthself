@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { runFooterScan, staffFooterScanMode } from "../lib/footer-scan.ts";
-import { requireStaffSession } from "../lib/staff-session.ts";
+import { runFooterScan, staffFooterScanMode } from "@/lib/footer-scan";
+import { requireStaffSession } from "@/lib/staff-session";
 
 const NO_STORE = { "cache-control": "no-store" };
 const MAX_BODY_BYTES = 2048;

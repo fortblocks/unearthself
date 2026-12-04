@@ -52,6 +52,16 @@ export const HISTORICAL_FOOTER_FORMATS = [
       "Four lines: Christopher Mair, Founding Partner, 'Phone: +1 403 823 0506', and plain https://unearthself.xyz. Business line 'programme by Unearthself'. The phone is not a tel link.",
   },
   {
+    id: "phone-by-space-sender",
+    detail:
+      "650af14. The sender line, then Christopher Mair, Founding Partner, 'Phone: +1 403 823 0506', plain https://unearthself.xyz, and 'programme by Unearth Self'. HTML joins with <br>. The site and the notice are anchors.",
+  },
+  {
+    id: "phone-by-space",
+    detail:
+      "b8fd13a, c77ab33, e478491, a63ac9b, and a6f0702. The same Phone: footer without the sender line. HTML joins with <br>. The site and the notice are anchors.",
+  },
+  {
     id: "sender-contact",
     detail:
       "Sender line, 'Badlands Bootcamp is an Unearth Self programme.', then the address, www, and mailbox on one middot line. Only the notice is a link.",
@@ -161,6 +171,14 @@ export function historicalFooters(link: string): HistoricalFooter[] {
     );
   }
 
+  for (const sender of [true, false]) {
+    for (const business of [BY_SPACE, null]) {
+      const id = `phone-by-space${sender ? "-sender" : ""}-${business ? "a" : "b"}`;
+      const head = [...(sender ? [OUTREACH_SENDER_LINE] : []), SIGNATORY_NAME, SIGNATORY_TITLE, PHONE_LABEL];
+      lineFooter(out, id, head, head, SITE_APEX, siteHtml(SITE_APEX), business, false, link);
+    }
+  }
+
   for (const business of [PROGRAMME, null]) {
     const suffix = business ? "a" : "b";
     const plain = [OUTREACH_SENDER_LINE, ...(business ? [business] : []), CONTACT_LINE, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE];
@@ -182,6 +200,27 @@ export function historicalFooters(link: string): HistoricalFooter[] {
   out.push({ id: "bare-anchor-plain", text: barePlain });
   out.push({ id: "bare-anchor-block-after-rule", text: `---\n\n${bareHtml}\n${barePlain}` });
   return out;
+}
+
+/**
+ * The block ensureUnsubscribeLink stored at each commit QA named.
+ * 650af14 opens with the sender line. The other five share the Phone: footer without it.
+ */
+export const COMMIT_STORED_FOOTERS = [
+  { sha: "650af14", id: "phone-by-space-sender-a-block" },
+  { sha: "b8fd13a", id: "phone-by-space-a-block" },
+  { sha: "c77ab33", id: "phone-by-space-a-block" },
+  { sha: "e478491", id: "phone-by-space-a-block" },
+  { sha: "a63ac9b", id: "phone-by-space-a-block" },
+  { sha: "a6f0702", id: "phone-by-space-a-block" },
+] as const;
+
+export function commitStoredFooter(sha: string, link: string) {
+  const row = COMMIT_STORED_FOOTERS.find((item) => item.sha === sha);
+  if (!row) throw new Error(`No stored footer for ${sha}`);
+  const found = historicalFooters(link).find((item) => item.id === row.id);
+  if (!found) throw new Error(`Missing footer ${row.id}`);
+  return found.text;
 }
 
 /** The block main appends today: HTML, a newline, then the plain footer. Choice A, with the blank line and the www link. */

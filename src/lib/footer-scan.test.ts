@@ -4,14 +4,23 @@ import { noHookLetter } from "./coco-letter.ts";
 import {
   cleanExactFooter,
   exactFooterSpans,
+  footerIsShaped,
   footerMarkerSpans,
   runFooterScan,
   staffFooterScanMode,
   STORED_FOOTER_REASON,
+  storedFooterReason,
 } from "./footer-scan.ts";
-import { HISTORICAL_FOOTER_FORMATS, historicalFooters, mainStoredFooterBlock } from "./historical-footers.ts";
+import {
+  COMMIT_STORED_FOOTERS,
+  HISTORICAL_FOOTER_FORMATS,
+  commitStoredFooter,
+  historicalFooters,
+  mainStoredFooterBlock,
+} from "./historical-footers.ts";
 import {
   HUNTER_OUTREACH_KEY,
+  OUTREACH_SOLICITATION_LINE,
   setBadlandsFooterChoiceForTests,
   unsubscribeBlock,
   unsubscribePlain,
@@ -336,4 +345,166 @@ test("a draft main saved is an exact match and the blank lines beside it go", as
   );
   assert.equal(saved.drafts?.["1"]?.body?.includes("Unsubscribe"), false);
   assert.equal(saved.drafts?.["1"]?.body?.includes("---"), false);
+});
+
+test("each Phone-era commit stores a full footer, and a fragment is not exact", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  for (const row of COMMIT_STORED_FOOTERS) {
+    const cardId = `c-${row.sha}`;
+    const link = unsubscribeUrl(cardId);
+    assert.ok(link, row.sha);
+    const block = commitStoredFooter(row.sha, link);
+    assert.ok(block.includes("Phone: +1 403 823 0506"), row.sha);
+    assert.ok(block.includes("programme by Unearth Self"), row.sha);
+    assert.ok(block.includes("<br>"), row.sha);
+    assert.ok(block.includes("<a href="), row.sha);
+    assert.ok(block.length > 189, row.sha);
+    if (row.sha === "650af14") assert.ok(block.startsWith("Sent by Christopher Mair"), row.sha);
+    const stored = `${letter.body}\n\n${block}`;
+    const found = exactFooterSpans(stored, link);
+    assert.equal(found.length, 1, row.sha);
+    assert.equal(found[0]?.text, block, row.sha);
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [cardId]: JSON.stringify(record(cardId, stored)),
+    });
+  }
+  const report = await runFooterScan({ mode: "write" });
+  assert.equal(report.applied, COMMIT_STORED_FOOTERS.length);
+  for (const row of COMMIT_STORED_FOOTERS) {
+    const cardId = `c-${row.sha}`;
+    const saved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, cardId)) ?? "{}") as OutreachRecord;
+    const body = saved.drafts?.["1"]?.body ?? "";
+    assert.equal(body, letter.body, row.sha);
+    assert.equal(footerIsShaped(body), false, row.sha);
+    assert.equal(body.includes("<br>"), false, row.sha);
+    assert.equal(body.includes("<a href"), false, row.sha);
+    assert.equal(body.includes("Phone:"), false, row.sha);
+    assert.equal(body.includes("programme by"), false, row.sha);
+    assert.equal(report.matches.find((item) => item.cardId === cardId)?.kind, "exact", row.sha);
+  }
+
+  const link = unsubscribeUrl("C-fragment");
+  assert.ok(link);
+  const notice = historicalFooters(link).find((item) => item.id === "notice-here-html");
+  assert.ok(notice);
+  const fragment = `${letter.body}\n\nChristopher Mair<br>Founding Partner<br>Phone: +1 403 823 0506<br>not a stored line<br>${notice.text}`;
+  assert.ok(exactFooterSpans(fragment, link).length > 0);
+  assert.equal(exactFooterSpans(fragment, link).some((span) => span.text === fragment.slice(letter.body.length)), false);
+  await redis.hset(HUNTER_OUTREACH_KEY, { "C-fragment": JSON.stringify(record("C-fragment", fragment)) });
+  const listed = await runFooterScan({ mode: "dry-run" });
+  const partial = listed.matches.find((item) => item.cardId === "C-fragment");
+  assert.equal(partial?.kind, "near");
+  const written = await runFooterScan({ mode: "write" });
+  assert.equal(written.matches.find((item) => item.cardId === "C-fragment")?.kind, "near");
+  const kept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-fragment")) ?? "{}") as OutreachRecord;
+  assert.equal(kept.drafts?.["1"]?.body, fragment);
+});
+
+test("the bare anchor footer is an exact span and write removes it", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const link = unsubscribeUrl("C-bare");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-bare"));
+  assert.ok(letter);
+  const block = historicalFooters(link).find((item) => item.id === "bare-anchor-block");
+  assert.ok(block);
+  assert.match(block.text, /<a href="[^"]+">unsubscribe<\/a>\nunsubscribe: /);
+  const stored = `${letter.body}\n\n${block.text}`;
+  await redis.hset(HUNTER_OUTREACH_KEY, { "C-bare": JSON.stringify(record("C-bare", stored)) });
+  const report = await runFooterScan({ mode: "write" });
+  assert.equal(report.matches[0]?.kind, "exact");
+  assert.equal(report.matches[0]?.spans[0]?.text, block.text);
+  const saved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-bare")) ?? "{}") as OutreachRecord;
+  assert.equal(saved.drafts?.["1"]?.body, letter.body);
+  assert.equal(footerIsShaped(saved.drafts?.["1"]?.body ?? ""), false);
+});
+
+test("Unsubscribe and the solicitation line each make a closing block, and one mention does not", () => {
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const close = "\nKind regards,\nChris";
+  assert.equal(letter.body.endsWith("Kind regards,\nChris"), true);
+  const unsubscribeOnly = `${letter.body}${close.replace("Kind regards,\nChris", "")}Unsubscribe`;
+  assert.equal(footerIsShaped(`${letter.body}\n\nUnsubscribe`), true);
+  assert.equal(footerIsShaped(`${letter.body}\n\n${OUTREACH_SOLICITATION_LINE}`), true);
+  assert.equal(storedFooterReason(`${letter.body}\n\nUnsubscribe`), STORED_FOOTER_REASON);
+  assert.equal(
+    storedFooterReason(`${letter.body}\n\n${OUTREACH_SOLICITATION_LINE}`),
+    STORED_FOOTER_REASON,
+  );
+  const prose = letter.body.replace(
+    "\nKind regards,\nChris",
+    "\nYou can unsubscribe whenever you like.\n\nKind regards,\nChris",
+  );
+  assert.equal(footerIsShaped(prose), false);
+  assert.equal(footerMarkerSpans(prose).some((span) => span.text.toLowerCase() === "unsubscribe"), true);
+  assert.equal(footerIsShaped(unsubscribeOnly), true);
+});
+
+test("a save that lands after the scan read is kept", async () => {
+  const link = unsubscribeUrl("C-1113");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const stored = `${letter.body}\n\n${unsubscribeBlock(link)}`;
+  const savedLetter = `${letter.body}\n\nAda saved a new closing paragraph.`;
+  const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
+  const hashes = new Map<string, Record<string, string>>();
+  hashes.set(HUNTER_OUTREACH_KEY, {
+    "C-1113": JSON.stringify(record("C-1113", stored)),
+  });
+  const redis = {
+    async get<T>(key: string): Promise<T | null> {
+      if (!lock.unexpired(key)) return null;
+      return (values.get(key) as T) ?? null;
+    },
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && lock.unexpired(key)) return null;
+      values.set(key, value);
+      lock.keep(key, opts);
+      return "OK";
+    },
+    async del(key: string) {
+      values.delete(key);
+      return 1;
+    },
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
+    },
+    async hset(key: string, field: string | Record<string, string>, value?: string) {
+      const hash = hashes.get(key) ?? {};
+      if (field && typeof field === "object") {
+        for (const [name, item] of Object.entries(field)) hash[name] = item;
+      } else if (typeof field === "string" && typeof value === "string") {
+        hash[field] = value;
+      }
+      hashes.set(key, hash);
+      return 1;
+    },
+    async hget(key: string, field: string) {
+      return hashes.get(key)?.[field] ?? null;
+    },
+    async hgetall(key: string) {
+      const snap = { ...(hashes.get(key) ?? {}) };
+      const raw = snap["C-1113"];
+      if (key === HUNTER_OUTREACH_KEY && raw) {
+        const parsed = JSON.parse(raw) as OutreachRecord;
+        if (parsed.drafts?.["1"]?.body?.includes(unsubscribeBlock(link))) {
+          hashes.set(key, { ...snap, "C-1113": JSON.stringify(record("C-1113", savedLetter)) });
+        }
+      }
+      return snap;
+    },
+  };
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const report = await runFooterScan({ mode: "write" });
+  assert.equal(report.applied, 0);
+  assert.equal(report.skippedChanged, 1);
+  const kept = JSON.parse(hashes.get(HUNTER_OUTREACH_KEY)?.["C-1113"] ?? "{}") as OutreachRecord;
+  assert.equal(kept.drafts?.["1"]?.body, savedLetter);
 });

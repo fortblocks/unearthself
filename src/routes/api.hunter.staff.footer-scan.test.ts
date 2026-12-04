@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { registerHooks } from "node:module";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SignJWT } from "jose";
 import { noHookLetter } from "../lib/coco-letter.ts";
 import { HUNTER_OUTREACH_KEY, letterBodyForSend, unsubscribeBlock, unsubscribeUrl } from "../lib/hunter-outreach.ts";
@@ -9,7 +12,20 @@ import type { Company } from "../lib/lead-score.ts";
 import { renderOutreachParts } from "../lib/outreach-rfc822.ts";
 import { redisLockStore } from "../lib/redis-fake.ts";
 import { STAFF_EMAIL } from "../lib/staff.ts";
-import { handleFooterScanRequest } from "./api.hunter.staff.footer-scan.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      const rel = specifier.slice(2).replace(/^\//, "");
+      const file = /\.[a-z]+$/i.test(rel) ? rel : `${rel}.ts`;
+      return nextResolve(pathToFileURL(join(root, "src", file)).href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { handleFooterScanRequest } = await import("./api.hunter.staff.footer-scan.ts");
 
 const SECRET = "s".repeat(32);
 const WRITE = "w".repeat(32);
@@ -278,4 +294,33 @@ test("sending does not cut the letter at the first Christopher Mair", () => {
   assert.equal(rendered.html.includes("Christopher Mair is our guide."), true);
   assert.equal(rendered.text.split("Don't want these emails?").length - 1, 1);
   assert.equal(rendered.text.includes("Kind regards,\nChris"), true);
+});
+
+test("a POST larger than 2 KB is refused and writes nothing", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const link = unsubscribeUrl("C-1113");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const body = `${letter.body}\n\n${unsubscribeBlock(link)}`;
+  await redis.hset(HUNTER_OUTREACH_KEY, {
+    "C-1113": JSON.stringify({ cardId: "C-1113", touches: 0, events: [], drafts: { "1": { subject: "A short note", body } } }),
+  });
+  const writes = redis.hsets();
+  const cookie = await staffCookie();
+  const payload = JSON.stringify({ confirm: true, pad: "x".repeat(2100) });
+  assert.ok(Buffer.byteLength(payload) > 2048);
+  const response = await withStaff(cookie, () =>
+    handleFooterScanRequest(
+      new Request("https://www.unearthself.xyz/api/hunter/staff/footer-scan", {
+        method: "POST",
+        headers: { cookie: `us_desk=${cookie}`, "content-type": "application/json" },
+        body: payload,
+      }),
+    ),
+  );
+  assert.equal(response.status, 413);
+  assert.equal(storedBody(redis, "C-1113"), body);
+  assert.equal(redis.hsets(), writes);
 });

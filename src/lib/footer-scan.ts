@@ -63,21 +63,28 @@ const PROGRAMME_SHORT = "Badlands Bootcamp is an Unearth Self programme.";
 const CONTACT_LINE =
   "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada \u00b7 www.unearthself.xyz \u00b7 chris@badlandsbootcamp.com";
 
-/** Longer lines first so a fragment inside a full line is one span. */
-const FOOTER_MARKER_LINES = [
-  OUTREACH_SOLICITATION_LINE,
-  OUTREACH_EMAIL_ADDRESS,
+type MarkerKind = "solicitation" | "link" | "unsubscribe" | "identity";
+
+type MarkerHit = FooterScanSpan & { kind: MarkerKind };
+
+/** Longer lines first so a fragment inside a full line is one span. One identity line is one kind. */
+const IDENTITY_LINES = [
+  CONTACT_LINE,
   OUTREACH_SENDER_LINE,
   BADLANDS_BUSINESS_LINE,
   PROGRAMME_BY_UNEARTHSELF,
   PROGRAMME_BY_SPACE,
   PROGRAMME_SHORT,
-  CONTACT_LINE,
+  OUTREACH_EMAIL_ADDRESS,
   "RA Hamilton",
   "T0J 0Y3",
 ].sort((left, right) => right.length - left.length);
 
 const UNSUBSCRIBE_LINK = /https:\/\/(?:www\.)?unearthself\.xyz\/u\/[^\s<"']+/gi;
+
+/** The letter close. A footer that follows it is the closing block, even when it is a single marker. */
+const SIGN_OFF =
+  /Kind regards,[ \t\u00a0]*\r?\n[ \t\u00a0]*Chris(?:topher)?(?![ \t\u00a0]*Mair)[ \t\u00a0]*(?:(?:\r?\n[ \t\u00a0]*){1,2}---[ \t\u00a0]*)?/g;
 
 /** GET is always a dry run. POST writes only when the body is { "confirm": true }. */
 export function staffFooterScanMode(method: string, body: unknown): FooterScanMode {
@@ -123,23 +130,26 @@ function covered(spans: FooterScanSpan[], start: number, end: number) {
   return spans.some((span) => start < span.end && end > span.start);
 }
 
-/** A solicitation line, an /u/ link, the address or RA Hamilton line, or the word Unsubscribe. */
-export function footerMarkerSpans(text: string): FooterScanSpan[] {
-  const spans: FooterScanSpan[] = [];
-  for (const marker of FOOTER_MARKER_LINES) {
-    let from = 0;
-    while (from < text.length) {
-      const at = text.indexOf(marker, from);
-      if (at < 0) break;
-      const end = at + marker.length;
-      if (!covered(spans, at, end)) spans.push({ start: at, end, text: text.slice(at, end) });
-      from = at + marker.length;
-    }
+function pushLiteral(spans: MarkerHit[], text: string, marker: string, kind: MarkerKind) {
+  let from = 0;
+  while (from < text.length) {
+    const at = text.indexOf(marker, from);
+    if (at < 0) break;
+    const end = at + marker.length;
+    if (!covered(spans, at, end)) spans.push({ start: at, end, text: text.slice(at, end), kind });
+    from = end;
   }
+}
+
+/** Every footer marker, with its kind. One line on its own is not yet a footer. */
+export function footerMarkerHits(text: string): MarkerHit[] {
+  const spans: MarkerHit[] = [];
+  if (text.includes(OUTREACH_SOLICITATION_LINE)) pushLiteral(spans, text, OUTREACH_SOLICITATION_LINE, "solicitation");
+  for (const line of IDENTITY_LINES) pushLiteral(spans, text, line, "identity");
   for (const match of text.matchAll(UNSUBSCRIBE_LINK)) {
     const at = match.index ?? 0;
     const end = at + match[0].length;
-    if (!covered(spans, at, end)) spans.push({ start: at, end, text: match[0] });
+    if (!covered(spans, at, end)) spans.push({ start: at, end, text: match[0], kind: "link" });
   }
   const lower = text.toLowerCase();
   let from = 0;
@@ -147,16 +157,51 @@ export function footerMarkerSpans(text: string): FooterScanSpan[] {
     const at = lower.indexOf("unsubscribe", from);
     if (at < 0) break;
     const end = at + "unsubscribe".length;
-    if (!covered(spans, at, end)) spans.push({ start: at, end, text: text.slice(at, end) });
+    if (!covered(spans, at, end)) spans.push({ start: at, end, text: text.slice(at, end), kind: "unsubscribe" });
     from = end;
   }
   spans.sort((left, right) => left.start - right.start);
   return spans;
 }
 
-/** The plain refusal, or null when the stored body has no footer marker. */
+/** A solicitation line, an /u/ link, the address or RA Hamilton line, or the word Unsubscribe. */
+export function footerMarkerSpans(text: string): FooterScanSpan[] {
+  return footerMarkerHits(text).map(({ kind: _kind, ...span }) => span);
+}
+
+function signOffEnd(text: string) {
+  let end: number | null = null;
+  SIGN_OFF.lastIndex = 0;
+  for (const match of text.matchAll(SIGN_OFF)) {
+    const at = (match.index ?? 0) + match[0].length;
+    if (end == null || at > end) end = at;
+  }
+  return end;
+}
+
+function htmlFooterResidue(tail: string) {
+  return /<br\b/i.test(tail) || /<a href=/i.test(tail) || tail.includes("Phone: +1 403 823 0506");
+}
+
+/**
+ * A footer, not a mention. Two different marker kinds count.
+ * So does one marker, or raw footer HTML, in the closing part after the sign-off.
+ * One of unsubscribe, the address, the postal code, RA Hamilton, or the /u/ link, in the letter, does not.
+ */
+export function footerIsShaped(text: string) {
+  const hits = footerMarkerHits(text);
+  const kinds = new Set(hits.map((hit) => hit.kind));
+  if (kinds.size >= 2) return true;
+  const closeAt = signOffEnd(text);
+  const tail = closeAt == null ? text : text.slice(closeAt);
+  if (htmlFooterResidue(tail)) return true;
+  if (closeAt == null) return false;
+  return hits.some((hit) => hit.start >= closeAt);
+}
+
+/** The plain refusal, or null when the stored body is not footer-shaped. */
 export function storedFooterReason(body: string) {
-  return footerMarkerSpans(body).length > 0 ? STORED_FOOTER_REASON : null;
+  return footerIsShaped(body) ? STORED_FOOTER_REASON : null;
 }
 
 /** Blank lines that sat against a removed footer. A trailing space on the letter stays. */
@@ -202,7 +247,7 @@ function hitsIn(record: OutreachRecord): Hit[] {
       const before = draft[field];
       if (typeof before !== "string" || before.length === 0) continue;
       const exact = cleanExactFooter(before, link);
-      if (exact.spans.length > 0) {
+      if (exact.spans.length > 0 && !footerIsShaped(exact.cleaned)) {
         found.push({
           cardId: record.cardId,
           touch,
@@ -214,14 +259,14 @@ function hitsIn(record: OutreachRecord): Hit[] {
         });
         continue;
       }
+      if (!footerIsShaped(before)) continue;
       const near = footerMarkerSpans(before);
-      if (near.length === 0) continue;
       found.push({
         cardId: record.cardId,
         touch,
         field,
         kind: "near",
-        spans: near,
+        spans: near.length > 0 ? near : exact.spans,
         cleaned: before,
         before,
       });
