@@ -23,7 +23,9 @@ import {
   sendNowView,
   sentReceipt,
   showingLine,
+  SIZE_UNKNOWN_LABEL,
   sizeColumnVisible,
+  sizeDisplay,
   splitLetterFooter,
   statusSummary,
   toggleChipLabel,
@@ -284,6 +286,10 @@ test("open keys are scoped per list, and small helpers behave", () => {
   assert.notEqual(listOpenKey("morning", "a1"), listOpenKey("all", "a1"));
   assert.equal(sizeColumnVisible([{ sizeBand: "unknown" }, { sizeBand: "unknown" }]), false);
   assert.equal(sizeColumnVisible([{ sizeBand: "unknown" }, { sizeBand: "50-200" }]), true);
+  assert.deepEqual(sizeDisplay("51-200"), { value: "51-200", empty: false });
+  assert.deepEqual(sizeDisplay("unknown"), { value: "—", empty: true });
+  assert.deepEqual(sizeDisplay(""), { value: "—", empty: true });
+  assert.equal(SIZE_UNKNOWN_LABEL, "Size unknown");
   assert.equal(placeLabel({ place: "Calgary, Alberta, Canada", city: "Calgary" }), "Calgary, Alberta");
   assert.equal(placeLabel({ place: "Canada", city: "Elsewhere" }), "Canada");
   assert.equal(placeLabel({ place: "", city: "Red Deer" }), "Red Deer");

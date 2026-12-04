@@ -60,6 +60,8 @@ import {
   formatCount,
   showingLine,
   sizeColumnVisible,
+  sizeDisplay,
+  SIZE_UNKNOWN_LABEL,
   type DeskGroupKind,
   type RowChip,
 } from "@/lib/desk-view";
@@ -1155,6 +1157,7 @@ function CompanyPanel({
 
   const since = company.lastTouch ? daysBetween(today, company.lastTouch) : null;
   const notes = researchNotes(company);
+  const size = sizeDisplay(company.sizeBand);
 
   return (
     <div className="grid gap-6 border-b border-line bg-paper p-4 md:px-6">
@@ -1180,7 +1183,9 @@ function CompanyPanel({
           <h3 className={deskLabelClass}>Company</h3>
           <p className="mt-2 text-sm text-coal">
             {company.org} · {company.place?.trim() || company.city} · {company.industry} ·{" "}
-            {company.sizeBand === "unknown" ? "size not stated" : company.sizeBand}
+            <span className={`font-normal ${size.empty ? "text-muted" : ""}`} aria-label={size.empty ? SIZE_UNKNOWN_LABEL : undefined}>
+              {size.value}
+            </span>
           </p>
           <p className="mt-1 text-sm text-shale">{company.domain}</p>
           {company.sourceUrl ? (

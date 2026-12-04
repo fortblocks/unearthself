@@ -12,6 +12,8 @@ import {
   listOpenKey,
   placeLabel,
   repeatLine,
+  SIZE_UNKNOWN_LABEL,
+  sizeDisplay,
   type DeskGroupKind,
   type RowChip,
 } from "@/lib/desk-view";
@@ -288,7 +290,7 @@ function DeskRow({
 }) {
   const { company } = row;
   const place = placeLabel(company);
-  const size = company.sizeBand && company.sizeBand !== "unknown" ? company.sizeBand : "";
+  const size = sizeDisplay(company.sizeBand);
   const panelId = `${row.id}-panel`;
   return (
     <li className="desk-motion" data-desk-row={chip.kind}>
@@ -324,8 +326,11 @@ function DeskRow({
           {place}
         </span>
         {sizeVisible ? (
-          <span className="hidden text-sm text-shale xl:block" aria-label={size ? undefined : "Size not stated"}>
-            {size || "—"}
+          <span
+            className={`hidden text-sm font-normal xl:block ${size.empty ? "text-muted" : "text-shale"}`}
+            aria-label={size.empty ? SIZE_UNKNOWN_LABEL : undefined}
+          >
+            {size.value}
           </span>
         ) : null}
         <span className="col-start-3 row-start-1 text-right text-sm tabular-nums text-coal sm:col-start-auto sm:row-start-auto">

@@ -210,6 +210,14 @@ export function sizeColumnVisible(rows: ReadonlyArray<{ sizeBand?: string | null
   return rows.some((row) => Boolean(row.sizeBand) && row.sizeBand !== "unknown");
 }
 
+/** Empty size is always an em dash in muted, announced as "Size unknown". */
+export const SIZE_UNKNOWN_LABEL = "Size unknown";
+
+export function sizeDisplay(sizeBand?: string | null): { value: string; empty: boolean } {
+  if (sizeBand && sizeBand !== "unknown") return { value: sizeBand, empty: false };
+  return { value: "—", empty: true };
+}
+
 /** "City, region" when the place has them; otherwise the country, then the desk city (B26). */
 export function placeLabel(company: { place?: string | null; city?: string | null }) {
   const parts = (company.place ?? "")
