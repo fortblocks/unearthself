@@ -110,12 +110,12 @@ export function LeadsFilterBar({
           <Dialog.Portal>
             <Dialog.Overlay className="desk-fade fixed inset-0 z-40 bg-coal/40" />
             <Dialog.Content
-              className="desk-rise fixed inset-x-0 bottom-0 z-50 grid max-h-[85dvh] gap-6 overflow-y-auto border-t border-line bg-paper p-4 sm:inset-x-auto sm:top-0 sm:right-0 sm:bottom-0 sm:max-h-none sm:w-[480px] sm:max-w-full sm:border-t-0 sm:border-l md:p-6"
+              className="desk-rise fixed inset-x-0 bottom-0 z-50 grid max-h-[85dvh] content-start gap-6 overflow-y-auto border-t border-line bg-paper p-4 sm:inset-x-auto sm:top-0 sm:right-0 sm:bottom-0 sm:max-h-none sm:w-[480px] sm:max-w-full sm:border-t-0 sm:border-l md:p-6"
               aria-describedby={undefined}
             >
               <div className="flex items-center justify-between gap-4">
                 <Dialog.Title className={deskLabelClass}>Filters</Dialog.Title>
-                <Dialog.Close className={deskButtonClass("tertiary", "px-3")} aria-label="Close filters">
+                <Dialog.Close className={deskButtonClass("tertiary", "min-h-11 min-w-11 px-3")} aria-label="Close filters">
                   <X size={16} strokeWidth={1.75} aria-hidden="true" />
                 </Dialog.Close>
               </div>
