@@ -7,6 +7,7 @@ import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import { hunterBotsTodayLine } from "./hunter-cap.ts";
 import { HUNTER_RUNS_KEY, hunterRunEntry } from "./hunter-runs.ts";
 import { qualifyingFailures } from "./hunter-outreach.ts";
+import { useMxFetchForTests } from "./hunter-phase.ts";
 import { FALSE_EMAIL_MX_RECHECK_CAP, HUNTER_KEY, appendDoNotContact, enrichUnderApolloCap, readHunterDesk, recheckStoredEmailMx, runHunterBatch, useMxLookupForTests } from "./leads-hunter.ts";
 import { runNightlyCron } from "./hunter-nightly.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
@@ -158,6 +159,7 @@ async function restore(previousFetch: typeof fetch, env: Record<string, string |
   globalThis.fetch = previousFetch;
   useRedisClientForTests(null);
   useMxLookupForTests(null);
+  useMxFetchForTests(null);
   useBuyerJudgeForTests(null);
   delete process.env.HUNTER_COMPANY_SOURCE;
   for (const [key, value] of Object.entries(env)) {
@@ -909,7 +911,7 @@ test("the MX recheck keeps a stored consent record missing from its snapshot and
   useMxLookupForTests(async () => {
     const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     const companies = (current?.companies ?? []).map((company) =>
-      company.id === "C-held" ? { ...company, consent: storedConsent } : company,
+      company.id === "C-held" && company.consent == null ? { ...company, consent: storedConsent } : company,
     );
     await redis.set(LEADS_KEY, { ...emptyBook(), ...current, companies });
     return [{ exchange: "mail.held.test" }];
@@ -936,4 +938,239 @@ test("the MX recheck keeps a stored consent record missing from its snapshot and
   } finally {
     await restore(previousFetch, {});
   }
+});
+
+test("the cron recheck keeps a desk edit, a new email, and a manual true made during the lookup", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  const companies = [
+    heldCard("C-desk", "desk.test"),
+    heldCard("C-moved", "moved.test"),
+    heldCard("C-manual", "manual.test"),
+    { ...heldCard("C-none", "nomail.test"), why: "Before" },
+  ];
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+  let edited = false;
+  useMxLookupForTests(async (host) => {
+    if (!edited) {
+      edited = true;
+      const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+      const next = (current?.companies ?? []).map((company) => {
+        if (company.id === "C-desk") return { ...company, buyerName: "During" };
+        if (company.id === "C-moved") return { ...company, email: "other@moved.test", emailSource: "desk" };
+        if (company.id === "C-manual") return { ...company, emailMx: true, buyerTitle: "Kept" };
+        if (company.id === "C-none") return { ...company, why: "During" };
+        return company;
+      });
+      await redis.set(LEADS_KEY, { ...emptyBook(), companies: next });
+    }
+    if (host === "nomail.test") return [];
+    return [{ exchange: "mail.test" }];
+  });
+  try {
+    const result = await recheckStoredEmailMx();
+    assert.equal(result.checked, 4);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    const desk = stored.get("C-desk");
+    assert.equal(desk?.email, "ada@desk.test");
+    assert.equal(desk?.emailMx, true);
+    assert.equal(desk?.buyerName, "During");
+    const moved = stored.get("C-moved");
+    assert.equal(moved?.email, "other@moved.test");
+    assert.equal(moved?.emailSource, "desk");
+    assert.equal(moved?.emailMx, false);
+    const manual = stored.get("C-manual");
+    assert.equal(manual?.email, "ada@manual.test");
+    assert.equal(manual?.emailMx, true);
+    assert.equal(manual?.buyerTitle, "Kept");
+    const none = stored.get("C-none");
+    assert.equal(none?.email, "");
+    assert.equal(none?.emailMx, false);
+    assert.equal(none?.why, "During");
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
+test("a cron lookup that is unknown or a clean no leaves a mailbox set true during the lookup", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [
+      heldCard("C-unknown", "pathpoint.com"),
+      heldCard("C-none", "nomail.test"),
+    ],
+  });
+  let edited = false;
+  useMxLookupForTests(async (host) => {
+    if (!edited) {
+      edited = true;
+      const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+      const next = (current?.companies ?? []).map((company) => {
+        if (company.id === "C-unknown") return { ...company, emailMx: true, buyerTitle: "Kept" };
+        if (company.id === "C-none") return { ...company, emailMx: true, buyerName: "Kept" };
+        return company;
+      });
+      await redis.set(LEADS_KEY, { ...emptyBook(), companies: next });
+    }
+    if (host === "nomail.test") return [];
+    return timeoutLookup();
+  });
+  try {
+    const result = await recheckStoredEmailMx();
+    assert.equal(result.checked, 2);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    const unknown = stored.get("C-unknown");
+    assert.equal(unknown?.email, "ada@pathpoint.com");
+    assert.equal(unknown?.emailMx, true);
+    assert.equal(unknown?.buyerTitle, "Kept");
+    const none = stored.get("C-none");
+    assert.equal(none?.email, "ada@nomail.test");
+    assert.equal(none?.emailSource, "Apollo");
+    assert.equal(none?.emailMx, true);
+    assert.equal(none?.buyerName, "Kept");
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
+async function enrichHeld(input: {
+  company: Company;
+  lookup: ((host: string) => Promise<{ exchange?: string }[]>) | null;
+  doh?: (url: string) => Promise<Response> | Response;
+}) {
+  const redis = memoryRedis();
+  const previousFetch = globalThis.fetch;
+  const env = { APOLLO_API_KEY: process.env.APOLLO_API_KEY, HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  process.env.APOLLO_API_KEY = "apollo-test-key";
+  install(redis);
+  useMxLookupForTests(input.lookup);
+  useMxFetchForTests(input.doh ? async (url) => input.doh!(url) : null);
+  globalThis.fetch = async (request) => {
+    const url = String(request);
+    if (url.includes("people/match")) {
+      return Response.json({
+        person: {
+          id: "person-1",
+          name: "Ada North",
+          title: "Head of People",
+          email: "ada@held.test",
+          email_status: "verified",
+          organization: { name: "Held Co", primary_domain: "held.test" },
+        },
+      });
+    }
+    if (url.includes("apollo.io")) {
+      return Response.json({ people: [{ id: "person-1", first_name: "Ada", title: "Head of People", has_email: true }] });
+    }
+    return new Response("missing", { status: 404 });
+  };
+  try {
+    const enriched = await enrichUnderApolloCap({
+      companies: [input.company],
+      domains: [input.company.domain],
+      today: "2026-11-19",
+      limit: 4,
+    });
+    return enriched.companies.find((company) => company.id === input.company.id);
+  } finally {
+    await restore(previousFetch, env);
+  }
+}
+
+test("a recorded mailbox is not settled again unless the email or domain changed", async () => {
+  let lookups = 0;
+  const kept = await enrichHeld({
+    lookup: async () => {
+      lookups += 1;
+      return [];
+    },
+    company: {
+      ...heldCard("C-held", "held.test"),
+      emailMx: true,
+      apolloCheckedOn: "2026-11-01",
+      apolloPersonId: "person-1",
+    },
+  });
+  assert.equal(lookups, 0);
+  assert.equal(kept?.email, "ada@held.test");
+  assert.equal(kept?.emailSource, "Apollo");
+  assert.equal(kept?.emailMx, true);
+
+  let changed = 0;
+  const replaced = await enrichHeld({
+    lookup: async () => {
+      changed += 1;
+      return [];
+    },
+    company: {
+      ...heldCard("C-held", "held.test"),
+      email: "",
+      emailSource: "",
+      emailMx: true,
+      buyerName: "",
+      buyerTitle: "",
+      apolloCheckedOn: "",
+      apolloPersonId: "",
+    },
+  });
+  assert.equal(changed, 1);
+  assert.equal(replaced?.email, "");
+  assert.equal(replaced?.emailMx, false);
+});
+
+test("enrich stores a clean DoH no and never stores emailMx false for an unknown lookup", async () => {
+  const blank = {
+    ...heldCard("C-held", "held.test"),
+    email: "",
+    emailSource: "",
+    buyerName: "",
+    buyerTitle: "",
+    apolloCheckedOn: "",
+    apolloPersonId: "",
+  };
+  delete blank.emailMx;
+  const unknownCalls: string[] = [];
+  const unknown = await enrichHeld({
+    lookup: null,
+    doh: async (url) => {
+      unknownCalls.push(url);
+      return Response.json({ Status: 2 });
+    },
+    company: { ...blank },
+  });
+  assert.equal(unknown?.email, "ada@held.test");
+  assert.equal(unknown?.emailMx, undefined);
+  assert.equal(Object.hasOwn(unknown ?? {}, "emailMx"), false);
+  assert.equal(unknownCalls.some((url) => url.startsWith("https://dns.google/resolve?")), true);
+  assert.equal(unknownCalls.some((url) => url.startsWith("https://cloudflare-dns.com/dns-query?")), true);
+
+  const missing = await enrichHeld({
+    lookup: null,
+    doh: async () => Response.json({ Status: 3 }),
+    company: { ...blank, id: "C-nx" },
+  });
+  assert.equal(missing?.email, "");
+  assert.equal(missing?.emailMx, false);
+
+  const nullMx = await enrichHeld({
+    lookup: null,
+    doh: async () => Response.json({ Status: 0, Answer: [{ type: 15, data: "0 ." }] }),
+    company: { ...blank, id: "C-null" },
+  });
+  assert.equal(nullMx?.email, "");
+  assert.equal(nullMx?.emailMx, false);
+
+  const found = await enrichHeld({
+    lookup: null,
+    doh: async () => Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mail.held.test." }] }),
+    company: { ...blank, id: "C-mx" },
+  });
+  assert.equal(found?.email, "ada@held.test");
+  assert.equal(found?.emailSource, "Apollo");
+  assert.equal(found?.emailMx, true);
 });

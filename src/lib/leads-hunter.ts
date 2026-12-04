@@ -50,7 +50,7 @@ import {
 } from "./hunter-cap.ts";
 import { appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
-import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
+import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import {
   asLeadCompany,
   coerceIndustry,
@@ -97,7 +97,12 @@ import {
   alarmWebhookTargets,
   alarmsWithin,
   apolloCaslBasis,
+  assignMailUnit,
   checkEmailMx,
+  mailboxAlreadySettled,
+  mxLookupFetch,
+  resolveMxOverDoh,
+  storedEmailMx,
   chooseSlotIndex,
   dailyFileRoom,
   deliverAlarmWebhooks,
@@ -1157,8 +1162,7 @@ export function useMxLookupForTests(lookup: ((host: string) => Promise<{ exchang
 
 async function lookupMx(host: string) {
   if (mxLookupOverride) return mxLookupOverride(host);
-  const { promises } = await import("node:dns");
-  return promises.resolveMx(host);
+  return resolveMxOverDoh(host, mxLookupFetch());
 }
 
 /** One pass of the 30-minute cron. Above the 49 cards held with a false mailbox and a real email. */
@@ -1175,13 +1179,20 @@ function clearMissingMailbox(company: Company): Company {
   return { ...company, email: "", emailSource: "", emailMx: false, caslStatus: undefined, casl: undefined };
 }
 
-async function settleApolloCompany(company: Company, dnc: DncEntry[], today: string): Promise<Company> {
+async function settleApolloCompany(company: Company, dnc: DncEntry[], today: string, prior?: Company): Promise<Company> {
   if (company.contactSource !== "Apollo" || !company.email) return company;
   if (dncBlocks(dnc, company.domain, company.email, today)) {
-    return { ...company, email: "", emailSource: "", cardFlags: [...(company.cardFlags ?? []), "Do not contact"] };
+    return assignMailUnit(
+      { ...company, cardFlags: [...(company.cardFlags ?? []), "Do not contact"] },
+      { email: "", emailSource: "" },
+    );
   }
+  // A recorded true stays with this email and domain. A changed address is looked up again.
+  if (mailboxAlreadySettled(company, prior)) return { ...company, emailMx: true };
   const mx = await checkEmailMx(company.email, lookupMx);
-  if (mx === "no") return clearMissingMailbox(company);
+  const flag = storedEmailMx(mx);
+  // Unknown is not a missing mailbox, and it never stores emailMx false.
+  if (flag === false) return clearMissingMailbox(company);
   const pulledOn = company.contactRetrievedOn || today;
   const recorded: Company = {
     ...company,
@@ -1189,8 +1200,7 @@ async function settleApolloCompany(company: Company, dnc: DncEntry[], today: str
     caslStatus: "recorded",
     casl: apolloCaslBasis(pulledOn),
   };
-  // A timeout or a temporary DNS failure is unknown. Unknown is not a missing mailbox.
-  if (mx === "yes") return { ...recorded, emailMx: true };
+  if (flag === true) return { ...recorded, emailMx: true };
   return withoutEmailMx(recorded);
 }
 
@@ -1198,28 +1208,30 @@ async function settleApolloCompany(company: Company, dnc: DncEntry[], today: str
  * Cards stored with emailMx false and a non-blank email were an unknown lookup written as false.
  * Check each once. Yes stores true. Unknown drops the flag. A confirmed no clears the email.
  * Stops at the cap and when the run clock is out. A later cron continues the rest.
+ * Lookups finish before the lock. The write re-reads the book and patches a card only when
+ * its email still matches the one that was looked up and emailMx is still false.
  */
 export async function recheckStoredEmailMx(input: { cap?: number; stopped?: () => boolean } = {}) {
   const cap = input.cap ?? FALSE_EMAIL_MX_RECHECK_CAP;
   const stopped = input.stopped ?? (() => false);
   const loaded = await loadBook();
   if (loaded.storage !== "redis") return { checked: 0 };
-  let checked = 0;
-  const companies: Company[] = [];
+  const patches: EmailMxPatch[] = [];
   for (const company of loaded.book.companies) {
     const held = company.emailMx === false && company.email.trim() !== "";
-    if (!held || checked >= cap || stopped()) {
-      companies.push(company);
-      continue;
-    }
-    checked += 1;
-    const mx = await checkEmailMx(company.email, lookupMx);
-    if (mx === "no") companies.push(clearMissingMailbox(company));
-    else if (mx === "yes") companies.push({ ...company, emailMx: true });
-    else companies.push(withoutEmailMx(company));
+    if (!held || patches.length >= cap || stopped()) continue;
+    const email = company.email;
+    const flag = storedEmailMx(await checkEmailMx(email, lookupMx));
+    const apply =
+      flag === false
+        ? (current: Company) => clearMissingMailbox(current)
+        : flag === true
+          ? (current: Company) => ({ ...current, emailMx: true })
+          : (current: Company) => withoutEmailMx(current);
+    patches.push({ id: company.id, email, apply });
   }
-  if (checked > 0) await saveBook({ ...loaded.book, companies });
-  return { checked };
+  if (patches.length > 0) await commitEmailMxPatches(patches);
+  return { checked: patches.length };
 }
 
 function revealsOn(state: HunterState, today: string) {
@@ -1419,10 +1431,11 @@ export async function enrichUnderApolloCap(input: {
       return judged.ok ? { ok: true, judgment: judged.judgment, fit: judged.fit ?? null } : { ok: false };
     },
   });
+  const priorById = new Map(input.companies.map((company) => [company.id, company]));
   result.companies = await Promise.all(
     result.companies.map((company) => {
       if (input.timeLeft && input.timeLeft() < 1_000) return company;
-      return settleApolloCompany(company, dnc, input.today);
+      return settleApolloCompany(company, dnc, input.today, priorById.get(company.id));
     }),
   );
   if (result.reveals > 0) {
@@ -2421,9 +2434,9 @@ export async function runHunterBatch(
             ready.push(stamped);
             break;
           }
-          const mx = await checkEmailMx(stamped.email, lookupMx);
-          if (mx === "yes") mxYes.add(normalizeDomain(stamped.domain));
-          if (mx === "no") {
+          const mx = storedEmailMx(await checkEmailMx(stamped.email, lookupMx));
+          if (mx === true) mxYes.add(normalizeDomain(stamped.domain));
+          if (mx === false) {
             addDrop(funnel, "no-mx");
             ready.push({ ...stamped, email: "", emailSource: "" });
             continue;

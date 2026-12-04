@@ -8,7 +8,7 @@
 import { HUNTER_PHASE_ONE_COUNTRIES } from "../data/hunter-profile.ts";
 import { buyerCheckInput, isClearBuyer, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
 import { assignEnrichment, hasBuyerContact } from "./hunter-cap.ts";
-import { BUYER_ROLE_TITLES, apolloCaslBasis, retryDelayMs } from "./hunter-phase.ts";
+import { BUYER_ROLE_TITLES, apolloCaslBasis, assignMailUnit, retryDelayMs } from "./hunter-phase.ts";
 import { apolloFieldSources, coerceSize, normalizeDomain, scoreCompany, type Company } from "./lead-score.ts";
 
 export const APOLLO_DAILY_CREDIT_CAP_DEFAULT = 48;
@@ -395,7 +395,10 @@ export function applyApolloContact(company: Company, person: ApolloReveal | null
       }),
     },
   };
-  return assignEnrichment(next, today);
+  // A new address does not keep the previous address's mailbox mark.
+  const sameAddress = company.email.trim().toLowerCase() === usableEmail;
+  const addressed = sameAddress ? next : assignMailUnit(next, { email: next.email, emailSource: next.emailSource });
+  return assignEnrichment(addressed, today);
 }
 
 async function readJson(response: Response, key: string) {

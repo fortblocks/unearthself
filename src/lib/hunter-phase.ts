@@ -4,6 +4,7 @@
  * what may be filed, and what Rex sees.
  */
 
+import { domainToASCII } from "node:url";
 import { daysBetween, normalizeDomain, type CardHook, type LeadConsent } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { readXaiUsage, XAI_USD_TICKS } from "./xai-search.ts";
@@ -849,12 +850,18 @@ export function caslBasis(page: string, email: string, title: string, sourceUrl:
   };
 }
 
+/** A null MX (RFC 7505) is ".". It does not accept mail. */
+export function mxExchangeDelivers(exchange: string | undefined) {
+  const host = (exchange ?? "").trim().toLowerCase().replace(/\.+$/, "");
+  return host.length > 0;
+}
+
 export async function domainHasMx(domain: string, lookup: (host: string) => Promise<{ exchange?: string }[]>) {
   const host = normalizeDomain(domain);
   if (!host || host.endsWith(".example")) return false;
   try {
     const records = await lookup(host);
-    return records.some((record) => Boolean(record.exchange?.trim()));
+    return records.some((record) => mxExchangeDelivers(record.exchange));
   } catch {
     return false;
   }
@@ -867,14 +874,19 @@ export async function emailDomainHasMx(email: string, lookup: (host: string) => 
 
 export type MxStatus = "yes" | "no" | "unknown";
 
-/** A timeout or a temporary DNS failure is unknown, not a missing mailbox. */
-export function mxFailureStatus(error: unknown): "no" | "unknown" {
-  const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
-  const message = error instanceof Error ? `${error.name} ${error.message}` : "";
-  if (/ETIMEOUT|ESERVFAIL|EAI_AGAIN|EAGAIN|ENETUNREACH|ECONNRESET|SERVFAIL|Timeout|timed out/i.test(`${code} ${message}`)) {
-    return "unknown";
-  }
-  return "no";
+/**
+ * A lookup that throws is unknown. ENODATA, ENOTFOUND, a timeout, SERVFAIL, and every other
+ * error are unknown. A missing mailbox is a clean DNS answer, not an error.
+ */
+export function mxFailureStatus(_error: unknown): "no" | "unknown" {
+  return "unknown";
+}
+
+/** What may be stored. Unknown is omitted and is never false. */
+export function storedEmailMx(status: MxStatus): boolean | undefined {
+  if (status === "yes") return true;
+  if (status === "no") return false;
+  return undefined;
 }
 
 export async function checkEmailMx(email: string, lookup: (host: string) => Promise<{ exchange?: string }[]>): Promise<MxStatus> {
@@ -883,10 +895,160 @@ export async function checkEmailMx(email: string, lookup: (host: string) => Prom
   if (host.endsWith(".example") || host === "example.com") return "no";
   try {
     const records = await lookup(host);
-    return records.some((record) => Boolean(record.exchange?.trim())) ? "yes" : "no";
+    return records.some((record) => mxExchangeDelivers(record.exchange)) ? "yes" : "no";
   } catch (error) {
     return mxFailureStatus(error);
   }
+}
+
+export type MxFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+const MX_DOH_TIMEOUT_MS = 4_000;
+
+export function mxDohRequest(host: string, vendor: "google" | "cloudflare") {
+  const name = encodeURIComponent(host);
+  if (vendor === "google") {
+    return {
+      url: `https://dns.google/resolve?name=${name}&type=MX`,
+      headers: { accept: "application/dns-json" },
+    };
+  }
+  return {
+    url: `https://cloudflare-dns.com/dns-query?name=${name}&type=MX`,
+    headers: { accept: "application/dns-json" },
+  };
+}
+
+export type DohMxRead =
+  | { status: "yes"; records: { exchange: string }[] }
+  | { status: "no" }
+  | { status: "unusable" };
+
+function parseMxRdata(data: string) {
+  const match = data.trim().match(/^(\d+)\s+(\S+)$/);
+  return match?.[2] ?? null;
+}
+
+/** Status 0 with no MX, Status 3, and a null MX are no. Anything else that is not a real MX is unusable. */
+export function readDohMx(body: unknown): DohMxRead {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { status: "unusable" };
+  const record = body as { Status?: unknown; TC?: unknown; Answer?: unknown };
+  if (typeof record.Status !== "number" || !Number.isInteger(record.Status)) return { status: "unusable" };
+  if (record.Status === 3) return { status: "no" };
+  if (record.Status !== 0) return { status: "unusable" };
+  if (record.Answer == null) return record.TC === true ? { status: "unusable" } : { status: "no" };
+  if (!Array.isArray(record.Answer)) return { status: "unusable" };
+  const exchanges: string[] = [];
+  let sawMx = false;
+  let sawNull = false;
+  let sawBroken = false;
+  for (const row of record.Answer) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as { type?: unknown; data?: unknown };
+    if (item.type !== 15) continue;
+    sawMx = true;
+    if (typeof item.data !== "string") {
+      sawBroken = true;
+      continue;
+    }
+    const exchange = parseMxRdata(item.data);
+    if (exchange == null) {
+      sawBroken = true;
+      continue;
+    }
+    if (mxExchangeDelivers(exchange)) exchanges.push(exchange.replace(/\.+$/, "").toLowerCase());
+    else sawNull = true;
+  }
+  if (exchanges.length > 0) return { status: "yes", records: exchanges.map((exchange) => ({ exchange })) };
+  if (record.TC === true || sawBroken) return { status: "unusable" };
+  if (!sawMx || sawNull) return { status: "no" };
+  return { status: "no" };
+}
+
+/** A dotted hostname. domainToASCII truncates at / ? # \ and that leftover must not be queried. */
+const MX_HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Punycode host for a DoH query. An empty conversion, a truncated host, or a bad shape is not a domain. */
+export function mxDohHost(host: string): string | null {
+  const trimmed = host.trim();
+  if (!trimmed || /[/?#\\%\s\u0000-\u001f]/.test(trimmed)) return null;
+  try {
+    const ascii = domainToASCII(trimmed);
+    if (!ascii || !MX_HOSTNAME.test(ascii)) return null;
+    return ascii;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Google DoH, then Cloudflare when Google does not answer cleanly.
+ * A clean yes or no is returned. Both failing throws, which checkEmailMx stores as unknown.
+ * A host that does not convert to ASCII throws before either request, so it stays unknown.
+ */
+export async function resolveMxOverDoh(host: string, fetchImpl: MxFetch): Promise<{ exchange?: string }[]> {
+  const name = mxDohHost(host);
+  if (!name) {
+    const error = new Error("MX host was not a domain");
+    (error as { code?: string }).code = "EMXUNKNOWN";
+    throw error;
+  }
+  for (const vendor of ["google", "cloudflare"] as const) {
+    const request = mxDohRequest(name, vendor);
+    try {
+      const response = await fetchImpl(request.url, {
+        method: "GET",
+        headers: request.headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(MX_DOH_TIMEOUT_MS),
+      });
+      if (!response.ok) continue;
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        continue;
+      }
+      const read = readDohMx(body);
+      if (read.status === "unusable") continue;
+      if (read.status === "no") return [];
+      return read.records;
+    } catch {
+      continue;
+    }
+  }
+  const error = new Error("MX lookup did not finish");
+  (error as { code?: string }).code = "EMXUNKNOWN";
+  throw error;
+}
+
+let mxFetchOverride: MxFetch | null = null;
+
+/** Tests pass a fake fetch. Production leaves this unset and uses the platform fetch. */
+export function useMxFetchForTests(fetchImpl: MxFetch | null) {
+  mxFetchOverride = fetchImpl;
+}
+
+export function mxLookupFetch(): MxFetch {
+  return mxFetchOverride ?? globalThis.fetch;
+}
+
+/**
+ * The card already has a mailbox mark for this email and domain.
+ * A different email or domain is settled again. Unknown is not a reason to clear a true.
+ */
+export function mailboxAlreadySettled(
+  company: { email?: string; domain?: string; emailMx?: boolean },
+  prior: { email?: string; domain?: string; emailMx?: boolean } | undefined,
+): boolean {
+  const email = (value?: string) => (value ?? "").trim().toLowerCase();
+  const same =
+    prior != null &&
+    email(company.email) === email(prior.email) &&
+    normalizeDomain(company.domain ?? "") === normalizeDomain(prior.domain ?? "");
+  if (company.emailMx === true && (prior == null || same)) return true;
+  if (prior?.emailMx === true && same) return true;
+  return false;
 }
 
 export function makeLineage(input: {
@@ -940,6 +1102,61 @@ function blankField(value: unknown) {
   return !String(value ?? "").trim();
 }
 
+const MAIL_UNIT_KEYS = ["email", "emailSource", "emailMx"] as const;
+
+/** Copy the mail fields that are present and drop a flag the source does not have. */
+export function assignMailUnit<T extends object>(target: T, source: object): T {
+  const next = { ...target } as Record<string, unknown>;
+  const from = source as Record<string, unknown>;
+  for (const key of MAIL_UNIT_KEYS) {
+    if (Object.hasOwn(from, key)) next[key] = from[key];
+    else delete next[key];
+  }
+  return next as T;
+}
+
+function normMail(value: unknown) {
+  return String(value ?? "").trim().toLowerCase();
+}
+
+function copyOwn(target: Record<string, unknown>, source: object, key: string) {
+  const from = source as Record<string, unknown>;
+  if (Object.hasOwn(from, key)) target[key] = from[key];
+  else delete target[key];
+}
+
+/**
+ * email, emailSource, and emailMx move together.
+ * A flag from a cleared or different address is not applied to the email that was kept.
+ * A true for the same address is kept, including one the desk already recorded.
+ */
+export function alignMailUnit<T extends object>(hunted: T, current: T, next: T): T {
+  const record = { ...next } as Record<string, unknown>;
+  const kept = normMail(record.email);
+  const hunterEmail = normMail((hunted as Record<string, unknown>).email);
+  const deskEmail = normMail((current as Record<string, unknown>).email);
+  const hunterHasFlag = Object.hasOwn(hunted, "emailMx");
+  const hunterFlag = hunterHasFlag ? (hunted as Record<string, unknown>).emailMx : undefined;
+  const deskFlag = Object.hasOwn(current, "emailMx") ? (current as Record<string, unknown>).emailMx : undefined;
+
+  if (kept !== hunterEmail) {
+    if (kept === deskEmail) {
+      copyOwn(record, current, "emailSource");
+      copyOwn(record, current, "emailMx");
+    }
+    return record as T;
+  }
+  if (deskFlag === true && kept === deskEmail) {
+    record.emailMx = true;
+    return record as T;
+  }
+  if (hunterFlag === true) record.emailMx = true;
+  else if (hunterFlag === false) record.emailMx = false;
+  else delete record.emailMx;
+  if (kept !== deskEmail) copyOwn(record, hunted, "emailSource");
+  return record as T;
+}
+
 /** Keep a desk edit made while Hunter was running, and keep cards Hunter filed. */
 export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunter: T[], fresh: T[]): T[] {
   const startBy = new Map(start.map((company) => [company.id, company]));
@@ -962,12 +1179,13 @@ export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunte
         if (BUYER_FILL.has(key) && blankField(current[field]) && !blankField(hunted[field])) continue;
         created[field] = current[field];
       }
-      merged.push(created);
+      merged.push(alignMailUnit(hunted, current, created));
       continue;
     }
     const next = { ...current };
     for (const key of Object.keys(hunted) as (keyof T)[]) {
       if (DESK_FIELDS.includes(key as (typeof DESK_FIELDS)[number])) continue;
+      if ((key as string) === "emailMx") continue;
       if (hunted[key] !== started[key]) next[key] = hunted[key];
     }
     for (const key of DESK_FIELDS) {
@@ -978,7 +1196,7 @@ export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunte
       const field = key as keyof T;
       if (blankField(current[field]) && blankField(started[field]) && !blankField(hunted[field])) next[field] = hunted[field];
     }
-    merged.push(next);
+    merged.push(alignMailUnit(hunted, current, next));
   }
   for (const hunted of hunter) {
     if (!seen.has(hunted.id)) merged.unshift(hunted);

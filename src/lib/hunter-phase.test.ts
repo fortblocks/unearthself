@@ -34,9 +34,19 @@ import {
   dailyFileRoom,
   deliverAlarmWebhooks,
   dncBlocks,
+  alignMailUnit,
   checkEmailMx,
+  mxDohHost,
   doNotContactKey,
   emailDomainHasMx,
+  mailboxAlreadySettled,
+  mergeHunterCompanies,
+  mxDohRequest,
+  mxExchangeDelivers,
+  mxFailureStatus,
+  readDohMx,
+  resolveMxOverDoh,
+  storedEmailMx,
   emptyFunnel,
   heartbeatLate,
   hookFreshness,
@@ -421,6 +431,201 @@ test("facts, CASL, and MX stay on the card without probing a mailbox", async () 
     throw error;
   });
   assert.equal(unknown, "unknown");
+  const enodata = Object.assign(new Error("queryMx ENODATA"), { code: "ENODATA" });
+  const enotfound = Object.assign(new Error("queryMx ENOTFOUND"), { code: "ENOTFOUND" });
+  assert.equal(mxFailureStatus(enodata), "unknown");
+  assert.equal(mxFailureStatus(enotfound), "unknown");
+  assert.equal(mxFailureStatus(new Error("socket hang up")), "unknown");
+  assert.equal(await checkEmailMx("ada@loopio.com", async () => {
+    throw enodata;
+  }), "unknown");
+  assert.equal(await checkEmailMx("ada@pathpoint.com", async () => {
+    throw enotfound;
+  }), "unknown");
+  assert.equal(storedEmailMx("unknown"), undefined);
+  assert.equal(storedEmailMx("unknown") === false, false);
+  assert.equal(storedEmailMx("yes"), true);
+  assert.equal(storedEmailMx("no"), false);
+  assert.equal(await checkEmailMx("ada@loopio.com", async () => [{ exchange: "." }]), "no");
+  assert.equal(await checkEmailMx("ada@loopio.com", async () => [{ exchange: "mail.loopio.com" }]), "yes");
+  assert.equal(mxExchangeDelivers("."), false);
+  assert.equal(mxExchangeDelivers("mail.loopio.com."), true);
+});
+
+test("DNS-over-HTTPS counts only a clean no, and every other result stays unknown", async () => {
+  const mx = { Status: 0, Answer: [{ type: 15, data: "10 mail.loopio.com." }] };
+  assert.equal(readDohMx(mx).status, "yes");
+  assert.equal(readDohMx({ Status: 0 }).status, "no");
+  assert.equal(readDohMx({ Status: 0, Answer: [] }).status, "no");
+  assert.equal(readDohMx({ Status: 0, Answer: [{ type: 5, data: "loopio.com." }] }).status, "no");
+  assert.equal(readDohMx({ Status: 3 }).status, "no");
+  assert.equal(readDohMx({ Status: 0, Answer: [{ type: 15, data: "0 ." }] }).status, "no");
+  assert.equal(readDohMx({ Status: 2 }).status, "unusable");
+  assert.equal(readDohMx({ Status: 5 }).status, "unusable");
+  assert.equal(readDohMx({ Status: "0" }).status, "unusable");
+  assert.deepEqual(mxDohRequest("loopio.com", "google"), {
+    url: "https://dns.google/resolve?name=loopio.com&type=MX",
+    headers: { accept: "application/dns-json" },
+  });
+  assert.equal(mxDohRequest("pathpoint.com", "cloudflare").url, "https://cloudflare-dns.com/dns-query?name=pathpoint.com&type=MX");
+
+  async function lookup(fetchImpl: (url: string) => Promise<Response> | Response) {
+    const urls: string[] = [];
+    try {
+      const records = await resolveMxOverDoh("loopio.com", async (url) => {
+        urls.push(url);
+        return fetchImpl(url);
+      });
+      return { urls, records, failed: false as const };
+    } catch (error) {
+      return { urls, records: [], failed: true as const, code: (error as { code?: string }).code };
+    }
+  }
+
+  const found = await lookup(async () => Response.json(mx));
+  assert.equal(found.failed, false);
+  assert.deepEqual(found.records, [{ exchange: "mail.loopio.com" }]);
+  assert.equal(found.urls.length, 1);
+  assert.match(found.urls[0] ?? "", /^https:\/\/dns\.google\/resolve\?/);
+
+  const empty = await lookup(async () => Response.json({ Status: 0 }));
+  assert.deepEqual(empty.records, []);
+  assert.equal(empty.urls.length, 1);
+
+  const nx = await lookup(async () => Response.json({ Status: 3 }));
+  assert.deepEqual(nx.records, []);
+  assert.equal(nx.urls.length, 1);
+
+  const nullMx = await lookup(async () => Response.json({ Status: 0, Answer: [{ type: 15, data: "0 ." }] }));
+  assert.deepEqual(nullMx.records, []);
+  assert.equal(nullMx.urls.length, 1);
+
+  const servfail = await lookup(async () => Response.json({ Status: 2 }));
+  assert.equal(servfail.failed, true);
+  assert.equal(servfail.code, "EMXUNKNOWN");
+  assert.equal(servfail.urls.length, 2);
+  assert.match(servfail.urls[1] ?? "", /^https:\/\/cloudflare-dns\.com\/dns-query\?/);
+  assert.equal(await checkEmailMx("ada@loopio.com", async () => {
+    await resolveMxOverDoh("loopio.com", async () => Response.json({ Status: 2 }));
+    return [];
+  }), "unknown");
+
+  const http = await lookup(async () => new Response("nope", { status: 500 }));
+  assert.equal(http.failed, true);
+  assert.equal(http.urls.length, 2);
+
+  const badJson = await lookup(async () => new Response("not-json", { status: 200 }));
+  assert.equal(badJson.failed, true);
+  assert.equal(badJson.urls.length, 2);
+
+  const timedOut = await lookup(async () => {
+    throw Object.assign(new Error("timed out"), { name: "TimeoutError", code: "ETIMEOUT" });
+  });
+  assert.equal(timedOut.failed, true);
+  assert.equal(timedOut.urls.length, 2);
+  assert.equal(storedEmailMx(await checkEmailMx("ada@loopio.com", async () => {
+    throw Object.assign(new Error("timed out"), { code: "ETIMEOUT" });
+  })), undefined);
+
+  const fallback = await lookup(async (url) => {
+    if (url.includes("dns.google")) return new Response("down", { status: 503 });
+    return Response.json({ Status: 0, Answer: [{ type: 15, data: "5 mx.pathpoint.com." }] });
+  });
+  assert.equal(fallback.failed, false);
+  assert.deepEqual(fallback.records, [{ exchange: "mx.pathpoint.com" }]);
+  assert.equal(fallback.urls.length, 2);
+});
+
+test("a host that does not convert to ASCII stays unknown and is not queried", async () => {
+  assert.equal(mxDohHost("loopio.com"), "loopio.com");
+  assert.equal(mxDohHost("bücher.de"), "xn--bcher-kva.de");
+  assert.equal(mxDohHost("exa mple.com"), null);
+  assert.equal(mxDohHost(""), null);
+  for (const host of ["a/b.com", "a?b.com", "a#b.com", "a\\b.com", "a%b.com", "a.com/x"]) {
+    assert.equal(mxDohHost(host), null);
+  }
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mail.loopio.com." }] });
+  };
+  await assert.rejects(resolveMxOverDoh("exa mple.com", fetchImpl), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "EMXUNKNOWN");
+    return true;
+  });
+  assert.equal(calls, 0);
+  assert.equal(await checkEmailMx("ada@exa mple.com", (host) => resolveMxOverDoh(host, fetchImpl)), "unknown");
+  assert.equal(await checkEmailMx("a@a/b.com", (host) => resolveMxOverDoh(host, fetchImpl)), "unknown");
+  assert.equal(storedEmailMx("unknown"), undefined);
+  assert.equal(storedEmailMx(await checkEmailMx("ada@exa mple.com", (host) => resolveMxOverDoh(host, fetchImpl))), undefined);
+  assert.equal(calls, 0);
+  const urls: string[] = [];
+  const found = await resolveMxOverDoh("bücher.de", async (url) => {
+    urls.push(url);
+    return Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mail.example." }] });
+  });
+  assert.deepEqual(found, [{ exchange: "mail.example" }]);
+  assert.match(urls[0] ?? "", /name=xn--bcher-kva\.de/);
+});
+
+test("email, its source, and its mailbox mark stay one unit", () => {
+  type MailRow = { id: string; email: string; emailSource: string; review: string; emailMx?: boolean };
+  const start: MailRow[] = [{ id: "c", email: "ada@loopio.com", emailSource: "Apollo", review: "unreviewed" }];
+  const hunterFalse: MailRow[] = [{ id: "c", email: "", emailSource: "", emailMx: false, review: "unreviewed" }];
+  const fresh: MailRow[] = [{ id: "c", email: "ada@loopio.com", emailSource: "Apollo", review: "unreviewed" }];
+  const kept = mergeHunterCompanies(start, hunterFalse, fresh);
+  assert.equal(kept[0]?.email, "ada@loopio.com");
+  assert.equal(kept[0]?.emailSource, "Apollo");
+  assert.equal(kept[0]?.emailMx, undefined);
+  assert.equal(Object.hasOwn(kept[0] ?? {}, "emailMx"), false);
+
+  const manual = mergeHunterCompanies(
+    [{ id: "c", email: "ada@loopio.com", emailSource: "Apollo", emailMx: true }],
+    [{ id: "c", email: "ada@loopio.com", emailSource: "Apollo", emailMx: false }],
+    [{ id: "c", email: "ada@loopio.com", emailSource: "Apollo", emailMx: true }],
+  );
+  assert.equal(manual[0]?.email, "ada@loopio.com");
+  assert.equal(manual[0]?.emailMx, true);
+
+  const filled = mergeHunterCompanies(
+    [{ id: "c", email: "", emailSource: "" }],
+    [{ id: "c", email: "ada@pathpoint.com", emailSource: "Apollo", emailMx: true }],
+    [{ id: "c", email: "", emailSource: "" }],
+  );
+  assert.equal(filled[0]?.email, "ada@pathpoint.com");
+  assert.equal(filled[0]?.emailSource, "Apollo");
+  assert.equal(filled[0]?.emailMx, true);
+
+  const sameAddressNo = mergeHunterCompanies(
+    [{ id: "c", email: "", emailSource: "" }],
+    [{ id: "c", email: "", emailSource: "", emailMx: false }],
+    [{ id: "c", email: "", emailSource: "" }],
+  );
+  assert.equal(sameAddressNo[0]?.email, "");
+  assert.equal(sameAddressNo[0]?.emailMx, false);
+
+  const recorded = alignMailUnit(
+    { email: "ada@loopio.com", emailSource: "Apollo", emailMx: true },
+    { email: "ada@loopio.com", emailSource: "Apollo" },
+    { email: "ada@loopio.com", emailSource: "Apollo" },
+  );
+  assert.equal(recorded.emailMx, true);
+  assert.equal(mailboxAlreadySettled(
+    { email: "ada@loopio.com", domain: "loopio.com", emailMx: true },
+    { email: "ada@loopio.com", domain: "loopio.com", emailMx: true },
+  ), true);
+  assert.equal(mailboxAlreadySettled(
+    { email: "ada@other.com", domain: "loopio.com", emailMx: true },
+    { email: "ada@loopio.com", domain: "loopio.com", emailMx: true },
+  ), false);
+  assert.equal(mailboxAlreadySettled(
+    { email: "ada@loopio.com", domain: "other.com", emailMx: true },
+    { email: "ada@loopio.com", domain: "loopio.com", emailMx: true },
+  ), false);
+  assert.equal(mailboxAlreadySettled(
+    { email: "ada@loopio.com", domain: "loopio.com", emailMx: false },
+    { email: "ada@loopio.com", domain: "loopio.com", emailMx: false },
+  ), false);
 });
 
 test("unreviewed cards expire, and method rates wait for enough reviews", () => {
