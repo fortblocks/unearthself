@@ -6,10 +6,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   BULK_ALREADY_SENT,
   BULK_CANCEL_BUTTON,
+  BULK_CLOSE_BUTTON,
   BULK_CONFIRM_BUTTON,
   BULK_CONFIRM_TITLE,
   BULK_CONSENT_LINE,
+  BULK_NOTHING_LINE,
   bulkConfirmCount,
+  bulkConfirmSelection,
+  decideBulkSendClick,
+  bulkLeftOutLine,
   BULK_NO_LETTER,
   BULK_SELECT_ALL,
   BULK_UNCHECKED,
@@ -19,10 +24,13 @@ import {
   bulkSendChoice,
   bulkSendableIds,
   bulkToAddress,
+  selectedSendableIds,
   sendAllLabel,
+  splitBulkConsent,
   toggleBulkSelectAll,
   type BulkCard,
 } from "./desk-bulk-select.ts";
+import { consentSendRefusal } from "./lead-consent.ts";
 
 function card(partial: Partial<BulkCard> & { id: string }): BulkCard {
   return {
@@ -34,6 +42,9 @@ function card(partial: Partial<BulkCard> & { id: string }): BulkCard {
     touch: partial.touch === undefined ? 1 : partial.touch,
     subject: partial.subject ?? "A different room",
     body: partial.body ?? "Ada, the leadership offsite is the reason for this note.",
+    place: partial.place === undefined ? "Denver, Colorado, United States" : partial.place,
+    city: partial.city === undefined ? "Denver" : partial.city,
+    consent: partial.consent === undefined ? { country: "United States", state: "Colorado" } : partial.consent,
   };
 }
 
@@ -48,11 +59,16 @@ test("select all picks only checked letters that are not already sent", () => {
   const drafted = card({ id: "drafted", cocoDraft: "drafted" });
   const sent = card({ id: "sent", touch: null });
   const blank = card({ id: "blank", subject: "  ", body: "" });
-  const rows = [pending, ready, sent, drafted, blank, follow];
+  const gap = card({ id: "gap", org: "Gap Co", consent: null });
+  const rows = [pending, ready, sent, drafted, blank, follow, gap];
   assert.equal(bulkSendChoice(pending).reason, BULK_UNCHECKED);
   assert.equal(bulkSendChoice(sent).reason, BULK_ALREADY_SENT);
   assert.equal(bulkSendChoice(blank).reason, BULK_NO_LETTER);
   assert.equal(bulkSendChoice(ready).sendable, true);
+  assert.equal(consentSendRefusal(gap), "Missing: state");
+  assert.equal(bulkSendChoice(gap).sendable, false);
+  assert.equal(bulkSendChoice(gap).reason, "Missing: state");
+  assert.equal(bulkSendChoice(card({ id: "unchecked-gap", cocoDraft: "pending", consent: null })).reason, BULK_UNCHECKED);
   assert.deepEqual(bulkSendableIds(rows), ["ready", "follow"]);
 
   const sendable = bulkSendableIds(rows);
@@ -143,7 +159,10 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(ready, /data-bulk-count="2"/);
   assert.equal(BULK_CONSENT_LINE, "Every card has a complete consent record.");
   assert.equal(ready.includes(BULK_CONSENT_LINE), true);
+  assert.equal(ready.includes("Will send ("), false);
+  assert.equal(ready.includes("Left out ("), false);
   assert.equal(ready.includes("consent sheet"), false);
+  assert.match(ready, /id="lead-select-all"[^>]*disabled/);
   assert.match(ready, /To Ada North &lt;ada@northwind\.example&gt;/);
   assert.match(ready, /ada@northwind\.example/);
   assert.match(ready, /bea@northwind\.example/);
@@ -182,6 +201,21 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(open, /aria-label="Select Northwind"/);
   assert.match(open, /data-bulk-sendable="true"/);
   assert.match(open, /checked/);
+
+  const held = renderToStaticMarkup(
+    createElement(LeadBulkCheckbox, {
+      id: "ready",
+      org: "Northwind",
+      sendable: true,
+      reason: "",
+      checked: true,
+      locked: true,
+      onToggle: () => undefined,
+    }),
+  );
+  assert.match(held, /disabled/);
+  assert.match(held, /checked/);
+  assert.match(held, /data-bulk-locked="true"/);
 });
 
 test("Send All is reached through a client-safe server function", () => {
@@ -226,4 +260,200 @@ test("Send All is reached through a client-safe server function", () => {
   assert.equal(leads.includes("sendOutreachNow"), false);
   assert.equal(leads.includes("sendOutreachCurrent"), false);
   assert.match(leads, /id="lead-send-all"|LeadBulkBar/);
+  assert.match(leads, /bulkConfirmSelection/);
+  assert.match(leads, /split\.passIds/);
+  assert.equal(
+    view.includes("This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now."),
+    true,
+  );
+});
+
+test("Send these sends only the confirm snapshot that still passes", () => {
+  const alpha = card({ id: "A", org: "A Co" });
+  const beta = card({ id: "B", org: "B Co" });
+  const kept = decideBulkSendClick(["A"], [alpha, beta]);
+  assert.equal(kept.send, true);
+  if (kept.send) assert.deepEqual(kept.ids, ["A"]);
+
+  const lostAlpha = card({ id: "A", org: "A Co", consent: null });
+  const revised = decideBulkSendClick(["A", "B"], [lostAlpha, beta]);
+  assert.equal(revised.send, false);
+  if (!revised.send) {
+    assert.equal(revised.split.nothingToSend, false);
+    assert.deepEqual(revised.split.passIds, ["B"]);
+    assert.deepEqual(
+      revised.split.leftOut.map((item) => item.id),
+      ["A"],
+    );
+    assert.equal(revised.split.k, 1);
+    assert.equal(revised.split.n, 2);
+    assert.equal(revised.split.line, "1 of 2 left out for missing consent.");
+  }
+
+  const lostBeta = card({ id: "B", org: "B Co", consent: null });
+  const none = decideBulkSendClick(["A", "B"], [lostAlpha, lostBeta]);
+  assert.equal(none.send, false);
+  if (!none.send) {
+    assert.equal(none.split.nothingToSend, true);
+    assert.deepEqual(none.split.passIds, []);
+    assert.equal(none.split.line, BULK_NOTHING_LINE);
+  }
+});
+
+test("Send All counts only selected sendable cards", () => {
+  const ready = card({ id: "ready" });
+  const gap = card({ id: "gap", consent: null });
+  const counted = selectedSendableIds(bulkSendableIds([ready, gap]), new Set(["ready", "gap"]));
+  assert.deepEqual(counted, ["ready"]);
+  assert.equal(sendAllLabel(counted.length), "Send All (1)");
+});
+
+test("an empty selection is not a send", () => {
+  const ready = card({ id: "ready" });
+  const gap = card({ id: "gap", consent: null });
+  const empty = bulkConfirmSelection([ready, gap], new Set());
+  assert.equal(empty.n, 0);
+  assert.equal(empty.k, 0);
+  assert.deepEqual(empty.passIds, []);
+  assert.deepEqual(empty.leftOut, []);
+  assert.equal(empty.nothingToSend, false);
+  assert.equal(empty.line, BULK_CONSENT_LINE);
+  assert.deepEqual(splitBulkConsent([]), empty);
+});
+
+test("Send All leaves out cards whose consent record is incomplete", () => {
+  const ready = card({ id: "ready", org: "Northwind" });
+  const follow = card({ id: "follow", org: "Follow Co" });
+  const all = splitBulkConsent([ready, follow]);
+  assert.equal(all.n, 2);
+  assert.equal(all.k, 0);
+  assert.deepEqual(all.passIds, ["ready", "follow"]);
+  assert.deepEqual(all.leftOut, []);
+  assert.equal(all.line, BULK_CONSENT_LINE);
+  assert.equal(all.nothingToSend, false);
+
+  const gap = card({ id: "gap", org: "Gap Co", consent: null });
+  const berlin = card({ id: "berlin", org: "Berlin Co", place: "Berlin, Germany", city: "Berlin", consent: null });
+  const some = splitBulkConsent([ready, gap, follow, berlin]);
+  assert.equal(some.n, 4);
+  assert.equal(some.k, 2);
+  assert.deepEqual(some.passIds, ["ready", "follow"]);
+  assert.equal(some.line, "2 of 4 left out for missing consent.");
+  assert.equal(some.line, bulkLeftOutLine(2, 4));
+  assert.equal(some.nothingToSend, false);
+  assert.deepEqual(
+    some.leftOut.map((item) => item.id),
+    ["gap", "berlin"],
+  );
+  assert.deepEqual(some.leftOut[0]?.fields, ["Missing: state"]);
+  assert.deepEqual(some.leftOut[1]?.fields, ["This card is outside Canada and the United States."]);
+
+  const canada = card({
+    id: "canada",
+    org: "Calgary Co",
+    place: "Calgary, Alberta, Canada",
+    city: "Calgary",
+    consent: null,
+  });
+  const canadaSplit = splitBulkConsent([canada]);
+  assert.deepEqual(canadaSplit.leftOut[0]?.fields, [
+    "Missing: email source",
+    "Missing: date checked",
+    "Missing: no unsolicited statement",
+    "Missing: role fit",
+  ]);
+
+  const none = splitBulkConsent([gap, berlin]);
+  assert.equal(none.n, 2);
+  assert.equal(none.k, 2);
+  assert.deepEqual(none.passIds, []);
+  assert.equal(none.line, BULK_NOTHING_LINE);
+  assert.equal(none.nothingToSend, true);
+
+  const pending = card({ id: "pending", cocoDraft: "pending" });
+  const reviewed = bulkConfirmSelection([ready, gap, pending], new Set(["ready", "gap", "pending"]));
+  assert.equal(reviewed.n, 2);
+  assert.equal(reviewed.k, 1);
+  assert.deepEqual(reviewed.passIds, ["ready"]);
+  assert.deepEqual(reviewed.leftOut.map((item) => item.id), ["gap"]);
+
+  const partial = renderToStaticMarkup(
+    createElement(LeadBulkBar, {
+      sendableCount: 2,
+      selectedCount: some.n,
+      selection: "some",
+      googleConnected: true,
+      sending: false,
+      confirming: true,
+      confirmItems: [
+        { id: "ready", to: "Ada North <ada@northwind.example>", email: "ada@northwind.example", subject: "A different room" },
+        { id: "follow", to: "Bea North <bea@northwind.example>", email: "bea@northwind.example", subject: "A second room" },
+      ],
+      confirmConsent: some,
+      onSelectAll: () => undefined,
+      onOpenConfirm: () => undefined,
+      onConfirm: () => undefined,
+      onCancel: () => undefined,
+    }),
+  );
+  assert.match(partial, /data-bulk-consent="partial"/);
+  assert.equal(partial.includes("2 of 4 left out for missing consent."), true);
+  assert.equal(partial.indexOf("Will send (2)") > -1, true);
+  assert.equal(partial.indexOf("Will send (2)") < partial.indexOf("Left out (2)"), true);
+  assert.equal(partial.indexOf("Will send (2)") < partial.indexOf("Gap Co"), true);
+  assert.match(partial, /data-bulk-will-send="true"/);
+  assert.match(partial, /font-medium[^>]*>Gap Co/);
+  assert.match(partial, /data-bulk-left-out-id="gap"/);
+  assert.match(partial, /data-bulk-left-out-id="berlin"/);
+  assert.equal(partial.includes("Gap Co"), true);
+  assert.equal(partial.includes("Missing: state"), true);
+  assert.equal(partial.includes("This card is outside Canada and the United States."), true);
+  assert.match(partial, /data-bulk-count="2"/);
+  assert.match(partial, new RegExp(`>${BULK_CONFIRM_BUTTON}<`));
+  assert.match(partial, new RegExp(`>${BULK_CANCEL_BUTTON}<`));
+  assert.equal(partial.includes(BULK_CONSENT_LINE), false);
+
+  const blocked = renderToStaticMarkup(
+    createElement(LeadBulkBar, {
+      sendableCount: 0,
+      selectedCount: none.n,
+      selection: "none",
+      googleConnected: true,
+      sending: false,
+      confirming: true,
+      confirmItems: [],
+      confirmConsent: none,
+      onSelectAll: () => undefined,
+      onOpenConfirm: () => undefined,
+      onConfirm: () => undefined,
+      onCancel: () => undefined,
+    }),
+  );
+  assert.match(blocked, /data-bulk-consent="none"/);
+  assert.equal(blocked.includes(BULK_NOTHING_LINE), true);
+  assert.equal(blocked.includes("Gap Co"), true);
+  assert.equal(blocked.includes("Missing: state"), true);
+  assert.match(blocked, new RegExp(`>${BULK_CLOSE_BUTTON}<`));
+  assert.equal(blocked.includes('id="lead-send-these"'), false);
+  assert.equal(blocked.includes('id="lead-send-cancel"'), false);
+  assert.equal(blocked.includes(BULK_CONFIRM_TITLE), false);
+  assert.equal(blocked.includes(BULK_CONSENT_LINE), false);
+  assert.equal(blocked.includes("Will send ("), false);
+  assert.equal(blocked.includes("Left out ("), false);
+  assert.match(blocked, /font-medium[^>]*>Gap Co/);
+
+  const refused = renderToStaticMarkup(
+    createElement(LeadBulkCheckbox, {
+      id: "gap",
+      org: "Gap Co",
+      sendable: false,
+      reason: bulkSendChoice(gap).reason,
+      checked: true,
+      onToggle: () => undefined,
+    }),
+  );
+  assert.match(refused, /disabled/);
+  assert.match(refused, /title="Missing: state"/);
+  assert.match(refused, /data-bulk-sendable="false"/);
+  assert.equal(refused.includes("checked"), false);
 });

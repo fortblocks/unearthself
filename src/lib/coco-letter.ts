@@ -1,10 +1,10 @@
-import { NO_HOOK_SUBJECT, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
+import { LETTER_SIGN_OFF, NO_HOOK_SUBJECT, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
 
 /** Chris's approved opener. A letter uses this, never "Tess and I". */
 export const COCO_INTRO =
-  "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+  "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
 
 export const COCO_INTROS = [COCO_INTRO] as const;
 
@@ -256,10 +256,7 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
-Kind regards,
-Christopher
-
----`;
+${LETTER_SIGN_OFF}`;
   return { subject, body };
 }
 

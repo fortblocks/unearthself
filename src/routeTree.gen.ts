@@ -91,6 +91,7 @@ import { Route as QuestAdminPaperRouteImport } from './routes/quest.admin.paper'
 import { Route as QuestAdminRosterRouteImport } from './routes/quest.admin.roster'
 import { Route as QuestAdminSafetyRouteImport } from './routes/quest.admin.safety'
 import { Route as ApiHunterStaffEmailMxRecheckRouteImport } from './routes/api.hunter.staff.email-mx-recheck'
+import { Route as ApiHunterStaffFooterScanRouteImport } from './routes/api.hunter.staff.footer-scan'
 import { Route as ApiHunterStaffTestCardRouteImport } from './routes/api.hunter.staff.test-card'
 import { Route as ApiOauthGoogleCallbackRouteImport } from './routes/api.oauth.google.callback'
 import { Route as ApiOauthGoogleStartRouteImport } from './routes/api.oauth.google.start'
@@ -505,6 +506,11 @@ const ApiHunterStaffEmailMxRecheckRoute = ApiHunterStaffEmailMxRecheckRouteImpor
   path: '/api/hunter/staff/email-mx-recheck',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHunterStaffFooterScanRoute = ApiHunterStaffFooterScanRouteImport.update({
+  id: '/api/hunter/staff/footer-scan',
+  path: '/api/hunter/staff/footer-scan',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiHunterStaffTestCardRoute = ApiHunterStaffTestCardRouteImport.update({
   id: '/api/hunter/staff/test-card',
   path: '/api/hunter/staff/test-card',
@@ -604,6 +610,7 @@ export interface FileRoutesByFullPath {
   '/admin/minutes/': typeof AdminMinutesIndexRoute
   '/quest/admin/': typeof QuestAdminIndexRoute
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
+  '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
   '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
@@ -684,6 +691,7 @@ export interface FileRoutesByTo {
   '/admin/minutes': typeof AdminMinutesIndexRoute
   '/quest/admin': typeof QuestAdminIndexRoute
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
+  '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
   '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
@@ -772,6 +780,7 @@ export interface FileRoutesById {
   '/admin/minutes/': typeof AdminMinutesIndexRoute
   '/quest/admin/': typeof QuestAdminIndexRoute
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
+  '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
   '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
@@ -861,6 +870,7 @@ export interface FileRouteTypes {
     | '/admin/minutes/'
     | '/quest/admin/'
     | '/api/hunter/staff/email-mx-recheck'
+    | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
     | '/api/oauth/google/callback'
     | '/api/oauth/google/start'
@@ -941,6 +951,7 @@ export interface FileRouteTypes {
     | '/admin/minutes'
     | '/quest/admin'
     | '/api/hunter/staff/email-mx-recheck'
+    | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
     | '/api/oauth/google/callback'
     | '/api/oauth/google/start'
@@ -1028,6 +1039,7 @@ export interface FileRouteTypes {
     | '/admin/minutes/'
     | '/quest/admin/'
     | '/api/hunter/staff/email-mx-recheck'
+    | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
     | '/api/oauth/google/callback'
     | '/api/oauth/google/start'
@@ -1075,6 +1087,7 @@ export interface RootRouteChildren {
   ApiHunterReplyWatcherRoute: typeof ApiHunterReplyWatcherRoute
   ApiHunterSegmentRoute: typeof ApiHunterSegmentRoute
   ApiHunterStaffEmailMxRecheckRoute: typeof ApiHunterStaffEmailMxRecheckRoute
+  ApiHunterStaffFooterScanRoute: typeof ApiHunterStaffFooterScanRoute
   ApiHunterStaffTestCardRoute: typeof ApiHunterStaffTestCardRoute
   ApiOauthGoogleCallbackRoute: typeof ApiOauthGoogleCallbackRoute
   ApiOauthGoogleStartRoute: typeof ApiOauthGoogleStartRoute
@@ -1656,6 +1669,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHunterStaffEmailMxRecheckRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/hunter/staff/footer-scan': {
+      id: '/api/hunter/staff/footer-scan'
+      path: '/api/hunter/staff/footer-scan'
+      fullPath: '/api/hunter/staff/footer-scan'
+      preLoaderRoute: typeof ApiHunterStaffFooterScanRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/hunter/staff/test-card': {
       id: '/api/hunter/staff/test-card'
       path: '/api/hunter/staff/test-card'
@@ -1865,6 +1885,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHunterReplyWatcherRoute: ApiHunterReplyWatcherRoute,
   ApiHunterSegmentRoute: ApiHunterSegmentRoute,
   ApiHunterStaffEmailMxRecheckRoute: ApiHunterStaffEmailMxRecheckRoute,
+  ApiHunterStaffFooterScanRoute: ApiHunterStaffFooterScanRoute,
   ApiHunterStaffTestCardRoute: ApiHunterStaffTestCardRoute,
   ApiOauthGoogleCallbackRoute: ApiOauthGoogleCallbackRoute,
   ApiOauthGoogleStartRoute: ApiOauthGoogleStartRoute,

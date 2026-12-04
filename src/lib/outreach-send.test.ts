@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import { RETIRED_NO_HOOK_OPENER } from "./coco-no-hook.ts";
+import { runFooterScan, STORED_FOOTER_REASON } from "./footer-scan.ts";
+import { mainStoredFooterBlock } from "./historical-footers.ts";
 import { noHookSlotsAllowPreClear } from "./no-hook-match.ts";
 import { COUNTRY_HOLD_REASON, HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import type { GmailSender } from "./gmail-sender.ts";
@@ -22,18 +24,19 @@ import {
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   OUTREACH_SOLICITATION_LINE,
   RETIRED_SENDER_LINE,
+  OUTREACH_EMAIL_ADDRESS,
   RETIRED_SIGN_OFF,
-  composeLetterWithFooter,
   outreachFooterError,
+  saveCocoDraftEdit,
   unsubscribeBlock,
+  unsubscribePlain,
   unsubscribeUrl,
-  withOutreachFooter,
 } from "./hunter-outreach.ts";
 import { dncField, makeDncEntry, reserveCounter, resetMayTouch } from "./hunter-phase.ts";
 import { consentSendRefusal } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
-import { HUMAN_SEND_FROM, buildOutreachRfc822, outreachMessageId } from "./outreach-rfc822.ts";
+import { HUMAN_SEND_FROM, buildOutreachRfc822, outreachMessageId, renderOutreachParts } from "./outreach-rfc822.ts";
 import {
   HUMAN_SEND_ACCOUNT,
   HUMAN_SEND_MODE,
@@ -306,7 +309,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(HUMAN_SEND_FROM, "Christopher Mair <chris@badlandsbootcamp.com>");
   });
 
-  test("the footer is stored when sending is on, a sender placeholder still refuses, and a client footer is ignored", async () => {
+  test("the footer is stored when sending is on, a sender placeholder still refuses, and a sentence in the letter is kept", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "footer-card" });
@@ -314,19 +317,24 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     assert.equal(OUTREACH_SEND_ENABLED, true);
-    const composed = composeLetterWithFooter(letter.body, link);
-    assert.ok(composed);
-    assert.equal(withOutreachFooter(letter.body, link), composed);
     const planted = `${letter.body}\n${OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER}`;
     assert.equal(outreachFooterError(planted), "sender-identification");
-    assert.equal(withOutreachFooter(planted, link), null);
-    assert.equal(composed.includes(OUTREACH_SOLICITATION_LINE), true);
+    const rendered = renderOutreachParts({
+      to: "Ada North <ada@northwind.example>",
+      subject: letter.subject,
+      letter: letter.body,
+      unsubscribeUrl: link,
+    });
+    assert.ok(rendered);
+    assert.equal(rendered.text.includes(OUTREACH_SOLICITATION_LINE), true);
     const dirty = `${letter.body}\n\nDon't want these emails? CLIENT-FOOTER keep this out\n${link}`;
     await seed(redis, card, dirty, letter.subject);
     const preview = await previewOutreach(card.id, 1);
+    assert.equal(preview.warning, STORED_FOOTER_REASON);
     assert.equal(preview.from, HUMAN_SEND_FROM);
-    assert.equal(preview.text.includes("CLIENT-FOOTER"), false);
-    assert.equal(preview.html.includes("CLIENT-FOOTER"), false);
+    assert.equal(preview.text.includes("CLIENT-FOOTER"), true);
+    assert.equal(preview.html.includes("CLIENT-FOOTER"), true);
+    assert.equal(preview.text.split("Don't want these emails?").length - 1, 2);
     assert.equal(preview.text.includes(OUTREACH_SOLICITATION_LINE), true);
     assert.equal(preview.html.includes(OUTREACH_SOLICITATION_LINE), true);
     assert.equal(preview.text.includes(link), true);
@@ -344,7 +352,8 @@ describe("human outreach send", { concurrency: 1 }, () => {
     });
     assert.ok(built);
     assert.equal(built.from, HUMAN_SEND_FROM);
-    assert.equal(built.text.includes("CLIENT-FOOTER"), false);
+    assert.equal(built.text.includes("CLIENT-FOOTER"), true);
+    assert.equal(built.text.split(OUTREACH_SOLICITATION_LINE).length, 2);
     const raw = Buffer.from(built.rawRfc822Base64Url, "base64url").toString("utf8");
     assert.equal(raw.includes("From: Christopher Mair <chris@badlandsbootcamp.com>"), true);
     assert.equal(raw.includes("evil@example.com"), false);
@@ -353,7 +362,255 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.match(raw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
     assert.equal(decodePart(raw, "text/plain").includes(OUTREACH_SOLICITATION_LINE), true);
     assert.equal(decodePart(raw, "text/html").includes(OUTREACH_SOLICITATION_LINE), true);
-    assert.equal(decodePart(raw, "text/plain").includes("CLIENT-FOOTER"), false);
+    assert.equal(decodePart(raw, "text/plain").includes("CLIENT-FOOTER"), true);
+    assert.equal(decodePart(raw, "text/plain").split(OUTREACH_SOLICITATION_LINE).length, 2);
+  });
+
+  test("preview, send now, and send all each append the legal footer once", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    function once(text: string, html: string, link: string) {
+      assert.equal(text.split("Don't want these emails?").length - 1, 1, text);
+      assert.equal(html.split("Don't want these emails?").length - 1, 1);
+      assert.equal(text.split(link).length - 1, 1);
+      assert.equal(html.split(link).length - 1, 1);
+    }
+    const single = company({ id: "path-preview", hook: undefined, signals: [] });
+    const singleLetter = passingLetter(single);
+    const singleLink = unsubscribeUrl(single.id);
+    assert.ok(singleLink);
+    await seed(redis, single, singleLetter.body, singleLetter.subject);
+    const preview = await previewOutreach(single.id, 1);
+    assert.equal(preview.warning, undefined);
+    once(preview.text, preview.html, singleLink);
+    const sent = await sendReady(redis, single, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    const singleRaw = mail.sent.at(-1) ?? "";
+    once(decodePart(singleRaw, "text/plain"), decodePart(singleRaw, "text/html"), singleLink);
+
+    const bulk = company({ id: "path-bulk", hook: undefined, signals: [] });
+    const bulkLetter = passingLetter(bulk);
+    const bulkLink = unsubscribeUrl(bulk.id);
+    assert.ok(bulkLink);
+    await seed(redis, bulk, bulkLetter.body, bulkLetter.subject);
+    const current = await sendOutreachCurrent({
+      cardId: bulk.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(current.ok, true, current.reason);
+    const bulkRaw = mail.sent.at(-1) ?? "";
+    once(decodePart(bulkRaw, "text/plain"), decodePart(bulkRaw, "text/html"), bulkLink);
+  });
+
+  test("a broken footer is listed by the scan and refused at send", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const card = company({ id: "footer-shapes", hook: undefined, signals: [] });
+    const letter = passingLetter(card);
+    const link = unsubscribeUrl(card.id);
+    assert.ok(link);
+    const plain = unsubscribePlain(link);
+    const notice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
+    const shapes = [
+      `${plain}   \n`,
+      `${plain.slice(0, plain.lastIndexOf("\n"))} \n${link}`,
+      plain.slice(0, plain.indexOf("?")),
+      plain.replace(/\n/g, " "),
+      plain.replace(notice, "Don't want these emails? Unsub"),
+      plain.replace(/\n/g, "\n\n"),
+      mainStoredFooterBlock(link),
+    ];
+    for (const [index, shape] of shapes.entries()) {
+      const body = `${letter.body}\n\n${shape}`;
+      await seed(redis, card, body, letter.subject);
+      const listed = await runFooterScan({ mode: "dry-run" });
+      const match = listed.matches.find((item) => item.cardId === card.id && item.field === "body");
+      assert.ok(match, `shape ${index} was not listed`);
+      assert.ok(match.kind === "exact" || match.kind === "near", `shape ${index}`);
+      assert.ok(match.spans.length > 0, `shape ${index}`);
+      assert.equal(listed.wrote, false);
+      const sent = await sendReady(redis, card, mail);
+      assert.equal(sent.preview.warning, STORED_FOOTER_REASON, `shape ${index}`);
+      assert.equal(sent.result.ok, false, `shape ${index}`);
+      assert.equal(sent.result.reason, STORED_FOOTER_REASON, `shape ${index}`);
+      assert.equal(mail.sent.length, 0, `shape ${index}`);
+      const current = await sendOutreachCurrent({
+        cardId: card.id,
+        touch: 1,
+        sender: mail,
+        actor: "chris@unearthself.xyz",
+      });
+      assert.equal(current.reason, STORED_FOOTER_REASON, `shape ${index}`);
+      assert.equal(mail.sent.length, 0, `shape ${index}`);
+    }
+  });
+
+  test("a draft saved by main is scanned, then each send path appends one footer", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+
+    function aged(body: string) {
+      return body
+        .replace("I'm Chris, one of the founders of Unearth Self", "I'm Christopher, one of the founders of Unearth Self")
+        .replace(/\nKind regards,\nChris$/, "\nKind regards,\nChristopher\n\n---");
+    }
+
+    const now = company({ id: "main-draft-now", hook: undefined, signals: [] });
+    const nowLetter = passingLetter(now);
+    const nowLink = unsubscribeUrl(now.id);
+    assert.ok(nowLink);
+    const all = company({ id: "main-draft-all", hook: undefined, signals: [] });
+    const allLetter = passingLetter(all);
+    const allLink = unsubscribeUrl(all.id);
+    assert.ok(allLink);
+    await seed(redis, now, `${aged(nowLetter.body)}\n\n${mainStoredFooterBlock(nowLink)}`, nowLetter.subject);
+    const book = (await redis.get("unearth:leads:v1")) as { companies: Company[] };
+    book.companies.push(all);
+    await redis.set("unearth:leads:v1", book);
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [all.id]: JSON.stringify({
+        cardId: all.id,
+        touches: 0,
+        events: [],
+        drafts: {
+          "1": {
+            subject: allLetter.subject,
+            body: `${aged(allLetter.body)}\n\n${mainStoredFooterBlock(allLink)}`,
+            noHook: true,
+          },
+        },
+      }),
+    });
+    const nowRecord = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, now.id)) ?? "{}") as {
+      drafts?: { "1"?: { noHook?: boolean } };
+    };
+    if (nowRecord.drafts?.["1"]) nowRecord.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [now.id]: JSON.stringify(nowRecord) });
+
+    const dirtyPreview = await previewOutreach(now.id, 1);
+    assert.equal(dirtyPreview.warning, STORED_FOOTER_REASON);
+    const dirtyNow = await sendOutreachNow({
+      cardId: now.id,
+      touch: 1,
+      contentHash: dirtyPreview.contentHash,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(dirtyNow.reason, STORED_FOOTER_REASON);
+    const dirtyAll = await sendOutreachCurrent({
+      cardId: all.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(dirtyAll.reason, STORED_FOOTER_REASON);
+    assert.equal(mail.sent.length, 0);
+
+    const listed = await runFooterScan({ mode: "dry-run" });
+    assert.equal(listed.wrote, false);
+    for (const id of [now.id, all.id]) {
+      const match = listed.matches.find((item) => item.cardId === id && item.field === "body");
+      assert.equal(match?.kind, "exact", id);
+    }
+    const written = await runFooterScan({ mode: "write" });
+    assert.equal(written.applied, 2);
+    assert.equal(written.wrote, true);
+    for (const id of [now.id, all.id]) {
+      const saved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, id)) ?? "{}") as {
+        drafts?: { "1"?: { body?: string } };
+      };
+      assert.equal(saved.drafts?.["1"]?.body?.includes("Unsubscribe"), false, id);
+      assert.equal(saved.drafts?.["1"]?.body?.includes("\n---"), false, id);
+    }
+
+    function once(text: string, html: string, link: string) {
+      assert.equal(text.split("Don't want these emails?").length - 1, 1, text);
+      assert.equal(html.split("Don't want these emails?").length - 1, 1);
+      assert.equal(text.split(link).length - 1, 1);
+      assert.equal(text.includes("Christopher Mair, Founding Partner"), false);
+      assert.equal(text.includes("Kind regards,\nChris"), true);
+      assert.equal(text.includes("---"), false);
+    }
+
+    const preview = await previewOutreach(now.id, 1);
+    assert.equal(preview.warning, undefined);
+    once(preview.text, preview.html, nowLink);
+    const sent = await sendOutreachNow({
+      cardId: now.id,
+      touch: 1,
+      contentHash: preview.contentHash,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(sent.ok, true, sent.reason);
+    once(decodePart(mail.sent.at(-1) ?? "", "text/plain"), decodePart(mail.sent.at(-1) ?? "", "text/html"), nowLink);
+    const current = await sendOutreachCurrent({
+      cardId: all.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(current.ok, true, current.reason);
+    once(decodePart(mail.sent.at(-1) ?? "", "text/plain"), decodePart(mail.sent.at(-1) ?? "", "text/html"), allLink);
+    assert.equal(mail.sent.length, 2);
+  });
+
+  test("a mention in the letter is saved and sent, and a footer in editedBody is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    for (const [index, cardId] of ["unsub-lower", "unsub-upper", "address", "postal", "hamilton", "link"].entries()) {
+      const card = company({ id: `mention-${cardId}`, hook: undefined, signals: [] });
+      const letter = passingLetter(card);
+      const link = unsubscribeUrl(card.id);
+      assert.ok(link);
+      const sentence = [
+        "You can unsubscribe whenever you like.",
+        "Unsubscribe if this note is not useful.",
+        OUTREACH_EMAIL_ADDRESS,
+        "The shop sits at T0J 0Y3.",
+        "RA Hamilton keeps the books for the centre.",
+        `The notes live at ${link}.`,
+      ][index];
+      assert.ok(sentence);
+      const body = letter.body.replace("\nKind regards,\nChris", `\n${sentence}\n\nKind regards,\nChris`);
+      await seed(redis, card, letter.body, letter.subject);
+      const saved = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body });
+      assert.equal(saved.ok, true, `${index} ${"error" in saved ? saved.error : ""}`);
+      const stored = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, card.id)) ?? "{}") as {
+        drafts?: { "1"?: { editedBody?: string } };
+      };
+      assert.equal(stored.drafts?.["1"]?.editedBody, body, String(index));
+      const sent = await sendReady(redis, card, mail);
+      assert.equal(sent.result.ok, true, `${index} ${sent.result.reason}`);
+      assert.notEqual(sent.result.reason, STORED_FOOTER_REASON, String(index));
+    }
+
+    const edited = company({ id: "edited-footer", hook: undefined, signals: [] });
+    const editedLetter = passingLetter(edited);
+    const editedLink = unsubscribeUrl(edited.id);
+    assert.ok(editedLink);
+    const dirty = `${editedLetter.body}\n\n${unsubscribeBlock(editedLink)}`;
+    await seed(redis, edited, editedLetter.body, editedLetter.subject);
+    const cleanRecord = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, edited.id)) ?? "{}") as {
+      drafts: { "1": { body?: string; editedBody?: string } };
+    };
+    cleanRecord.drafts["1"].editedBody = dirty;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [edited.id]: JSON.stringify(cleanRecord) });
+    const refused = await sendReady(redis, edited, mail);
+    assert.equal(refused.result.ok, false);
+    assert.equal(refused.result.reason, STORED_FOOTER_REASON);
+
+    cleanRecord.drafts["1"].body = dirty;
+    cleanRecord.drafts["1"].editedBody = editedLetter.body;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [edited.id]: JSON.stringify(cleanRecord) });
+    const sentClean = await sendReady(redis, edited, mail);
+    assert.equal(sentClean.result.ok, true, sentClean.result.reason);
   });
 
   test("mode off refuses before any other gate and does not send", async () => {
@@ -1171,7 +1428,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const mail = sender();
-    const opener = "I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+    const opener = "I'm Chris, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
     const card = company({ id: "old-opener" });
     const letter = noHookLetter(card);
     assert.ok(letter);
@@ -1212,7 +1469,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.ok(hooked);
     assert.equal(
       hooked.body.includes(
-        "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
       ),
       true,
     );
@@ -1235,16 +1492,17 @@ describe("human outreach send", { concurrency: 1 }, () => {
 
     function retiredDraft(body: string) {
       assert.equal(body.endsWith(CURRENT_SIGN_OFF), true);
-      return `${body.slice(0, -CURRENT_SIGN_OFF.length)}${RETIRED_SIGN_OFF}\n\nChristopher Mair\nFounding Partner\nPhone: +1 403 823 0506`;
+      return `${body.slice(0, -CURRENT_SIGN_OFF.length)}${RETIRED_SIGN_OFF}`;
     }
 
     function assertSentClose(html: string, text: string) {
       assert.equal(text.split("Founding Partner").length - 1, 1);
       assert.equal(html.split("Founding Partner").length - 1, 1);
-      assert.equal(text.includes("Kind regards,"), true);
+      assert.equal(text.includes("Kind regards,\nChris"), true);
+      assert.equal(text.includes("I'm Chris, one of the founders"), true);
       assert.equal(html.includes("Kind regards,"), true);
-      assert.equal(text.includes("\n---\n"), true);
-      assert.equal(html.includes("---"), true);
+      assert.equal(text.includes("\n---\n"), false);
+      assert.equal(html.includes("---"), false);
       assert.equal(text.includes(RETIRED_SIGN_OFF), false);
     }
 
@@ -1329,10 +1587,10 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await refuse(
       company({ id: "send-after-sender" }),
       `${letter.body}\n\n${RETIRED_SENDER_LINE}\nA second date is open.`,
-      "no-hook template drift",
+      STORED_FOOTER_REASON,
     );
     await refuse(company({ id: "send-blanks" }), letter.body.replace("\n\n", "\n\n\n"), "no-hook template drift");
-    await refuse(space, `${letter.body} \n\n${unsubscribeBlock(spaceLink)}`, "no-hook template drift");
+    await refuse(space, `${letter.body} \n\n${unsubscribeBlock(spaceLink)}`, STORED_FOOTER_REASON);
     const blockedOrgs = [
       ["send-nel", `Northwind${"\u0085"}`],
       ["send-c1", `Northwind${"\u0081"}`],
@@ -1369,7 +1627,15 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const footered = company({ id: "send-exact-footer" });
     const footerLink = unsubscribeUrl(footered.id);
     assert.ok(footerLink);
-    await accept(footered, `${letter.body}\n\n${unsubscribeBlock(footerLink)}`);
+    await seed(redis, footered, `${letter.body}\n\n${unsubscribeBlock(footerLink)}`, letter.subject);
+    const footeredRecord = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, footered.id)) ?? "{}") as {
+      drafts?: { "1"?: { noHook?: boolean } };
+    };
+    if (footeredRecord.drafts?.["1"]) footeredRecord.drafts["1"].noHook = true;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [footered.id]: JSON.stringify(footeredRecord) });
+    const footeredSent = await sendReady(redis, footered, mail);
+    assert.equal(footeredSent.result.ok, false);
+    assert.equal(footeredSent.result.reason, STORED_FOOTER_REASON);
     for (const [id, org] of [
       ["send-obrien", "O'Brien & Sons"],
       ["send-smith", "Smith-Jones (Canada)"],
@@ -1384,6 +1650,95 @@ describe("human outreach send", { concurrency: 1 }, () => {
       company({ id: "send-html", buyerName: "<b>Ada</b> North" }),
       letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
     );
-    assert.equal(mail.sent.length, 6);
+    assert.equal(mail.sent.length, 5);
+  });
+
+  test("a stored no-hook letter with the old intro, old close, and separator sends the current wording", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const currentIntro = "I'm Chris, one of the founders of Unearth Self";
+    const storedIntro = "I'm Christopher, one of the founders of Unearth Self";
+
+    function age(body: string) {
+      return body.replace(currentIntro, storedIntro).replace(/\nKind regards,\nChris$/, "\nKind regards,\nChristopher\n\n---");
+    }
+
+    async function markNoHook(cardId: string) {
+      const record = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, cardId)) ?? "{}") as {
+        drafts?: { "1"?: { noHook?: boolean } };
+      };
+      if (record.drafts?.["1"]) record.drafts["1"].noHook = true;
+      await redis.hset(HUNTER_OUTREACH_KEY, { [cardId]: JSON.stringify(record) });
+    }
+
+    const bare = company({ id: "aged-intro" });
+    const bareLetter = noHookLetter(bare);
+    assert.ok(bareLetter);
+    const bareStored = age(bareLetter.body);
+    await seed(redis, bare, bareStored, bareLetter.subject);
+    await markNoHook(bare.id);
+    const bareSend = await sendReady(redis, bare, mail);
+    assert.equal(bareSend.result.ok, true, bareSend.result.reason);
+    assert.equal(bareSend.preview.text.includes(`${currentIntro}. We run team retreats`), true);
+    assert.equal(bareSend.preview.text.includes(storedIntro), false);
+    assert.equal(bareSend.preview.text.includes("Kind regards,\nChris"), true);
+    assert.equal(bareSend.preview.text.includes("---"), false);
+    assert.equal(bareSend.preview.text.includes("Christopher Mair\nFounding Partner"), true);
+    const bareRaw = mail.sent.at(-1) ?? "";
+    const bareLink = unsubscribeUrl(bare.id);
+    assert.ok(bareLink);
+    assert.match(bareRaw, new RegExp(`List-Unsubscribe: <${bareLink.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>`));
+    assert.match(bareRaw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
+    const kept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, bare.id)) ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(kept.drafts?.["1"]?.body, bareStored);
+
+    const footered = company({ id: "aged-intro-footer" });
+    const footeredLetter = noHookLetter(footered);
+    assert.ok(footeredLetter);
+    const footerLink = unsubscribeUrl(footered.id);
+    assert.ok(footerLink);
+    const footeredStored = `${age(footeredLetter.body)}\n\n${unsubscribeBlock(footerLink)}`;
+    await seed(redis, footered, footeredStored, footeredLetter.subject);
+    await markNoHook(footered.id);
+    const footeredSend = await sendReady(redis, footered, mail);
+    assert.equal(footeredSend.result.ok, false);
+    assert.equal(footeredSend.result.reason, STORED_FOOTER_REASON);
+    const footeredKept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, footered.id)) ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(footeredKept.drafts?.["1"]?.body, footeredStored);
+
+    const sourced = company({
+      id: "aged-hooked-intro",
+      hook: {
+        text: "Opened a second office in Calgary.",
+        sourceUrl: "https://northwind.example/news",
+        sourceDate: "2026-11-01",
+        kind: "news",
+      },
+    });
+    const hooked = cocoLetter(sourced);
+    assert.ok(hooked);
+    const hookedStored = age(hooked.body);
+    await seed(redis, sourced, hookedStored, hooked.subject);
+    const hookedSend = await sendReady(redis, sourced, mail);
+    assert.equal(hookedSend.result.ok, true, hookedSend.result.reason);
+    assert.equal(
+      hookedSend.preview.text.includes(
+        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+      ),
+      true,
+    );
+    assert.equal(hookedSend.preview.text.includes(storedIntro), false);
+    assert.equal(hookedSend.preview.text.includes("Kind regards,\nChris"), true);
+    assert.equal(hookedSend.preview.text.includes("---"), false);
+    assert.equal(hookedSend.preview.text.split("Christopher Mair").length - 1, 1);
+    const hookedKept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, sourced.id)) ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(hookedKept.drafts?.["1"]?.body, hookedStored);
   });
 });

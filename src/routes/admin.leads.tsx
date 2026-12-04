@@ -50,6 +50,8 @@ import {
   LeadBulkBar,
   LeadBulkCheckbox,
   LeadBulkResult,
+  bulkConfirmSelection,
+  decideBulkSendClick,
   bulkSelectionState,
   bulkSendChoice,
   bulkSendableIds,
@@ -57,6 +59,7 @@ import {
   selectedSendableIds,
   toggleBulkSelectAll,
   type BulkCard,
+  type BulkConsentSplit,
 } from "@/lib/desk-bulk-select";
 import { addDoNotContact, getCocoCard, redraftFlaggedDraft, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { countApolloUnverified } from "@/lib/apollo-unverified";
@@ -621,6 +624,9 @@ function bulkCard(company: Company, coco: CocoJoin | undefined): BulkCard {
     touch: coco?.touch ?? null,
     subject: coco?.subject ?? "",
     body: coco?.body ?? "",
+    place: company.place,
+    city: company.city,
+    consent: company.consent,
   };
 }
 
@@ -654,7 +660,10 @@ function CompanyList({
 }) {
   const [sort, setSort] = useState(DEFAULT_LEAD_SORT);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [confirming, setConfirming] = useState(false);
+  const [confirmState, setConfirmState] = useState<null | {
+    items: Array<{ id: string; to: string; email: string; subject: string }>;
+    split: BulkConsentSplit;
+  }>(null);
   const sendingRef = useRef(false);
   const ordered = useMemo(() => {
     const sorted = sortLeadRows(rows, sort);
@@ -670,10 +679,19 @@ function CompanyList({
   const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
   const chosen = selectedSendableIds(sendableIds, selected);
   const selection = bulkSelectionState(sendableIds.length, chosen.length);
-  const confirmItems = cards
-    .filter((card) => chosen.includes(card.id))
-    .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
+  const selectionLocked = confirmState !== null;
+  function confirmItemsFor(passIds: readonly string[]) {
+    return cards
+      .filter((card) => passIds.includes(card.id))
+      .map((card) => ({
+        id: card.id,
+        to: bulkToAddress(card),
+        email: card.email.trim(),
+        subject: card.subject.trim(),
+      }));
+  }
   function toggleOne(id: string) {
+    if (selectionLocked) return;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -692,6 +710,7 @@ function CompanyList({
     onStopped,
     bulk,
     selected,
+    selectionLocked,
     onSelect: toggleOne,
   };
   return (
@@ -703,23 +722,38 @@ function CompanyList({
           selection={selection}
           googleConnected={bulk.googleConnected}
           sending={bulk.sending}
-          confirming={confirming}
-          confirmItems={confirmItems}
-          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
+          confirming={selectionLocked}
+          confirmItems={confirmState?.items ?? []}
+          confirmConsent={confirmState?.split}
+          onSelectAll={() => {
+            if (selectionLocked) return;
+            setSelected((current) => toggleBulkSelectAll(sendableIds, current));
+          }}
           onOpenConfirm={() => {
-            if (chosen.length > 0 && bulk.googleConnected) setConfirming(true);
+            if (selectionLocked || !bulk.googleConnected) return;
+            const split = bulkConfirmSelection(cards, selected);
+            if (split.n === 0) return;
+            setConfirmState({ split, items: confirmItemsFor(split.passIds) });
           }}
           onConfirm={() => {
-            if (sendingRef.current || bulk.sending || confirmItems.length === 0) return;
+            if (!confirmState || sendingRef.current || bulk.sending) return;
+            const decision = decideBulkSendClick(
+              confirmState.items.map((item) => item.id),
+              cards,
+            );
+            if (!decision.send) {
+              setConfirmState({ split: decision.split, items: confirmItemsFor(decision.split.passIds) });
+              return;
+            }
             sendingRef.current = true;
-            const ids = confirmItems.map((item) => item.id);
-            setConfirming(false);
+            const ids = decision.ids;
+            setConfirmState(null);
             setSelected(new Set());
             void bulk.onSend(ids).finally(() => {
               sendingRef.current = false;
             });
           }}
-          onCancel={() => setConfirming(false)}
+          onCancel={() => setConfirmState(null)}
         />
       ) : null}
       <ul className="divide-y divide-line border-y border-line">
@@ -760,6 +794,7 @@ function CompanyRow({
   onStopped,
   bulk,
   selected,
+  selectionLocked,
   onSelect,
 }: {
   row: { company: Company; score: ReturnType<typeof scoreCompany> };
@@ -778,6 +813,7 @@ function CompanyRow({
     onSend: (ids: string[]) => Promise<void>;
   };
   selected?: Set<string>;
+  selectionLocked?: boolean;
   onSelect?: (id: string) => void;
 }) {
   const { company, score } = row;
@@ -798,6 +834,7 @@ function CompanyRow({
             sendable={choice.sendable}
             reason={choice.reason}
             checked={Boolean(selected?.has(company.id))}
+            locked={selectionLocked}
             onToggle={() => onSelect(company.id)}
           />
         ) : null}
