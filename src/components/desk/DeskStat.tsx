@@ -33,10 +33,13 @@ export function DeskStat({
       )}
       {error ? (
         <p className="text-xs text-muted">Couldn't load. Reload the page.</p>
-      ) : hint ? (
-        <p className="min-w-0 text-xs text-muted" title={hintTitle} aria-label={hintTitle}>
-          {hint}
+      ) : hint && hintTitle ? (
+        <p className="min-w-0 text-xs text-muted" title={hintTitle}>
+          <span aria-hidden="true">{hint}</span>
+          <span className="sr-only">{hintTitle}</span>
         </p>
+      ) : hint ? (
+        <p className="min-w-0 text-xs text-muted">{hint}</p>
       ) : null}
       {children}
     </div>
