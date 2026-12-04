@@ -243,7 +243,8 @@ function letter(cardId: string, type: string, extra: Record<string, unknown> = {
 function approvableCopy(card: Company, link: string) {
   const draft = cocoLetter(card);
   if (!draft) throw new Error("expected a letter");
-  return { subject: draft.subject, body: `${draft.body}\n\n${unsubscribeBlock(link)}` };
+  void link;
+  return { subject: draft.subject, body: draft.body };
 }
 
 /** Stores a desk edit. The automatic check sets checked. This does not write sendApproved. */
@@ -593,8 +594,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       drafts: { "1": { body: string; unsubscribeAppended?: boolean } };
     };
-    assert.equal(stored.drafts["1"].body, "Already linked.");
-    assert.equal(stored.drafts["1"].body.includes(link), false);
+    assert.equal(stored.drafts["1"].body, `Already linked.\n\n${link}`);
+    assert.equal(stored.drafts["1"].body.includes("Don't want these emails?"), false);
     assert.equal(stored.drafts["1"].unsubscribeAppended, undefined);
     const added = lines
       .map((line) => {
@@ -1114,10 +1115,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(draftLeaksInternal(letter.body, card.org), false);
     assert.equal(humanizerCheck(letter.subject, letter.body).pass, false);
     assert.equal(humanizerCheck(letter.subject, letter.body, letterSpecifics(card)).pass, true);
-    const link = unsubscribeUrl(card.id);
-    assert.ok(link);
-    const stored = `${letter.body}\n\n${unsubscribeBlock(link)}`;
-    assert.deepEqual(draftProblems(stored), []);
+    assert.deepEqual(draftProblems(letter.body), []);
     const fallback = readFileSync(new URL("./bot-copy.ts", import.meta.url), "utf8");
     assert.equal(/tess\s+and\s+i\b/i.test(fallback), false);
     assert.equal(fallback.includes("renderCocoLetter"), true);
@@ -1815,18 +1813,15 @@ Chris`,
     assert.equal(greetingNameCheck(letter.body), false);
     assert.equal(draftLeaksInternal(`${letter.subject}\n${letter.body}`, card.org), false);
     assert.equal(draftRejectionCheck(letter.subject, letter.body, card.org), null);
-    const link = unsubscribeUrl(card.id);
-    assert.ok(link);
-    const stored = `${letter.body}\n\n${unsubscribeBlock(link)}`;
-    const voice = humanizerCheck(letter.subject, stored, letterSpecifics(card));
+    const voice = humanizerCheck(letter.subject, letter.body, letterSpecifics(card));
     assert.deepEqual(voice.notes, []);
     assert.equal(voice.pass, true);
-    assert.deepEqual(draftProblems(stored), []);
+    assert.deepEqual(draftProblems(letter.body), []);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     await seed(redis, [card]);
     assert.equal(await storeBackgroundDraft({ company: card, subject: letter.subject, body: letter.body }), "ready");
-    const approved = await approveWording({ cardId: card.id, subject: letter.subject, body: stored });
+    const approved = await approveWording({ cardId: card.id, subject: letter.subject, body: letter.body });
     assert.equal(approved.ok, true);
 
     const fact = "GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer";
@@ -3018,7 +3013,7 @@ Chris`;
     const intact = await approveWording({
       cardId: card.id,
       subject: draft.subject,
-      body: `${draft.body}\n\n${unsubscribeBlock(link)}`,
+      body: draft.body,
     });
     assert.equal(intact.ok, true);
   });
@@ -3076,7 +3071,7 @@ Chris`;
     const approved = await approveWording({
       cardId: hooked.id,
       subject: hookedLetter.subject,
-      body: `${hookedLetter.body}\n\n${unsubscribeBlock(unsubscribeUrl(hooked.id) ?? "")}`,
+      body: hookedLetter.body,
     });
     assert.equal(approved.ok, true);
     assert.equal(isSourcedFact(hooked), true);
@@ -3193,14 +3188,13 @@ Chris`;
     if (!refused.ok) assert.equal(refused.error, "humanizer");
   });
 
-  test("saving a footered letter twice stores the letter and no footer", async () => {
+  test("a body saved and re-saved never gains a footer", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "save-footer-twice", cocoDraft: "checked", hook: undefined, signals: [] });
     const letter = noHookLetter(card);
     assert.ok(letter);
-    const link = unsubscribeUrl(card.id);
-    assert.ok(link);
+    const typed = `${letter.body}\nChristopher is our guide.`;
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
     const filed = await storeBackgroundDraft({
       company: card,
@@ -3209,17 +3203,17 @@ Chris`;
       noHook: true,
     });
     assert.equal(filed, "ready");
-    const footered = `${letter.body}\n\n${unsubscribeBlock(link)}`;
-    const first = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body: footered });
+    const first = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body: letter.body });
     assert.equal(first.ok, true);
-    const second = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body: footered });
+    const second = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body: typed });
     assert.equal(second.ok, true);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       drafts?: { "1"?: { body?: string; editedBody?: string } };
     };
-    assert.equal(stored.drafts?.["1"]?.editedBody, letter.body);
-    assert.equal(stored.drafts?.["1"]?.editedBody?.includes("Unsubscribe"), false);
-    assert.equal(stored.drafts?.["1"]?.editedBody?.includes(link), false);
     assert.equal(stored.drafts?.["1"]?.body, letter.body);
+    assert.equal(stored.drafts?.["1"]?.editedBody, typed);
+    assert.equal(stored.drafts?.["1"]?.body?.includes("Unsubscribe"), false);
+    assert.equal(stored.drafts?.["1"]?.editedBody?.includes("Unsubscribe"), false);
+    assert.equal(stored.drafts?.["1"]?.editedBody?.includes("Christopher is our guide."), true);
   });
 });

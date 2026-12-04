@@ -1,5 +1,4 @@
 import type { Company } from "./lead-score.ts";
-import { shownLetter } from "./strip-footer.ts";
 
 function firstName(contact: string) {
   const raw = (contact ?? "").split("·")[0]?.trim() ?? "";
@@ -20,9 +19,9 @@ export function draftSellsCanyon(body: string) {
   return /\b(abseil|rappel|rappelling|canyoning)\b/i.test(body);
 }
 
-/** The house-voice count ignores the legal opt-out footer. That block is not the letter. */
+/** The house-voice count is the saved letter. A saved letter has no footer. */
 export function letterForWordCount(text: string) {
-  return shownLetter(text).trim();
+  return text.trim();
 }
 
 export function draftProblems(body: string): string[] {

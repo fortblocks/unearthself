@@ -27,6 +27,7 @@ import {
   NEEDS_RESEARCH_REASON,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
+import { normalizeIntro, normalizeSignOff } from "./letter-wording.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
@@ -62,11 +63,8 @@ import {
   emailableLead,
   escapeHtml,
   footerSiteHtml,
-  letterForStore,
   letterWithoutUnsubscribe,
   outreachFooterPlainLines,
-  shownLetter,
-  stripFooter,
   unsubscribeHtml,
   unsubscribePlain,
   type BadlandsFooterChoice,
@@ -98,7 +96,6 @@ export {
   letterWithoutUnsubscribe,
   outreachFooterPlainLines,
   outreachFooterPreview,
-  stripFooter,
   sendingOffDeskLine,
   unsubscribeBlock,
   unsubscribeHtml,
@@ -555,11 +552,12 @@ export const RETIRED_SIGN_OFF = "Christopher\nFounding Partner";
 export const CURRENT_SIGN_OFF = "Kind regards,\nChris";
 
 /**
- * The letter show and send both use. A footer cut starts at a marker and runs to the end.
- * The stored draft is not rewritten.
+ * The letter Send uses. A stored opener or close is brought to the current wording.
+ * The stored draft is not rewritten, and a footer is not removed. Send appends one.
  */
 export function letterBodyForSend(body: string, link: string | null) {
-  return shownLetter(body, link);
+  void link;
+  return normalizeIntro(normalizeSignOff(body));
 }
 
 /** Name of the env var Chris sets. JSON array of { id, secret, retiredAt }. Unset or invalid is ignored. */
@@ -1471,7 +1469,7 @@ async function applyCocoEvent(
     }
     const link = unsubscribeUrl(company.id);
     if (!link) return reject("no-unsubscribe");
-    const body = letterForStore(event.body ?? "");
+    const body = event.body ?? "";
     drafts[key] = {
       subject: event.subject,
       body,
@@ -1494,7 +1492,7 @@ async function applyCocoEvent(
     if (!link) return reject("unsubscribe");
     const footerError = outreachFooterError(event.body ?? "");
     if (footerError) return reject(footerError);
-    const letter = letterForStore(event.body ?? "");
+    const letter = event.body ?? "";
     if (!letter.trim() || letter.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return reject("sender-identification");
     if (record.touches >= touch) return reject("touch");
     if (record.sendApproved && record.sendApproved.touch === touch && record.touches < touch) {
@@ -1937,7 +1935,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     : flagged
       ? draftRejectionReason(record?.draftRejected?.check ?? "rejected")
       : "";
-  const body = shownLetter(storedBody, link);
+  const body = storedBody;
   const shownSubject = subject;
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
@@ -2359,7 +2357,7 @@ export async function storeBackgroundDraft(input: {
   const redis = await getRedisClient();
   if (!redis) return "unavailable";
   const link = unsubscribeUrl(input.company.id);
-  const body = letterForStore(input.body);
+  const body = input.body;
   const check = draftRejectionCheck(input.subject, body, input.company.org);
   const now = new Date().toISOString();
   const stored = await withOutreachLock(redis, input.company.id, async () => {
@@ -2411,7 +2409,7 @@ export async function replaceUnsentNoHookDraft(input: {
   const redis = await getRedisClient();
   if (!redis) return false;
   const link = unsubscribeUrl(input.company.id);
-  const body = letterForStore(input.body);
+  const body = input.body;
   const check = draftRejectionCheck(input.subject, body, input.company.org);
   if (check || !link) return false;
   const now = new Date().toISOString();
@@ -2801,7 +2799,7 @@ export async function saveCocoDraftEdit(input: {
   if (greetingNameCheck(input.subject) || greetingNameCheck(input.body)) return { ok: false, error: "greeting-name" };
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "unavailable" };
-  const body = letterForStore(input.body);
+  const body = input.body;
   const warnings = draftEditWarnings(input.subject, body);
   const link = unsubscribeUrl(input.cardId);
   if (!link) {

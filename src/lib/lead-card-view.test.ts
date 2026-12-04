@@ -637,7 +637,7 @@ test("a queued or drafting card shows Coco writing, then the same editor when th
   assert.equal(linked.includes("Email footer (added automatically):"), true);
   assert.equal(linked.includes("Unsubscribe here"), true);
   const textarea = linked.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/);
-  assert.equal(textarea?.[1]?.includes("payload.signature") ?? false, false);
+  assert.equal(textarea?.[1]?.includes("payload.signature") ?? false, true);
   assert.equal(controlLabels(linked).includes("Approve to send"), false);
   assert.equal(controlLabels(linked).includes("Ask Coco to draft"), false);
 

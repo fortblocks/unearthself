@@ -296,7 +296,7 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     assert.equal(noHookTemplateMatches(clean, letter.subject, letter.body, link), true);
     assert.equal(
       noHookTemplateMatches(clean, letter.subject, `${letter.body}\n\n${unsubscribeBlock(link)}`, link),
-      true,
+      false,
     );
 
     const allowedNames = [
@@ -511,7 +511,7 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     assert.equal(noHookTemplateMatches(card, letter.subject, stored, link), true);
-    assert.equal(noHookTemplateMatches(card, letter.subject, `${stored}\n\n${unsubscribeBlock(link)}`, link), true);
+    assert.equal(noHookTemplateMatches(card, letter.subject, `${stored}\n\n${unsubscribeBlock(link)}`, link), false);
     const record: OutreachRecord = {
       cardId: card.id,
       touches: 0,
@@ -524,10 +524,9 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     assert.equal(settled.kind, "fresh");
     assert.equal(await draftStatus(redis, card.id), "checked");
     const opened = await readCocoCard(card.id);
-    assert.equal(opened?.body.includes("I'm Chris, one of the founders of Unearth Self"), true);
-    assert.equal(opened?.body.includes("I'm Christopher, one of the founders of Unearth Self"), false);
-    assert.equal(opened?.body.endsWith("Kind regards,\nChris"), true);
-    assert.equal(opened?.body.includes("---"), false);
+    assert.equal(opened?.body, stored);
+    assert.equal(opened?.body.includes("I'm Christopher, one of the founders of Unearth Self"), true);
+    assert.equal(opened?.body.endsWith("Kind regards,\nChristopher\n\n---"), true);
     assert.equal(await draftStatus(redis, card.id), "checked");
     const after = await recordOf(redis, card.id);
     assert.equal(after?.drafts?.["1"]?.body, stored);
@@ -561,14 +560,8 @@ describe("no-hook template check", { concurrency: 1 }, () => {
       [],
       "2026-12-02",
     );
-    assert.equal(
-      view.body.includes(
-        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
-      ),
-      true,
-    );
-    assert.equal(view.body.includes("I'm Christopher, one of the founders"), false);
-    assert.equal(view.body.endsWith("Kind regards,\nChris"), true);
-    assert.equal(view.body.includes("---"), false);
+    assert.equal(view.body, hookedStored);
+    assert.equal(view.body.includes("I'm Christopher, one of the founders"), true);
+    assert.equal(view.body.endsWith("Kind regards,\nChristopher\n\n---"), true);
   });
 });

@@ -7,9 +7,6 @@ import { draftLeaksInternal, draftMentionsTessAndI, greetingNameCheck } from "./
 import { OLD_OPENER_CHECK, OLD_OPENER_REASON } from "./coco-no-hook.ts";
 import { draftHasPrice } from "./lead-copy.ts";
 import { hasAccess, type Company } from "./lead-score.ts";
-import { stripFooter } from "./strip-footer.ts";
-
-export { isFooterLine, letterForStore, normalizeIntro, normalizeSignOff, shownLetter, stripFooter } from "./strip-footer.ts";
 
 /** The opt-out sentence. The link sits on "Unsubscribe here". The card shows this same line as text. */
 export const UNSUBSCRIBE_NOTICE = "Don't want these emails? Unsubscribe here and we won't contact you again.";
@@ -17,7 +14,7 @@ export const UNSUBSCRIBE_NOTICE = "Don't want these emails? Unsubscribe here and
 /** Previous footer opener. A stored draft can still end with this sentence. */
 export const OUTREACH_SENDER_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
 
-/** Same sentence. letterWithoutUnsubscribe cuts a stored draft here. */
+/** Same sentence. A stored draft may still contain it. Send does not search for it. */
 export const RETIRED_SENDER_LINE = OUTREACH_SENDER_LINE;
 
 export const OUTREACH_SIGNATORY_NAME = "Christopher Mair";
@@ -132,12 +129,12 @@ export function unsubscribeBlock(link: string) {
  * The return shape stays so older callers keep compiling.
  */
 export function ensureUnsubscribeLink(body: string, _link: string): { body: string; appended: boolean } {
-  return { body: stripFooter(body), appended: false };
+  return { body, appended: false };
 }
 
-/** The letter without an appended footer. The close is normalized with the same rules as Send. */
+/** The letter body, unchanged. Sending appends the footer itself. */
 export function letterWithoutUnsubscribe(body: string, _link: string | null) {
-  return stripFooter(body);
+  return body;
 }
 
 export function draftEditWarnings(subject: string, body: string) {
