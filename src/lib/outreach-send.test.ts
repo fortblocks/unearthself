@@ -977,7 +977,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     for (const [field, reason] of gaps) {
       const consent: Record<string, string> = { ...canada };
       delete consent[field];
-      const card = company({ id: `miss-${field}`, consent: consent as Company["consent"] });
+      const card = company({ id: `miss-${field}`, consent: consent as unknown as Company["consent"] });
       await seed(redis, card, passingLetter(card).body, passingLetter(card).subject);
       const refused = await sendReady(redis, card, mail);
       assert.equal(refused.result.ok, false);

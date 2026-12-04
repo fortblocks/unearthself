@@ -60,14 +60,21 @@ export type LeadsRedis = {
 };
 
 let testRedis: LeadsRedis | null = null;
+let noRedisForTests = false;
 
 /** Tests pass a fake client. Production never sets this. */
 export function useRedisClientForTests(client: LeadsRedis | null) {
   testRedis = client;
 }
 
+/** Tests force the browser storage path. Production never sets this. */
+export function useNoRedisForTests(disabled: boolean) {
+  noRedisForTests = disabled;
+}
+
 export async function getRedisClient(): Promise<LeadsRedis | null> {
   if (testRedis) return testRedis;
+  if (noRedisForTests) return null;
   const hasKv = process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN;
   const hasUpstash = process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!hasKv && !hasUpstash) return null;

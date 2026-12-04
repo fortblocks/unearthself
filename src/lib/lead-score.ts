@@ -61,12 +61,29 @@ export type ContactSource = "Apollo" | "Public page";
 export type ConsentYesNo = "yes" | "no";
 
 /**
+ * One earlier consent record kept on the card.
+ * Legal fields stay as they are. This is not a per-field writer or time.
+ */
+export type ConsentHistoryEntry = {
+  country: "Canada" | "United States";
+  emailSource?: string;
+  publishedEmailUrl?: string;
+  checkedOn?: string;
+  noUnsolicitedStatement?: ConsentYesNo;
+  roleFit?: string;
+  state?: string;
+  recordedAt?: string;
+  writer?: string;
+};
+
+/**
  * Legal consent for a Canadian card.
  * emailSource is the literal "Apollo", or the https page where the email is published.
  * Records written before emailSource store that page on publishedEmailUrl. Reads treat it as emailSource.
  * checkedOn is the ISO date the source was checked.
  * noUnsolicitedStatement is yes only when the source shows no "no unsolicited email" statement.
  * roleFit is one line on why the role fits.
+ * recordedAt, writer, and history are set by a staff save. Archer's records omit them.
  */
 export type CanadaConsent = {
   country: "Canada";
@@ -76,12 +93,24 @@ export type CanadaConsent = {
   checkedOn: string;
   noUnsolicitedStatement: ConsentYesNo;
   roleFit: string;
+  /** ISO timestamp set by the server when staff saved this record. */
+  recordedAt?: string;
+  /** Signed-in staff identity. "staff" when that session has no email. */
+  writer?: string;
+  /** Prior records, oldest first. Absent until a later save replaces one. */
+  history?: ConsentHistoryEntry[];
 };
 
 /** Legal consent for a United States card. state is the full state name. */
 export type UnitedStatesConsent = {
   country: "United States";
   state: string;
+  /** ISO timestamp set by the server when staff saved this record. */
+  recordedAt?: string;
+  /** Signed-in staff identity. "staff" when that session has no email. */
+  writer?: string;
+  /** Prior records, oldest first. Absent until a later save replaces one. */
+  history?: ConsentHistoryEntry[];
 };
 
 /** The consent record. Which fields it holds follows the card's country. */
@@ -196,6 +225,7 @@ export type Company = {
    * Canada holds the email source (Apollo, or an https page), the date checked, the unsolicited-statement answer, and the role line.
    * A record that still has publishedEmailUrl is read as that email source.
    * The United States holds the state. The shape follows the card's country.
+   * A staff save may also set recordedAt, writer, and history. Those are not per-field stamps.
    */
   consent?: LeadConsent;
   emailMx?: boolean;
