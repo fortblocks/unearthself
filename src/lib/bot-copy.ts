@@ -52,18 +52,18 @@ export function draftFor(bot: BotId, lead: Lead): { subject: string; body: strin
     if (n >= 3) {
       return {
         subject: `${lead.org} — last note`,
-        body: `${name} — third and last note from me. If this is no longer live, I will close the file. If it is, a one-line reply is enough.\n\nChristopher`,
+        body: `${name} — third and last note from me. If this is no longer live, I will close the file. If it is, a one-line reply is enough.\n\nKind regards,\nChris`,
       };
     }
     if (n === 2) {
       return {
         subject: `${lead.org} — still holding`,
-        body: `${name} — a week on. The dates are still on our book. If you want them, say so. If not, I will let them go.\n\nChristopher`,
+        body: `${name} — a week on. The dates are still on our book. If you want them, say so. If not, I will let them go.\n\nKind regards,\nChris`,
       };
     }
     return {
       subject: `${lead.org} — still here`,
-      body: `${name} — a short note. We have not heard back. The file is open. Happy to wait; happier if you tell us the window moved.\n\nChristopher`,
+      body: `${name} — a short note. We have not heard back. The file is open. Happy to wait; happier if you tell us the window moved.\n\nKind regards,\nChris`,
     };
   }
 

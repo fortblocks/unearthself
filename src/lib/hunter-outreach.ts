@@ -62,7 +62,6 @@ import {
   emailableLead,
   escapeHtml,
   footerSiteHtml,
-  isFooterLine,
   letterForStore,
   letterWithoutUnsubscribe,
   outreachFooterPlainLines,
@@ -556,43 +555,11 @@ export const RETIRED_SIGN_OFF = "Christopher\nFounding Partner";
 export const CURRENT_SIGN_OFF = "Kind regards,\nChris";
 
 /**
- * A client opt-out that is not a recognised footer suffix.
- * The cut is the start of a trailing run of those lines. A marker earlier in the letter stays.
- */
-function endAnchoredMarkerCut(body: string, link: string | null) {
-  const markers = [OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE, "Don't want these emails?", RETIRED_SENDER_LINE];
-  if (link) markers.push(link);
-  const lines = body.split("\n");
-  let start = lines.length;
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i] ?? "";
-    const trimmed = line.trim();
-    const previous = i > 0 ? (lines[i - 1] ?? "") : "";
-    const markerLine = trimmed.length > 0 && markers.some((marker) => trimmed === marker || trimmed.startsWith(marker));
-    if (trimmed.length === 0 || markerLine || isFooterLine(line, previous)) {
-      start = i;
-      continue;
-    }
-    break;
-  }
-  if (start >= lines.length) return -1;
-  const suffix = lines.slice(start).join("\n");
-  if (!markers.some((marker) => marker && suffix.includes(marker))) return -1;
-  const prefix = lines.slice(0, start).join("\n");
-  return prefix.length === 0 ? 0 : prefix.length + 1;
-}
-
-/**
- * The stored letter with any footer removed, and the retired sign-off and intro replaced.
- * A client-written opt-out is cut only when it is a suffix. The server footer is appended afterwards.
+ * The letter show and send both use. A footer cut starts at a marker and runs to the end.
  * The stored draft is not rewritten.
  */
 export function letterBodyForSend(body: string, link: string | null) {
-  let next = stripFooter(body);
-  const cut = endAnchoredMarkerCut(next, link);
-  if (cut >= 0) next = next.slice(0, cut);
-  const trimmed = next.replace(/[ \t]+$/g, "").replace(/\n{3,}/g, "\n\n").replace(/\s+$/g, "");
-  return shownLetter(trimmed);
+  return shownLetter(body, link);
 }
 
 /** Name of the env var Chris sets. JSON array of { id, secret, retiredAt }. Unset or invalid is ignored. */
@@ -1970,7 +1937,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     : flagged
       ? draftRejectionReason(record?.draftRejected?.check ?? "rejected")
       : "";
-  const body = shownLetter(storedBody);
+  const body = shownLetter(storedBody, link);
   const shownSubject = subject;
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);

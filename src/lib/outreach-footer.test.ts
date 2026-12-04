@@ -169,3 +169,95 @@ test("a hooked letter with the old intro and a trailing separator renders the cu
   assert.equal(rendered.text.includes("Christopher Mair\nFounding Partner"), true);
   assert.equal(rendered.text.split("Christopher Mair").length - 1, 1);
 });
+
+const KEPT = `Hi Ada,
+
+I'm Chris, one of the founders of Unearth Self. This example is for Northwind Example.
+
+Kind regards,
+Chris`;
+
+function sentOnce(stored: string) {
+  const shown = shownLetter(stored, LINK);
+  const sent = letterBodyForSend(stored, LINK);
+  assert.equal(shown, sent);
+  assert.equal(shown, KEPT);
+  const rendered = renderOutreachParts({
+    to: "ada@northwind.example",
+    subject: "A note for Northwind Example",
+    letter: stored,
+    unsubscribeUrl: LINK,
+  });
+  assert.ok(rendered);
+  assert.equal(rendered.text.split("Don't want these emails?").length - 1, 1);
+  assert.equal(rendered.text.split(LINK).length - 1, 1);
+  assert.equal(rendered.text.startsWith(KEPT), true);
+}
+
+test("a letter's own url, hostname, phone, or address stays", () => {
+  const pages = [
+    `${KEPT}\n\nHere is our page:\n\nhttps://www.unearthself.xyz/badlands`,
+    `${KEPT}\n\nunearthself.xyz`,
+    `${KEPT}\n\n+1 (403) 823 0506`,
+    `${KEPT}\n\nPhone: +1 403 823 0506`,
+    `${KEPT}\n\n+1 403 823 0506`,
+    `${KEPT}\n\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada`,
+  ];
+  for (const page of pages) {
+    assert.equal(shownLetter(page, LINK), page);
+    assert.equal(letterBodyForSend(page, LINK), page);
+  }
+});
+
+test("show and send use one letter, including a trailing opt-out", () => {
+  const blanks = `${KEPT}\n\n\nA third blank stays.`;
+  assert.equal(shownLetter(blanks, LINK), blanks);
+  assert.equal(letterBodyForSend(blanks, LINK), blanks);
+  const spaced = `${KEPT} `;
+  assert.equal(shownLetter(spaced, LINK), spaced);
+  assert.equal(letterBodyForSend(spaced, LINK), spaced);
+  const optOut = `${KEPT}\n\nDon't want these emails? CLIENT-FOOTER keep this out\n${LINK}`;
+  assert.equal(shownLetter(optOut, LINK), KEPT);
+  assert.equal(letterBodyForSend(optOut, LINK), KEPT);
+});
+
+test("stored footers with a folded apostrophe, a mid-line cut, or a non-breaking space come off once", () => {
+  sentOnce(`${KEPT}\n\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#39;t want these emails? Unsubscribe here and we won&#39;t contact you again.\n${LINK}`);
+  sentOnce(`${KEPT}\n\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\nDon\u2019t want these emails? Unsubscribe here and we won\u2019t contact you again.\n${LINK}`);
+  sentOnce(`Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. This example is for Northwind Example.\n\nKind regards,\nChrisDon&#39;t want these emails? Unsubscribe here and we wo`);
+  sentOnce(`${KEPT}\n\nChristopher\u00a0Mair\nFounding Partner\n+1\u00a0(403)\u00a0823\u00a00506\nunearthself.xyz\nDon't&nbsp;want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`);
+});
+
+test("historical footer wordings, written out in full, come off once", () => {
+  const historical = [
+    `${KEPT}\n\nChristopher Mair\nFounding Partner\nPhone: +1 403 823 0506\nhttps://unearthself.xyz\nBadlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `${KEPT}\n\nSent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.\nChristopher Mair\nFounding Partner\nPhone: +1 403 823 0506\nhttps://unearthself.xyz\nBadlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `${KEPT}\n\nChristopher Mair\nFounding Partner\nPhone: +1 403 823 0506\nhttps://unearthself.xyz\nBadlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `${KEPT}\n\nChristopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `${KEPT}\n\nChristopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `${KEPT}\n\nChristopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\n\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `${KEPT}\n\nChristopher Mair<br>Founding Partner<br><a href="tel:+14038230506">+1 (403) 823 0506</a><br><a href="https://unearthself.xyz">unearthself.xyz</a><br>Badlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited<br>356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada<br>This is a business solicitation from Unearth Self.<br>Don't want these emails? <a href="${LINK}">Unsubscribe here</a> and we won't contact you again.`,
+    `${KEPT}\n\nChristopher Mair, Founding Partner<br><a href="tel:+14038230506">+1 403 823 0506</a><br><a href="https://www.unearthself.xyz">unearthself.xyz</a><br><br>Badlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited<br>356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada<br>This is a business solicitation from Unearth Self.<br>Don't want these emails? <a href="${LINK}">Unsubscribe here</a> and we won't contact you again.`,
+    `${KEPT}\n\nDon't want these emails? Unsubscribe here: ${LINK} and we won't contact you again.`,
+    `${KEPT}\n\nDon't want these emails? <a href="${LINK}">Unsubscribe here</a> and we won't contact you again.`,
+    `${KEPT}\n\n<a href="${LINK}">unsubscribe</a>`,
+    `${KEPT}\n\nunsubscribe: ${LINK}`,
+  ];
+  for (const stored of historical) sentOnce(stored);
+});
+
+test("the opening phrase swap accepts a curly apostrophe, I am, and a double space", () => {
+  assert.equal(
+    shownLetter(`Hi Ada,\n\nI\u2019m Christopher, one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`, LINK),
+    `Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`,
+  );
+  assert.equal(
+    shownLetter(`Hi Ada,\n\nI am Christopher, one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`, LINK),
+    `Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`,
+  );
+  assert.equal(
+    shownLetter(`Hi Ada,\n\nI'm  Christopher,  one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`, LINK),
+    `Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`,
+  );
+  assert.equal(shownLetter("Christopher Mair hosts the walk.", LINK), "Christopher Mair hosts the walk.");
+});

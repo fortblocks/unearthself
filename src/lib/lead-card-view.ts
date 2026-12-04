@@ -9,7 +9,6 @@ import {
   emailableLead,
   outreachFooterPreview,
   shownLetter,
-  stripFooter,
 } from "./outreach-desk.ts";
 import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
@@ -301,7 +300,7 @@ export function LeadCardActions({
   const hasDraft = hasDraftCopy(subject, body, coco.subject, coco.body);
   const showEditor = hasDraft || Boolean(coco.draftFlag);
   const link = coco.unsubscribeUrl;
-  const letter = shownLetter(body);
+  const letter = shownLetter(body, link);
   const rows = Math.min(
     40,
     Math.max(4, letter.split("\n").reduce((total, line) => total + Math.max(1, Math.ceil(line.length / 68)), 0)),
@@ -397,7 +396,7 @@ export function LeadCardActions({
               value: letter,
               readOnly: !editable,
               onChange: (event: { target: { value: string } }) => {
-                onBody?.(stripFooter(event.target.value));
+                onBody?.(event.target.value);
               },
             }),
           ),

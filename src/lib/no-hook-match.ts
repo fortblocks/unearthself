@@ -72,10 +72,10 @@ export function noHookTemplateMatches(
   company: Company,
   subject: string,
   body: string,
-  _link: string | null,
+  link: string | null,
 ): boolean {
   const expected = filledNoHookTemplate(company);
   if (!expected) return false;
   if (subject !== expected.subject) return false;
-  return shownLetter(body) === expected.body;
+  return shownLetter(body, link) === expected.body;
 }
