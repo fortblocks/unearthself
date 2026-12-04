@@ -35,7 +35,8 @@ export function DeskTiles({
           caption ? (
             <>
               <span className="block truncate">{caption.line1}</span>
-              <span className="block truncate">{caption.line2}</span>
+              {/* Line 2 wraps: touch can't open the title tooltip (B1-05). */}
+              <span className="block [text-wrap:pretty]">{caption.line2}</span>
             </>
           ) : undefined
         }
