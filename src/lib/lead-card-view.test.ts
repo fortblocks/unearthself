@@ -359,7 +359,7 @@ test("subject and email stay hidden until a draft exists", () => {
   assert.equal(shown.includes(">Subject<"), true);
   assert.equal(shown.includes(">Email<"), true);
   assert.equal(shown.includes("A week in Drumheller"), true);
-    assert.equal(controlLabels(shown).includes("Save draft without sending"), true);
+    assert.equal(controlLabels(shown).includes("Save draft"), true);
   assert.equal(shown.includes(">Sources<"), false);
 
   const cited = "https://northwind.example/offsite";
@@ -444,9 +444,12 @@ test("the card notes when the unsubscribe link was added", () => {
   );
   assert.equal(html.includes('data-unsubscribe="preview"'), true);
   assert.equal(html.includes("Email footer (added automatically):"), true);
-  assert.equal(html.includes("356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada"), true);
+  // The /admin preview keeps "356 4th Street West" in a nowrap span (LD-17), so compare the text, not the markup.
+  assert.equal(html.replace(/<[^>]+>/g, "").includes("356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada"), true);
+  assert.equal(html.includes('<span style="white-space:nowrap">356 4th Street West</span>'), true);
+  const footerText = (html.match(/<p[^>]*data-unsubscribe="preview"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? "").replace(/<[^>]+>/g, "");
   assert.equal(
-    html.includes(
+    footerText.includes(
       "Christopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\n\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#x27;t want these emails? Unsubscribe here and we won&#x27;t contact you again.",
     ),
     true,
@@ -555,7 +558,7 @@ test("the card page has no Send control and no mail link in any stage", () => {
     assert.equal(html.includes(">None yet<"), true, coco.stage);
     assert.equal(html.includes("After they reply"), false, coco.stage);
     assert.equal(html.includes("Close not a fit"), false, coco.stage);
-    if (coco.canWithdraw) assert.equal(labels.includes("Take back send approval"), true);
+    if (coco.canWithdraw) assert.equal(labels.includes("Take back wording approval"), true);
     assert.equal(labels.includes("Ask Coco to draft"), false);
   }
   assert.equal(seen.has("draft-ready"), true);
@@ -613,7 +616,7 @@ test("a queued or drafting card shows Coco writing, then the same editor when th
   assert.equal(ready.includes("Ada, a team of 12 can come for three days."), true);
   assert.equal(controlLabels(ready).includes("Approve to send"), false);
   assert.equal(controlLabels(ready).includes("Send now"), true);
-  assert.equal(controlLabels(ready).includes("Save draft without sending"), true);
+  assert.equal(controlLabels(ready).includes("Save draft"), true);
 
   const link = "https://www.unearthself.xyz/u/payload.signature";
   const linked = renderToStaticMarkup(
@@ -751,7 +754,7 @@ test("the staff test card shows each missing consent field above Send now", () =
       subject: "A note",
       body: "Hello from Drumheller.",
       consent: view,
-      sendEnabled: false,
+      canSend: false,
     }),
   );
   const consentAt = html.indexOf('data-consent="record"');

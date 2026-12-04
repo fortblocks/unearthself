@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { createElement, useState, type ReactNode } from "react";
 import { countryHoldReason } from "../data/hunter-profile.ts";
 import { isClearBuyer, isStoredJudgment } from "./buyer-judgment.ts";
 import type { CocoJoin, DraftSource } from "./hunter-outreach.ts";
@@ -19,6 +19,21 @@ import type { ConsentDesk } from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { hasUsableEmail } from "./usable-email.ts";
+import { ChevronDown } from "lucide-react";
+import { StatusChip } from "./desk-chip.ts";
+import { deskButtonClass, deskFieldClass, deskLabelClass, deskLinkClass } from "./desk-styles.ts";
+import { refusalCopy, sentReceipt, type SendNowView } from "./desk-view.ts";
+import {
+  consentPanel,
+  footerBlock,
+  letterIssueBanner,
+  previewFailedBanner,
+  previewFallback,
+  secondaryButton,
+  sendNowButton,
+  sendNowLine,
+  tertiaryButton,
+} from "./lead-send-panel.ts";
 
 export const SKIP_REASONS = [
   ["wrong-size", "Wrong size"],
@@ -36,20 +51,13 @@ const STAGE_MARKS = [
   ["lost", "Lost"],
 ] as const;
 
-const buttonClass =
-  "inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line-strong bg-paper px-3 text-sm font-semibold text-coal";
-const primaryClass =
-  "inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-ember bg-ember px-3 text-sm font-semibold text-coal";
-const primaryDisabledClass =
-  "inline-flex h-11 w-full cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-shale";
-const quietClass =
-  "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
-const kickerClass = "text-xs font-semibold tracking-widest text-[#7A5B2B] uppercase";
-/** A gap in the consent record. Tied to line.missing, so a missing line is red. */
-export const CONSENT_MISSING_LINE_CLASS = "mt-1 text-sm text-red-600";
-const consentLineClass = "mt-1 text-sm text-coal";
+/** Menu items in Not a fit: full-width rows, 44 px high (CO-10 desk look). */
+const menuItemClass =
+  "flex min-h-11 w-full items-center rounded-xs px-3 text-left text-sm text-coal hover:bg-fossil focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal";
+const kickerClass = deskLabelClass;
+/** A gap in the consent record. Tied to line.missing, so a missing line reads in the bad tone. */
+export { CONSENT_MISSING_LINE_CLASS } from "./lead-send-panel.ts";
 
-const SEND_LINE = "Preview the letter, then use Send now.";
 const APPROVED_LINE =
   "This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now.";
 
@@ -168,7 +176,18 @@ export type LeadCardActionsProps = {
   /** Set once the wait has run out, or when the last write-back was rejected. */
   draftWait?: "writing" | "late" | "rejected";
   preview?: { to: string; from: string; subject: string; html: string; text: string } | null;
-  sendEnabled?: boolean;
+  /** Client-only: this Send now may send (was `sendEnabled`; not OUTREACH_SEND_ENABLED). */
+  canSend?: boolean;
+  /** How Send now looks and what its line says (desk-view sendNowView). Defaults from canSend and sendReason. */
+  sendView?: SendNowView;
+  /** The last preview request failed: show the banner and Try again. */
+  previewFailed?: boolean;
+  onRetrySend?: () => void;
+  onRefreshGoogle?: () => void;
+  /** The route's preview renderer (sandboxed iframe and tabs). Defaults to the plain-text view. */
+  renderPreview?: (preview: { to: string; from: string; subject: string; html: string; text: string }) => ReactNode;
+  /** Google isn't connected: "Before you send" adds the line. */
+  googleMissing?: boolean;
   /** Legal consent for this card. Shown above Send now. */
   consent?: ConsentDesk;
   sendReason?: string;
@@ -178,19 +197,6 @@ export type LeadCardActionsProps = {
   sentAt?: string;
   gmailMessageId?: string;
 };
-
-function actionButton(label: string, onClick: (() => void) | undefined, primary = false, disabled = false) {
-  return createElement(
-    "button",
-    {
-      type: "button",
-      className: primary ? (disabled ? primaryDisabledClass : primaryClass) : buttonClass,
-      onClick: disabled ? undefined : onClick,
-      disabled,
-    },
-    label,
-  );
-}
 
 /** The banner already names this check, so the line under the word count does not repeat it. */
 function bannerAlreadyStates(warning: string, notes: string[]) {
@@ -206,51 +212,7 @@ function bannerAlreadyStates(warning: string, notes: string[]) {
 }
 
 function optionButton(label: string, onClick: (() => void) | undefined, key?: string) {
-  return createElement(
-    "button",
-    { key, type: "button", className: buttonClass, onClick },
-    label,
-  );
-}
-
-function consentPanel(consent?: ConsentDesk) {
-  if (!consent) return null;
-  return createElement(
-    "div",
-    {
-      className: "border border-line bg-fossil p-3",
-      "data-consent": "record",
-      "data-consent-country": consent.country,
-    },
-    createElement("p", { className: kickerClass }, "Consent"),
-    ...consent.lines.map((line) =>
-      createElement(
-        "p",
-        {
-          key: line.label,
-          className: line.missing ? CONSENT_MISSING_LINE_CLASS : consentLineClass,
-          "data-consent-line": line.label,
-          "data-consent-missing": line.missing ? "true" : "false",
-        },
-        line.href
-          ? createElement(
-              "span",
-              null,
-              "Published email URL: ",
-              createElement(
-                "a",
-                {
-                  href: line.href,
-                  rel: "noopener noreferrer",
-                  className: "font-semibold text-ember hover:underline",
-                },
-                line.href,
-              ),
-            )
-          : line.text,
-      ),
-    ),
-  );
+  return createElement("button", { key, type: "button", role: "menuitem", className: menuItemClass, onClick }, label);
 }
 
 export function LeadCardActions({
@@ -271,7 +233,13 @@ export function LeadCardActions({
   onWithdraw,
   draftWait,
   preview = null,
-  sendEnabled = false,
+  canSend = false,
+  sendView,
+  previewFailed = false,
+  onRetrySend,
+  onRefreshGoogle,
+  renderPreview,
+  googleMissing = false,
   consent,
   sendReason = "",
   sendRules = [],
@@ -324,51 +292,74 @@ export function LeadCardActions({
   const showRedraft = Boolean(coco.draftFlag);
   const receiptAt = sentAt || coco.lastSentAt;
   const receiptId = gmailMessageId || coco.gmailMessageId;
-  const receipt = receiptId ? sentDeskLine(receiptAt) : "";
-  const consentBlock = consentPanel(consent);
+  const receipt = receiptId ? sentReceipt(receiptAt) || sentDeskLine(receiptAt) || "Sent" : "";
+  const consentBlock = consentPanel(consent, { googleMissing });
+  const send: SendNowView = sendView ?? {
+    look: canSend ? "primary" : sendReason ? "blocked" : "disabled",
+    line: sendReason ? refusalCopy(sendReason).copy : canSend ? "" : "Preview the letter to turn on Send now.",
+    banner: Boolean(sendReason),
+    link: null,
+    retry: false,
+    refresh: false,
+  };
+  const sendLineId = `${cardId}-send-line`;
   return createElement(
     "div",
-    { className: "grid gap-4", "data-stage": coco.stage },
+    { className: "grid gap-6", "data-stage": coco.stage },
     receipt
       ? createElement(
           "div",
-          { "data-sent": "gmail" },
-          createElement("p", { className: "text-sm font-semibold text-coal" }, receipt),
-          createElement("p", { className: "mt-1 text-sm text-coal" }, `Gmail message id ${receiptId}`),
+          { className: "grid gap-1", "data-sent": "gmail" },
+          createElement(StatusChip, { kind: "sent", label: receipt.startsWith("Sent") ? receipt : `Sent · ${receipt}`, size: "md" }),
+          createElement("p", { className: "text-xs text-muted" }, `Gmail message ID ${receiptId}`),
         )
       : null,
     createElement(
       "div",
-      null,
+      { className: "grid gap-1" },
       createElement("p", { className: kickerClass }, "Stage"),
-      createElement("p", { className: "mt-1 text-sm text-coal" }, shownStage),
-      skip.status ? createElement("p", { className: "mt-1 text-sm text-shale" }, skip.status) : null,
-      skip.note ? createElement("p", { className: "mt-1 text-sm text-coal" }, skip.note) : null,
+      createElement("p", { className: "text-sm text-coal" }, shownStage),
+      skip.status ? createElement("p", { className: "text-sm text-shale" }, skip.status) : null,
+      skip.note ? createElement("p", { className: "text-sm text-coal" }, skip.note) : null,
     ),
     waitReason ? flaggedPanel(waitReason) : wait ? draftingPanel(wait) : null,
     coco.blocked.length > 0
       ? createElement(
           "ul",
-          { className: "space-y-1" },
+          { className: "grid gap-1" },
           coco.blocked.map((reason) => createElement("li", { key: reason, className: "text-sm text-coal" }, reason)),
         )
       : null,
     showEditor
       ? createElement(
           "div",
-          null,
+          { className: "grid gap-6" },
+          createElement(
+            "div",
+            { className: "grid gap-2" },
           coco.touch ? createElement("p", { className: "text-sm text-shale" }, `Touch ${coco.touch} of 3.`) : null,
           coco.greetingNote
-            ? createElement("p", { className: "mt-2 text-sm text-coal", "data-greeting": "neutral" }, coco.greetingNote)
+            ? createElement("p", { className: "text-sm text-coal", "data-greeting": "neutral" }, coco.greetingNote)
             : null,
-          coco.wordingNote ? createElement("p", { className: "mt-2 text-sm text-coal" }, coco.wordingNote) : null,
+          coco.wordingNote ? createElement("p", { className: "text-sm text-coal" }, coco.wordingNote) : null,
+          approveBlocked && ruleNotes.length > 0
+            ? letterIssueBanner({
+                flagged: Boolean(editorFlag),
+                title: editorFlag ? DRAFT_FLAGGED_COPY : "This letter is not ready to send.",
+                notes: ruleNotes,
+                dataHooks: {
+                  "data-humanizer": voice.pass ? "pass" : "fail",
+                  ...(editorFlag ? { "data-draft-flag": "failed" } : {}),
+                },
+              })
+            : null,
           createElement(
             "label",
-            { className: "mt-3 block", htmlFor: `${cardId}-subject` },
-            createElement("span", { className: `mb-1.5 block ${kickerClass}` }, "Subject"),
+            { className: "grid gap-2", htmlFor: `${cardId}-subject` },
+            createElement("span", { className: kickerClass }, "Subject"),
             createElement("input", {
               id: `${cardId}-subject`,
-              className: "h-11 w-full rounded-sm border border-line bg-paper px-3 text-sm text-coal",
+              className: deskFieldClass,
               value: subject,
               readOnly: !editable,
               onChange: (event: { target: { value: string } }) => onSubject?.(event.target.value),
@@ -376,24 +367,12 @@ export function LeadCardActions({
           ),
           createElement(
             "label",
-            { className: "mt-3 block", htmlFor: `${cardId}-body` },
-            createElement("span", { className: `mb-1.5 block ${kickerClass}` }, "Email"),
-            approveBlocked && ruleNotes.length > 0
-              ? createElement(
-                  "div",
-                  {
-                    className: "mb-2 border border-line bg-fossil p-3",
-                    "data-humanizer": voice.pass ? "pass" : "fail",
-                    ...(editorFlag ? { "data-draft-flag": "failed" } : {}),
-                  },
-                  createElement("p", { className: "text-sm font-semibold text-coal" }, editorFlag ? DRAFT_FLAGGED_COPY : "This letter is not ready to send."),
-                  ...ruleNotes.map((note) => createElement("p", { key: note, className: "mt-1 text-sm text-coal" }, note)),
-                )
-              : null,
+            { className: "grid gap-2", htmlFor: `${cardId}-body` },
+            createElement("span", { className: kickerClass }, "Email"),
             createElement("textarea", {
               id: `${cardId}-body`,
               rows,
-              className: "w-full rounded-sm border border-line bg-paper px-3 py-2 text-sm text-coal [field-sizing:content]",
+              className: `${deskFieldClass} h-auto py-2 whitespace-pre-wrap [field-sizing:content]`,
               value: letter,
               readOnly: !editable,
               onChange: (event: { target: { value: string } }) => {
@@ -403,100 +382,114 @@ export function LeadCardActions({
             }),
           ),
           createElement(
-            "p",
-            { className: "mt-1 whitespace-pre-line text-xs leading-tight text-shale", "data-unsubscribe": "preview" },
+            "div",
+            { className: "flex flex-wrap items-baseline justify-between gap-4 text-xs" },
+            createElement("span", { className: "text-shale" }, coco.problems[0] ?? ""),
+            createElement("span", { className: "tabular-nums text-muted" }, words),
+          ),
+          shownWarnings.map((warning) => createElement("p", { key: warning, className: "text-sm text-coal" }, warning)),
+          footerBlock(
             outreachFooterPreview(),
           ),
-          createElement(
-            "p",
-            { className: "mt-2 text-xs text-shale" },
-            words,
-            coco.problems[0] ? ` ${coco.problems[0]}` : "",
           ),
-          shownWarnings.map((warning) => createElement("p", { key: warning, className: "mt-1 text-sm text-coal" }, warning)),
+          consentBlock,
+          coco.canWithdraw
+            ? createElement(
+                "div",
+                { className: "grid gap-2", "data-wording": "approved" },
+                createElement(StatusChip, { kind: "ok", label: "Wording approved" }),
+                createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, APPROVED_LINE),
+              )
+            : null,
           createElement(
             "div",
-            { className: "sticky bottom-0 z-10 mt-3 grid gap-2 bg-paper py-3 sm:static" },
-            coco.canWithdraw ? optionButton("Take back send approval", onWithdraw) : null,
-            showEditor ? createElement("button", { type: "button", className: quietClass, onClick: onSaveCopy }, "Save draft without sending") : null,
-            showRedraft
-              ? createElement("button", { type: "button", className: buttonClass, onClick: onApproveDraft }, "Redraft")
-              : null,
-            showEditor
-              ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, SEND_LINE)
-              : null,
-            coco.canWithdraw
-              ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, APPROVED_LINE)
-              : null,
-            createElement("button", { type: "button", className: buttonClass, onClick: onPreview }, "Preview"),
-            consentBlock,
-            actionButton("Send now", onSend, true, !sendEnabled),
-            sendReason
-              ? createElement("p", { className: "text-sm text-coal", "data-send-refusal": "true" }, sendReason)
-              : null,
-            ...sendRules.map((rule) => createElement("p", { key: rule, className: "text-sm text-shale" }, rule)),
-            preview
-              ? createElement(
-                  "div",
-                  { className: "grid gap-2 border border-line bg-fossil p-3", "data-preview": "outreach" },
-                  createElement("p", { className: "text-sm text-coal" }, `To ${preview.to}`),
-                  createElement("p", { className: "text-sm text-coal" }, `From ${preview.from}`),
-                  createElement("p", { className: "text-sm text-coal" }, `Subject ${preview.subject}`),
-                  createElement("p", { className: kickerClass }, "HTML"),
-                  createElement("pre", { className: "overflow-auto whitespace-pre-wrap text-xs text-coal" }, preview.html),
-                  createElement("p", { className: kickerClass }, "Plain text"),
-                  createElement("pre", { className: "overflow-auto whitespace-pre-wrap text-xs text-coal" }, preview.text),
-                )
-              : null,
+            {
+              className:
+                "sticky bottom-0 z-10 -mx-4 grid gap-4 border-t border-line bg-paper px-4 py-4 sm:static sm:mx-0 sm:px-0 sm:pb-0",
+              "data-actions": "send",
+            },
+            createElement(
+              "div",
+              { className: "grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-4" },
+              createElement(
+                "div",
+                { className: "flex flex-wrap items-center gap-2" },
+                tertiaryButton("Save draft", onSaveCopy, "save"),
+                showRedraft ? secondaryButton("Redraft", onApproveDraft, { key: "redraft" }) : null,
+                coco.canWithdraw ? secondaryButton("Take back wording approval", onWithdraw, { key: "withdraw" }) : null,
+              ),
+              createElement(
+                "div",
+                { className: "flex gap-2" },
+                secondaryButton("Preview", onPreview, { icon: "eye", className: "flex-1 sm:flex-none" }),
+                sendNowButton(send, canSend, onSend, sendLineId),
+              ),
+            ),
+            sendNowLine(send, sendLineId, sendRules, { onRetry: onRetrySend ?? onSend, onRefresh: onRefreshGoogle }),
           ),
+          previewFailed
+            ? previewFailedBanner(onPreview)
+            : preview
+              ? createElement("div", { className: "desk-reveal" }, renderPreview ? renderPreview(preview) : previewFallback(preview))
+              : null,
         )
       : null,
     createElement(
       "div",
-      { className: "relative", "data-actions": "lead-card" },
+      { className: "flex flex-wrap items-center justify-between gap-4 border-t border-line pt-4", "data-actions": "card" },
       createElement(
-        "button",
-        {
-          type: "button",
-          className: fitMenu ? `${buttonClass} border-coal bg-fossil` : buttonClass,
-          "aria-expanded": fitMenu,
-          onClick: toggleFit,
-        },
-        "Not a fit ",
-        createElement("span", { "aria-hidden": "true" }, fitMenu ? "\u25B4" : "\u25BE"),
-      ),
-      fitMenu
-        ? createElement(
-            "div",
-            {
-              className: "absolute z-20 mt-1 w-full min-w-64 border border-line bg-paper p-2 shadow-sm",
-              "data-menu": "skip",
-              role: "menu",
+        "label",
+        { className: "flex items-center gap-2" },
+        createElement("span", { className: kickerClass }, "Outcome"),
+        createElement(
+          "select",
+          {
+            className: `${deskFieldClass} w-56`,
+            "aria-label": "Outcome",
+            defaultValue: "",
+            onChange: (event: { target: { value: string } }) => {
+              const mark = event.target.value;
+              if (mark === "replied" || mark === "booked" || mark === "won" || mark === "lost") onStage?.(mark);
             },
-            ...SKIP_REASONS.map(([reason, label]) => optionButton(label, () => onSkip?.(reason), reason)),
-            createElement("div", { className: "my-2 border-t border-line", role: "separator" }),
-            optionButton("Do not contact this person", () => onStop?.("person"), "person"),
-            optionButton("Do not contact this company", () => onStop?.("company"), "company"),
-          )
-        : null,
-    ),
-    createElement(
-      "label",
-      { className: "flex items-center gap-3" },
-      createElement("span", { className: kickerClass }, "Outcome"),
-      createElement(
-        "select",
-        {
-          className: "h-11 min-w-0 flex-1 rounded-sm border border-line-strong bg-paper px-3 text-sm text-coal",
-          "aria-label": "Outcome",
-          defaultValue: "",
-          onChange: (event: { target: { value: string } }) => {
-            const mark = event.target.value;
-            if (mark === "replied" || mark === "booked" || mark === "won" || mark === "lost") onStage?.(mark);
           },
-        },
-        createElement("option", { value: "" }, "None yet"),
-        ...STAGE_MARKS.map(([mark, label]) => createElement("option", { key: mark, value: mark }, label)),
+          createElement("option", { value: "" }, "None yet"),
+          ...STAGE_MARKS.map(([mark, label]) => createElement("option", { key: mark, value: mark }, label)),
+        ),
+      ),
+      createElement(
+        "div",
+        { className: "relative", "data-actions": "lead-card" },
+        createElement(
+          "button",
+          {
+            type: "button",
+            className: deskButtonClass("tertiary", fitMenu ? "text-coal" : ""),
+            "aria-expanded": fitMenu,
+            "aria-haspopup": "menu",
+            onClick: toggleFit,
+          },
+          "Not a fit",
+          createElement(ChevronDown, {
+            size: 16,
+            strokeWidth: 1.75,
+            "aria-hidden": true,
+            className: `transition-transform duration-150 ease-brand ${fitMenu ? "rotate-180" : ""}`,
+          }),
+        ),
+        fitMenu
+          ? createElement(
+              "div",
+              {
+                className: "desk-reveal absolute right-0 z-20 mt-1 w-64 border border-line bg-paper p-2 shadow-sm",
+                "data-menu": "skip",
+                role: "menu",
+              },
+              ...SKIP_REASONS.map(([reason, label]) => optionButton(label, () => onSkip?.(reason), reason)),
+              createElement("div", { className: "my-2 border-t border-line", role: "separator" }),
+              optionButton("Do not contact this person", () => onStop?.("person"), "person"),
+              optionButton("Do not contact this company", () => onStop?.("company"), "company"),
+            )
+          : null,
       ),
     ),
     sources.length > 0 ? draftSourceList(sources) : null,
@@ -510,7 +503,7 @@ function draftSourceList(sources: DraftSource[]) {
     createElement("p", { className: kickerClass }, "Sources"),
     createElement(
       "ul",
-      { className: "mt-2 space-y-1" },
+      { className: "mt-2 grid gap-1" },
       sources.map((source, index) =>
         createElement(
           "li",
@@ -518,13 +511,14 @@ function draftSourceList(sources: DraftSource[]) {
           createElement(
             "a",
             {
-              className: "text-sm font-semibold text-ember hover:underline",
+              className: `text-sm ${deskLinkClass}`,
+              target: "_blank",
               href: source.url,
               rel: "noopener noreferrer",
             },
             source.url,
           ),
-          source.note ? createElement("span", { className: "mt-1 block text-sm text-shale" }, source.note) : null,
+          source.note ? createElement("span", { className: "block text-sm text-shale" }, source.note) : null,
         ),
       ),
     ),
@@ -535,12 +529,12 @@ function flaggedPanel(reason: string) {
   return createElement(
     "div",
     {
-      className: "border border-line bg-fossil p-4",
+      className: "grid gap-1 rounded-xs bg-bad-tint p-3 text-sm text-bad",
       role: "status",
       "data-draft-flag": "failed",
     },
-    createElement("p", { className: "text-sm font-semibold text-coal" }, DRAFT_FLAGGED_COPY),
-    createElement("p", { className: "mt-2 text-sm text-coal" }, reason),
+    createElement("p", { className: "font-semibold" }, DRAFT_FLAGGED_COPY),
+    createElement("p", null, reason),
   );
 }
 
@@ -549,7 +543,7 @@ function draftingPanel(kind: "writing" | "late") {
   return createElement(
     "div",
     {
-      className: "border border-line bg-fossil p-4",
+      className: "grid gap-2 border border-line bg-fossil p-4",
       role: "status",
       "data-draft-wait": kind,
     },
@@ -561,7 +555,7 @@ function draftingPanel(kind: "writing" | "late") {
     ),
     createElement(
       "p",
-      { className: "mt-2 text-sm text-shale" },
+      { className: "text-sm text-shale" },
       late
         ? "The draft has not arrived yet. Coco's next sweep will pick it up."
         : "This usually takes a few minutes. You can leave this page.",
@@ -573,7 +567,7 @@ function spinner() {
   return createElement(
     "svg",
     {
-      className: "size-4 shrink-0 animate-spin text-sandstone",
+      className: "size-4 shrink-0 animate-spin text-sandstone-ink",
       viewBox: "0 0 24 24",
       fill: "none",
       "aria-hidden": "true",
