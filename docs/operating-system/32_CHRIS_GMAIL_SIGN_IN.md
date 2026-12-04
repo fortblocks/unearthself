@@ -4,13 +4,13 @@
 **Status:** Setup checklist for Christopher  
 **Steward:** Christopher
 
-The desk sends a letter through Chris's own Gmail after he signs in. Until the required environment variables are set, the feature reports `not configured` and sends nothing. `HUMAN_SEND_MODE` is `live`. `OUTREACH_SEND_ENABLED` stays false and does not govern these human sends.
+The desk sends a letter through Chris's own Gmail after he signs in. Until the required environment variables are set, the feature reports `not configured` and sends nothing. `HUMAN_SEND_MODE` is `live`. `OUTREACH_SEND_ENABLED` is true in `src/lib/hunter-outreach.ts`. Sending is on. It does not govern these human sends. Each send is still gated, and only Chris sends from `/admin`.
 
 ## Human send
 
 `HUMAN_SEND_MODE` in `src/lib/outreach-send.ts` is `live`. Chris presses Send himself on `/admin`. A letter can go to the address on the card when the other gates pass. `test-only` and `off` stay in the code.
 
-`OUTREACH_SEND_ENABLED` stays false. It is not the switch for a human send.
+`OUTREACH_SEND_ENABLED` is true in `src/lib/hunter-outreach.ts`. Sending is on. It is not the switch for a human send. Chris presses Send now himself on `/admin`, and the letter still has to pass every gate in `assessOutreachSend`. A bearer token can draft. It cannot record a send.
 
 To switch the code back, set `HUMAN_SEND_MODE` to `test-only` or `off`. `test-only` delivers only to `chris@unearthself.xyz`. `off` sends nothing. That is a one-line change in `src/lib/outreach-send.ts`.
 
@@ -81,6 +81,7 @@ This path is a human-initiated send. Chris clicks Send in the dashboard, through
 
 ## Changelog
 
+- 2026-12-03 — O1. `OUTREACH_SEND_ENABLED` is true. Sending is on. A human send stays gated, and only Chris sends from `/admin`.
 - 2 December 2026 — A company-wide opt-out copies every consented card on the domain, the same list as the desk Stop button. A failed consent copy still writes the do-not-contact entry. A missing consent line is red. Send All confirms a complete consent record on each card.
 - 2 December 2026 — A Canadian consent record takes `emailSource` instead of a required page URL. The source is `Apollo` or an https page. A record that already has `publishedEmailUrl` is still read as the email source. The date checked, a yes on no unsolicited statement, and the role line stay required. The desk line for Apollo is `Email source: Apollo (risk accepted by Chris, 1 Dec)`. The consent record stays on an archived card and is copied onto the do-not-contact entry.
 - 2 December 2026 — Send refuses a card until its consent record is complete. Canada needs the published email page, the date checked, a yes on no unsolicited statement, and a role line. The United States needs a state. An unknown country is refused. Archer writes the record on `POST /api/hunter/archer`.

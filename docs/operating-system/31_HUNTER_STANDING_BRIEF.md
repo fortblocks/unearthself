@@ -3,7 +3,7 @@
 **Status:** DRAFT for partner approval. Nothing is built, changed or published from this file until a partner approves it.  
 **Date:** 24th November 2026  
 **Written by:** Rex, from Christopher's brief on a voice call, 24th November 2026  
-**Revised:** 24th November 2026, from Christopher's voice brief. The weekly segment choice is now Hunter's own, without sign-off.  
+**Revised:** 3rd December 2026. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3).  
 **Owner:** Christopher  
 **Supersedes:** nothing yet (see "Effect on existing rules"). `30_LEADS_STRATEGY.md` and `29_LEAD_HUNTER_BOT.md` still govern until this draft is approved and they are updated to match.  
 **Related:** `29_LEAD_HUNTER_BOT.md` (Hunter spec), `30_LEADS_STRATEGY.md` (leads frame), Apollo campaign scope v2.6 (20th November 2026, Rex's working scope, approved by Christopher on 20th November and built in commit 5b809f8)
@@ -18,14 +18,12 @@ A good lead is a contact-ready card as defined in `29_LEAD_HUNTER_BOT.md`: a nam
 
 Noted 25th November 2026, from the approved pipeline fix. The leads list now keeps no-contact rows in a separate research group, and contact-ready cards show first. The same morning, Christopher corrected the search: a headcount range is optional per campaign and off by default, there is no size cap, and large companies stay in when the contact leads people, HR, learning and development, culture, events, office, or workplace. Staffing, recruiting, job boards, and outsourcing or BPO stay out. This note does not approve the rest of this draft.
 
-## Layer 2. Autonomous weekly strategy
+## Layer 2. Weekly segment
 
-Hunter picks and switches segments itself, without sign-off. In Christopher's words, it is a moving feast.
+Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3).
 
-- At the start of each week, on its own initiative, Hunter presents the segments it has chosen and the rationale: why each is good and relevant to Unearth Self in the corporate retreat market. This is for visibility, not for sign-off.
-- Hunter can change course mid-week if the evidence says so, and records the change and the reason.
-
-**Change from the current rule:** see "Effect on existing rules" below.
+- At the start of each week, Hunter picks from that list and presents the segments and the rationale: why each is good and relevant to Unearth Self in the corporate retreat market.
+- A segment that is not on the list, and any change to the list, waits for Christopher's approval.
 
 ## Layer 3. Quality lead provision
 
@@ -39,7 +37,7 @@ Conversion is the yardstick. Hunter judges its own performance on how its leads 
 
 ## Effect on existing rules
 
-Once partners approve this draft, it supersedes the 20th November 2026 rule in scope v2.6 and `29_LEAD_HUNTER_BOT.md` that the weekly segment needs Christopher's sign-off. `29_LEAD_HUNTER_BOT.md`, `30_LEADS_STRATEGY.md` and scope v2.6 would then need matching edits. They are not edited now.
+Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3). This brief does not let Hunter switch segments without Christopher's sign-off. Docs 29 and 30 are updated to match in this same PR.
 
 ## Current gap, as of 24th November 2026
 
@@ -63,3 +61,7 @@ These are proposals only. None is approved or built. The order is a light rankin
    - Work more companies per run.
 
 No target in this draft is set beyond 48 a day. Any new target needs a partner decision.
+
+## Changelog
+
+- 3rd December 2026 — O1. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3).
