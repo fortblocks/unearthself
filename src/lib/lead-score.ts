@@ -125,11 +125,18 @@ export type LeadConsent = CanadaConsent | UnitedStatesConsent;
 export type ConsentPendingReview = {
   id: string;
   sourceUrl: string;
+  /** The source passage Archer quoted. This is not roleFit. */
   quote: string;
   checkedOn: string;
   recordedAt: string;
   writer: "archer";
   narrows: boolean;
+  /** The finding's own legal fields. They do not replace the gate record. */
+  country?: "Canada" | "United States";
+  emailSource?: string;
+  noUnsolicitedStatement?: ConsentYesNo;
+  roleFit?: string;
+  state?: string;
 };
 
 export type Company = {

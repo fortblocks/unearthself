@@ -768,6 +768,10 @@ test("the staff test card shows each missing consent field above Send now", () =
     assert.equal(html.includes(line), true);
     assert.ok(html.indexOf(line) < sendAt);
   }
+  assert.equal(html.includes("Consent saved."), false);
+  const missingAt = html.indexOf("Missing: email source");
+  const holdAt = html.indexOf("Sending is on hold until the consent rules are signed off.");
+  assert.ok(missingAt >= 0 && holdAt > missingAt);
   const openingTags = html.match(/<p\b[^>]*>/g) ?? [];
   for (const label of ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"]) {
     const tag = openingTags.find((item) => item.includes(`data-consent-line="${label}"`)) ?? "";

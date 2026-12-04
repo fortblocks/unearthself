@@ -298,7 +298,7 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
                 preview.consent.country === "Canada" && canadaEmailSource(preview.consent).startsWith("https://")
                   ? canadaEmailSource(preview.consent)
                   : company.sourceUrl,
-              quote: preview.consent.country === "Canada" ? preview.consent.roleFit : "",
+              quote: text(row.quote, 500),
               checkedOn:
                 preview.consent.country === "Canada" ? preview.consent.checkedOn : edmontonToday(consentClockDate()),
               narrows: consentFindingNarrows({

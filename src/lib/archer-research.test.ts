@@ -888,8 +888,9 @@ describe("archer predraft", { concurrency: 1 }, () => {
             emailSource: "https://other.example/team",
             checkedOn: "2026-12-04",
             noUnsolicitedStatement: "no",
-            roleFit: "The page now says no unsolicited email.",
+            roleFit: "People Lead books team offsites.",
           },
+          quote: "The page now says no unsolicited email.",
         }),
       }),
     );
@@ -902,6 +903,11 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(pending?.writer, "archer");
     assert.equal(pending?.sourceUrl, "https://other.example/team");
     assert.equal(pending?.quote, "The page now says no unsolicited email.");
+    assert.equal(pending?.roleFit, "People Lead books team offsites.");
+    assert.notEqual(pending?.quote, pending?.roleFit);
+    assert.equal(pending?.emailSource, "https://other.example/team");
+    assert.equal(pending?.noUnsolicitedStatement, "no");
+    assert.equal(pending?.country, "Canada");
     assert.equal(pending?.checkedOn, "2026-12-04");
     assert.equal(pending?.recordedAt, "2026-12-04T18:00:00.000Z");
     assert.equal(pending?.narrows, true);

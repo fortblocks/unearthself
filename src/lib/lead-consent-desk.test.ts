@@ -4,11 +4,14 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { SignJWT } from "jose";
 import { saveLeadConsentRecord } from "./lead-consent-desk-server.ts";
+import { readConsentWrite } from "./lead-consent.ts";
 import {
   CONSENT_NOT_SAVED,
+  CONSENT_STAFF_RECORD,
   useBeforeConsentCommitForTests,
   useConsentClockForTests,
   useConsentReleaseForTests,
+  writeStampedCardConsent,
 } from "./lead-consent-write.ts";
 import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
 import {
@@ -637,5 +640,206 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
     assert.equal(result.ok, true);
     const consent = storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada");
     assert.equal(consent?.recordedAt, "2026-12-03T15:00:00.001Z");
+    assert.notEqual(consent?.recordedAt, storedAt);
+  });
+
+  test("M5 a commit whose lock token was replaced does not write the book", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, book([card("ada")]));
+    useBeforeConsentCommitForTests(async () => {
+      await redis.set(LEADS_LOCK_KEY, "stolen");
+    });
+    const before = await redis.get(LEADS_KEY);
+    const result = await asDesk(await staffCookie(), () =>
+      saveLeadConsentRecord({ cardId: "ada", consent: canadaBody() }),
+    );
+    assert.deepEqual(result, { ok: false, error: "Lead book is busy" });
+    assert.deepEqual(await redis.get(LEADS_KEY), before);
+  });
+
+  test("M8 Archer does not replace a staff consent record", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const staff: LeadConsent = {
+      country: "Canada",
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: STAFF_EMAIL,
+    };
+    await redis.set(LEADS_KEY, book([card("ada", { consent: staff })]));
+    const result = await writeStampedCardConsent({
+      cardId: "ada",
+      writer: "archer",
+      expectedRecordedAt: null,
+      consentFor: (company) =>
+        readConsentWrite(company, {
+          country: "Canada",
+          emailSource: "https://other.example/team",
+          checkedOn: "2026-12-01",
+          noUnsolicitedStatement: "no",
+          roleFit: "People Lead books team offsites.",
+        }),
+      pendingReview: {
+        sourceUrl: "https://other.example/team",
+        quote: "The page says no unsolicited email.",
+        checkedOn: "2026-12-01",
+        narrows: true,
+      },
+    });
+    assert.equal(result.ok, false);
+    if (result.ok || !("reason" in result)) return;
+    assert.equal(result.reason, CONSENT_STAFF_RECORD);
+    assert.deepEqual(storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada"), staff);
+  });
+
+  test("M3c a stamped card is refused when the desk sends no seen version", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const staff: LeadConsent = {
+      country: "Canada",
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: STAFF_EMAIL,
+    };
+    await redis.set(LEADS_KEY, book([card("ada", { consent: staff })]));
+    const result = await asDesk(await staffCookie(), () =>
+      saveLeadConsentRecord({ cardId: "ada", consent: canadaBody() }),
+    );
+    assert.deepEqual(result, { ok: false, reason: "changed, reload" });
+    assert.deepEqual(storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada"), staff);
+  });
+
+  test("M9 the stored stamp is the server clock, not the version the desk sent", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const seen = "2026-12-02T15:00:00.000Z";
+    const staff: LeadConsent = {
+      country: "Canada",
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: seen,
+      writer: STAFF_EMAIL,
+    };
+    await redis.set(LEADS_KEY, book([card("ada", { consent: staff })]));
+    useConsentClockForTests(() => "2026-12-05T18:00:00.000Z");
+    const result = await asDesk(await staffCookie(), () =>
+      saveLeadConsentRecord({
+        cardId: "ada",
+        consent: canadaBody({ recordedAt: seen, roleFit: "People Lead books the next offsite." }),
+      }),
+    );
+    assert.equal(result.ok, true);
+    const consent = storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada");
+    assert.equal(consent?.recordedAt, "2026-12-05T18:00:00.000Z");
+    assert.notEqual(consent?.recordedAt, seen);
+    assert.equal(consent?.writer, STAFF_EMAIL);
+  });
+
+  test("M1b and M1c history keeps every prior record and ignores a client history", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, book([card("ada")]));
+    const cookie = await staffCookie();
+    const first = await asDesk(cookie, () =>
+      saveLeadConsentRecord({
+        cardId: "ada",
+        consent: canadaBody({ roleFit: "First offsite.", history: [{ country: "Canada", roleFit: "forged history" }] }),
+      }),
+    );
+    assert.equal(first.ok, true);
+    const second = await asDesk(cookie, () =>
+      saveLeadConsentRecord({
+        cardId: "ada",
+        consent: canadaBody({
+          roleFit: "Second offsite.",
+          recordedAt: first.ok ? storedConsent(first.book, "ada")?.recordedAt : "",
+          history: [{ country: "Canada", roleFit: "forged history" }],
+        }),
+      }),
+    );
+    assert.equal(second.ok, true);
+    const third = await asDesk(cookie, () =>
+      saveLeadConsentRecord({
+        cardId: "ada",
+        consent: canadaBody({
+          roleFit: "Third offsite.",
+          recordedAt: second.ok ? storedConsent(second.book, "ada")?.recordedAt : "",
+        }),
+      }),
+    );
+    assert.equal(third.ok, true);
+    const consent = storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada");
+    assert.equal(consent?.history?.length, 2);
+    assert.equal(consent?.history?.[0]?.roleFit, "First offsite.");
+    assert.equal(consent?.history?.[1]?.roleFit, "Second offsite.");
+    assert.equal(JSON.stringify(consent?.history).includes("forged history"), false);
+  });
+
+  test("M11 a later Archer finding appends a pending entry and the stamp stays monotonic when the clock moves back", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const staff: LeadConsent = {
+      country: "Canada",
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: STAFF_EMAIL,
+    };
+    await redis.set(LEADS_KEY, book([card("ada", { consent: staff })]));
+    const finding = {
+      country: "Canada" as const,
+      emailSource: "https://other.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "no" as const,
+      roleFit: "People Lead books team offsites.",
+    };
+    useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+    const first = await writeStampedCardConsent({
+      cardId: "ada",
+      writer: "archer",
+      expectedRecordedAt: null,
+      consentFor: (company) => readConsentWrite(company, finding),
+      pendingReview: {
+        sourceUrl: "https://other.example/team",
+        quote: "First source quote.",
+        checkedOn: "2026-12-01",
+        narrows: true,
+      },
+    });
+    assert.equal(first.ok, false);
+    useConsentClockForTests(() => "2026-12-04T17:00:00.000Z");
+    const second = await writeStampedCardConsent({
+      cardId: "ada",
+      writer: "archer",
+      expectedRecordedAt: null,
+      consentFor: (company) => readConsentWrite(company, finding),
+      pendingReview: {
+        sourceUrl: "https://other.example/team",
+        quote: "Second source quote.",
+        checkedOn: "2026-12-01",
+        narrows: true,
+      },
+    });
+    assert.equal(second.ok, false);
+    const saved = (await redis.get<LeadsBook>(LEADS_KEY))?.companies.find((company) => company.id === "ada");
+    assert.deepEqual(saved?.consent, staff);
+    assert.equal(saved?.consentPendingReview?.length, 2);
+    assert.equal(saved?.consentPendingReview?.[0]?.quote, "First source quote.");
+    assert.equal(saved?.consentPendingReview?.[0]?.roleFit, "People Lead books team offsites.");
+    assert.notEqual(saved?.consentPendingReview?.[0]?.quote, saved?.consentPendingReview?.[0]?.roleFit);
+    assert.equal(saved?.consentPendingReview?.[1]?.quote, "Second source quote.");
+    assert.equal(saved?.consentPendingReview?.[0]?.recordedAt, "2026-12-04T18:00:00.000Z");
+    assert.equal(saved?.consentPendingReview?.[1]?.recordedAt, "2026-12-04T18:00:00.001Z");
   });
 });

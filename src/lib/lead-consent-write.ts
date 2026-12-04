@@ -155,6 +155,14 @@ export async function writeStampedCardConsent(input: {
   }
 }
 
+/** The newest server stamp on the gate record or a pending entry. Pending stamps stay after it. */
+function latestRecordedAt(company: Company): string | undefined {
+  const stamps = [company.consent?.recordedAt, ...(company.consentPendingReview ?? []).map((entry) => entry.recordedAt)].filter(
+    (stamp): stamp is string => typeof stamp === "string" && stamp.length > 0,
+  );
+  return stamps.reduce<string | undefined>((latest, stamp) => (latest == null || stamp > latest ? stamp : latest), undefined);
+}
+
 function staffConsentPresent(consent: LeadConsent | undefined) {
   return Boolean(consent) && consent?.writer !== "archer";
 }
@@ -172,7 +180,7 @@ async function keepStaffRecord(
   draft: PendingReviewDraft | undefined,
 ): Promise<StampedConsentResult> {
   const gate = company.consent;
-  const recordedAt = nextRecordedAt(undefined, consentNowIso());
+  const recordedAt = nextRecordedAt(latestRecordedAt(company), consentNowIso());
   const entry: ConsentPendingReview = {
     id: crypto.randomUUID(),
     sourceUrl: draft?.sourceUrl ?? "",
@@ -181,6 +189,14 @@ async function keepStaffRecord(
     recordedAt,
     writer: "archer",
     narrows: draft?.narrows === true,
+    country: finding.country,
+    ...(finding.country === "Canada"
+      ? {
+          emailSource: finding.emailSource,
+          noUnsolicitedStatement: finding.noUnsolicitedStatement,
+          roleFit: finding.roleFit,
+        }
+      : { state: finding.state }),
   };
   // Copy the stored list and append. Never drop or rewrite an earlier pending entry.
   const pending = [...(company.consentPendingReview ?? []), entry];

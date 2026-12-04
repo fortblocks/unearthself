@@ -17,7 +17,7 @@ import {
   type LeadsBook,
   type LeadsRedis,
 } from "./leads-book.ts";
-import { nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
+import { useConsentClockForTests } from "./lead-consent-clock.ts";
 import { redisLockStore } from "./redis-fake.ts";
 
 function card(id: string, domain: string, extra: Partial<Company> = {}): Company {
@@ -367,8 +367,6 @@ test("import into an empty book stamps server time and ignores a client or futur
   };
   const placed = { place: "Calgary, Alberta, Canada", city: "Calgary" as const };
   try {
-    assert.equal(nextRecordedAt("2099-01-01T00:00:00.000Z", "2026-12-04T18:00:00.000Z"), "2026-12-04T18:00:00.000Z");
-    assert.equal(nextRecordedAt("1999-01-01T00:00:00.000Z", "2026-12-04T18:00:00.000Z"), "2026-12-04T18:00:00.000Z");
     const imported = await importLeadsCompaniesBook(
       [card("ada", "ada.example", { ...placed, consent: forged })],
       "desk@unearthself.xyz",
@@ -380,7 +378,8 @@ test("import into an empty book stamps server time and ignores a client or futur
     assert.equal(stored?.history, undefined);
     const future = {
       ...forged,
-      recordedAt: "2099-01-01T00:00:00.000Z",
+      recordedAt: "2999-01-01T00:00:00.000Z",
+      writer: "chris@forged",
     };
     await redis.del(LEADS_KEY);
     const againEmpty = await importLeadsCompaniesBook(
@@ -389,7 +388,10 @@ test("import into an empty book stamps server time and ignores a client or futur
     );
     const futureStored = againEmpty.companies.find((company) => company.id === "future")?.consent;
     assert.equal(futureStored?.recordedAt, "2026-12-04T18:00:00.000Z");
-    assert.notEqual(futureStored?.recordedAt, "2099-01-01T00:00:00.000Z");
+    assert.notEqual(futureStored?.recordedAt, "2999-01-01T00:00:00.000Z");
+    assert.equal(futureStored?.writer, "desk@unearthself.xyz");
+    assert.notEqual(futureStored?.writer, "chris@forged");
+    assert.equal(futureStored?.history, undefined);
     const kept = stampedCanada();
     await redis.set(LEADS_KEY, book([card("ada", "ada.example", { consent: kept })]));
     const again = await importLeadsCompaniesBook([card("ada", "ada.example", { consent: forged, buyerTitle: "Replaced" })]);

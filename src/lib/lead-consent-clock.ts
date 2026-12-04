@@ -23,16 +23,15 @@ export function consentClockDate() {
 }
 
 /**
- * A new stamp is the server clock, or one millisecond after the stored stamp when the clock is not later.
- * The first save, with no stored stamp, equals the clock. A client recordedAt is never used.
- * A stored time later than the clock is ignored, so a future stamp cannot move recordedAt forward.
+ * A new stamp is the server clock, or one millisecond after the stored stamp when that stamp is later.
+ * A clock that moves backward still stays after the stored stamp.
+ * The first save, with no stored stamp, equals the clock. Callers do not pass a client recordedAt.
  */
 export function nextRecordedAt(stored: string | undefined, nowIso = consentNow()): string {
   const now = Date.parse(nowIso);
   const clock = Number.isNaN(now) ? Date.now() : now;
   const previous = stored ? Date.parse(stored) : Number.NaN;
-  const usable = Number.isNaN(previous) || previous > clock ? Number.NaN : previous;
-  const stamp = Number.isNaN(usable) ? clock : Math.max(clock, usable + 1);
+  const stamp = Number.isNaN(previous) ? clock : Math.max(clock, previous + 1);
   return new Date(stamp).toISOString();
 }
 
