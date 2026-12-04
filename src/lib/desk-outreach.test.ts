@@ -489,7 +489,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     const bots = readFileSync(new URL("../routes/admin.bots.tsx", import.meta.url), "utf8");
     const view = readFileSync(new URL("./lead-card-view.ts", import.meta.url), "utf8");
     const status = readFileSync(new URL("../components/desk/ChrisGmailStatus.tsx", import.meta.url), "utf8");
-    assert.match(leads, /Consent saved, sending held/);
+    assert.equal(leads.includes("Consent saved, sending held."), false);
+    assert.equal(leads.includes("consent sending held pending CO-15"), false);
     assert.match(leads, /ChrisGmailStatus compact/);
     assert.match(bots, /Connect Google|ChrisGmailStatus/);
     assert.match(status, /Connect Google/);
@@ -514,7 +515,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(predraft.includes("wakeCocoDraft"), true);
     assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
-    assert.match(outreach, /Consent saved, sending held/);
+    assert.match(outreach, /Letter ready\./);
+    assert.equal(outreach.includes("consent sending held pending CO-15"), false);
   });
 
   test("Send All calls sendOutreachNow once per selected card and records the fresh preview hash", async () => {

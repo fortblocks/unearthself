@@ -166,6 +166,10 @@ export type ConsentDeskLine = {
 export type ConsentDesk = {
   country: PhaseOneCountry;
   lines: ConsentDeskLine[];
+  /** A consent object is stored on the card. Missing fields are not the same as no record. */
+  recorded: boolean;
+  /** The legal fields are complete, so the hold line may say consent was saved. */
+  complete: boolean;
 };
 
 export type ConsentWrite =
@@ -279,6 +283,11 @@ function unitedStatesLine(consent: LeadConsent | null | undefined): ConsentDeskL
 
 /** What the lead card shows above Send. */
 export function consentDesk(company: ConsentCard): ConsentDesk {
+  const view = consentView(company);
+  return { ...view, recorded: company.consent != null, complete: consentRefusal(view, company) === "" };
+}
+
+function consentView(company: ConsentCard): Pick<ConsentDesk, "country" | "lines"> {
   const country = companyCountry({ place: company.place, city: company.city });
   if (country === "Canada") return { country, lines: canadaLines(company.consent) };
   if (country === "United States") return { country, lines: [unitedStatesLine(company.consent)] };
@@ -290,8 +299,7 @@ export function consentDesk(company: ConsentCard): ConsentDesk {
  * Why Send must refuse, or an empty string when the consent record allows it.
  * Unknown and any country outside Canada and the United States are refused.
  */
-export function consentSendRefusal(company: ConsentCard): string {
-  const view = consentDesk(company);
+function consentRefusal(view: Pick<ConsentDesk, "country" | "lines">, company: ConsentCard): string {
   if (view.country === "unknown") return CONSENT_UNKNOWN_COUNTRY;
   if (view.country !== "Canada" && view.country !== "United States") return CONSENT_OUTSIDE_COUNTRY;
   const missing = view.lines.filter((line) => line.missing);
@@ -303,10 +311,27 @@ export function consentSendRefusal(company: ConsentCard): string {
   return "";
 }
 
+export function consentSendRefusal(company: ConsentCard): string {
+  return consentRefusal(consentView(company), company);
+}
+
 /** Sending stays off until the conflict gate in CO-15 replaces this hold. This is a code constant. It does not read the environment. */
 export const CONSENT_SENDING_HELD = true;
+/** Server refusal and logs only. The desk never shows this string. */
 export const CONSENT_SENDING_HELD_REASON = "consent sending held pending CO-15";
-export const CONSENT_SENDING_HELD_LABEL = "Consent saved, sending held.";
+/** Shown only when the consent record is complete. */
+export const CONSENT_HOLD_COMPLETE = "Consent saved. Sending is on hold until the consent rules are signed off.";
+/** Shown when the record is missing or incomplete. It does not claim consent was saved. */
+export const CONSENT_HOLD_INCOMPLETE = "Sending is on hold until the consent rules are signed off.";
+export const CONSENT_HOLD_NONE = "No consent record yet.";
+export const CONSENT_FROM_LINE = "From chris@badlandsbootcamp.com";
+export const CONSENT_NOT_SENT = "Not sent";
+export const SEND_ALL_HELD_LABEL = "Sending held";
+export const SEND_ALL_HELD_HELPER = CONSENT_HOLD_INCOMPLETE;
+
+export function consentHoldSentence(complete: boolean) {
+  return complete ? CONSENT_HOLD_COMPLETE : CONSENT_HOLD_INCOMPLETE;
+}
 
 let consentSendingHeldForTests: boolean | null = null;
 

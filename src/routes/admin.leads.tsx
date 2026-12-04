@@ -28,7 +28,7 @@ import {
   LeadCardActions,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
-import { consentDesk } from "@/lib/lead-consent";
+import { consentDesk, consentSendingHeld } from "@/lib/lead-consent";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -707,9 +707,11 @@ function CompanyList({
           confirmItems={confirmItems}
           onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
           onOpenConfirm={() => {
+            if (consentSendingHeld()) return;
             if (chosen.length > 0 && bulk.googleConnected) setConfirming(true);
           }}
           onConfirm={() => {
+            if (consentSendingHeld()) return;
             if (sendingRef.current || bulk.sending || confirmItems.length === 0) return;
             sendingRef.current = true;
             const ids = confirmItems.map((item) => item.id);
@@ -1280,7 +1282,6 @@ function CompanyPanel({
         </div>
       </form>
 
-      <p className="text-sm text-shale">Consent saved, sending held.</p>
       <LeadCardActions
         cardId={company.id}
         coco={coco}

@@ -45,8 +45,8 @@ export const importLeadsCompanies = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
     const { importLeadsCompaniesBook } = await import("@/lib/leads-book");
-    await requireStaffSession();
-    return importLeadsCompaniesBook(data.companies);
+    const session = await requireStaffSession();
+    return importLeadsCompaniesBook(data.companies, session.email);
   });
 
 export const setLeadsMorningCount = createServerFn({ method: "POST" })

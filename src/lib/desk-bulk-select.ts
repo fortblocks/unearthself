@@ -4,16 +4,15 @@
  */
 
 import { createElement, type ReactNode } from "react";
-import { CONSENT_SENDING_HELD_LABEL, consentSendingHeld } from "./lead-consent.ts";
+import { consentSendingHeld, SEND_ALL_HELD_HELPER, SEND_ALL_HELD_LABEL } from "./lead-consent.ts";
 
 export const BULK_UNCHECKED = "Coco has not checked this letter.";
 export const BULK_NO_LETTER = "No letter on this card.";
 export const BULK_ALREADY_SENT = "Already sent for this touch.";
 export const BULK_SELECT_ALL = "Select all";
-export const BULK_CONFIRM_TITLE = "Sending held";
+export const BULK_CONFIRM_TITLE = "Send these emails";
 export const BULK_CONFIRM_BUTTON = "Send these";
 export const BULK_CANCEL_BUTTON = "Cancel";
-export const BULK_CONSENT_LINE = CONSENT_SENDING_HELD_LABEL;
 
 export type BulkSelection = "none" | "some" | "all";
 
@@ -87,7 +86,7 @@ export function toggleBulkSelectAll(sendableIds: readonly string[], selected: Re
 const buttonClass =
   "inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-ember bg-ember px-3 text-sm font-semibold text-coal";
 const buttonDisabledClass =
-  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-shale";
+  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-muted";
 const quietClass =
   "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
 
@@ -161,8 +160,15 @@ export function LeadBulkBar({
   onCancel: () => void;
 }) {
   const held = consentSendingHeld();
-  const sendDisabled = !googleConnected || selectedCount === 0 || sending;
-  const title = !googleConnected ? "Reconnect Google" : selectedCount === 0 ? "Select a letter to send" : undefined;
+  const selectionHeld = held && selectedCount > 0;
+  const sendDisabled = !googleConnected || selectedCount === 0 || sending || selectionHeld;
+  const title = !googleConnected
+    ? "Reconnect Google"
+    : selectedCount === 0
+      ? "Select a letter to send"
+      : selectionHeld
+        ? SEND_ALL_HELD_HELPER
+        : undefined;
   const nodes: ReactNode[] = [
     createElement(
       "div",
@@ -191,11 +197,16 @@ export function LeadBulkBar({
           type: "button",
           className: sendDisabled ? buttonDisabledClass : buttonClass,
           disabled: sendDisabled,
+          "aria-disabled": sendDisabled ? "true" : "false",
+          ...(selectionHeld ? { "aria-describedby": "send-all-hold" } : {}),
           title,
-          onClick: onOpenConfirm,
+          onClick: selectionHeld ? undefined : onOpenConfirm,
         },
-        sendAllLabel(selectedCount),
+        selectionHeld ? SEND_ALL_HELD_LABEL : sendAllLabel(selectedCount),
       ),
+      selectionHeld
+        ? createElement("p", { id: "send-all-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER)
+        : null,
     ),
   ];
   if (confirming) {
@@ -213,7 +224,6 @@ export function LeadBulkBar({
           { className: "text-sm text-coal", "data-bulk-count": String(confirmItems.length) },
           bulkConfirmCount(confirmItems.length),
         ),
-        createElement("p", { className: "text-sm text-coal" }, BULK_CONSENT_LINE),
         createElement(
           "ul",
           { className: "grid gap-2" },
@@ -221,9 +231,8 @@ export function LeadBulkBar({
             createElement(
               "li",
               { key: item.id, className: "text-sm text-coal" },
-              createElement("p", null, `To ${item.to}`),
-              createElement("p", null, item.email),
-              createElement("p", null, `Subject ${item.subject}`),
+              createElement("p", null, item.to),
+              createElement("p", null, `Subject: ${item.subject}`),
             ),
           ),
         ),
@@ -237,10 +246,13 @@ export function LeadBulkBar({
               type: "button",
               className: sending || held ? buttonDisabledClass : buttonClass,
               disabled: sending || confirmItems.length === 0 || held,
-              onClick: onConfirm,
+              "aria-disabled": sending || confirmItems.length === 0 || held ? "true" : "false",
+              ...(held ? { "aria-describedby": "send-these-hold" } : {}),
+              onClick: held ? undefined : onConfirm,
             },
             BULK_CONFIRM_BUTTON,
           ),
+          held ? createElement("p", { id: "send-these-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER) : null,
           createElement(
             "button",
             {

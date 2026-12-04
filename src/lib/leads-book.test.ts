@@ -17,6 +17,7 @@ import {
   type LeadsBook,
   type LeadsRedis,
 } from "./leads-book.ts";
+import { nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import { redisLockStore } from "./redis-fake.ts";
 
 function card(id: string, domain: string, extra: Partial<Company> = {}): Company {
@@ -354,9 +355,10 @@ test("a stale save keeps a stored consent record on an archived card and does no
   }
 });
 
-test("import into an empty book keeps a validated stamp and does not replace a book that already has history", async () => {
+test("import into an empty book stamps server time and ignores a client or future stamp", async () => {
   const redis = memoryRedis();
   useRedisClientForTests(redis as unknown as LeadsRedis);
+  useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
   const forged = {
     ...canadaConsent(),
     recordedAt: "1999-01-01T00:00:00.000Z",
@@ -365,12 +367,29 @@ test("import into an empty book keeps a validated stamp and does not replace a b
   };
   const placed = { place: "Calgary, Alberta, Canada", city: "Calgary" as const };
   try {
-    const imported = await importLeadsCompaniesBook([card("ada", "ada.example", { ...placed, consent: forged })]);
+    assert.equal(nextRecordedAt("2099-01-01T00:00:00.000Z", "2026-12-04T18:00:00.000Z"), "2026-12-04T18:00:00.000Z");
+    assert.equal(nextRecordedAt("1999-01-01T00:00:00.000Z", "2026-12-04T18:00:00.000Z"), "2026-12-04T18:00:00.000Z");
+    const imported = await importLeadsCompaniesBook(
+      [card("ada", "ada.example", { ...placed, consent: forged })],
+      "desk@unearthself.xyz",
+    );
     const stored = imported.companies.find((company) => company.id === "ada")?.consent;
     assert.equal(stored?.country, "Canada");
-    assert.equal(stored && "recordedAt" in stored ? stored.recordedAt : undefined, "1999-01-01T00:00:00.000Z");
-    assert.equal(stored && "writer" in stored ? stored.writer : undefined, "client");
-    assert.equal(stored?.history?.length, 1);
+    assert.equal(stored && "recordedAt" in stored ? stored.recordedAt : undefined, "2026-12-04T18:00:00.000Z");
+    assert.equal(stored && "writer" in stored ? stored.writer : undefined, "desk@unearthself.xyz");
+    assert.equal(stored?.history, undefined);
+    const future = {
+      ...forged,
+      recordedAt: "2099-01-01T00:00:00.000Z",
+    };
+    await redis.del(LEADS_KEY);
+    const againEmpty = await importLeadsCompaniesBook(
+      [card("future", "future.example", { ...placed, consent: future })],
+      "desk@unearthself.xyz",
+    );
+    const futureStored = againEmpty.companies.find((company) => company.id === "future")?.consent;
+    assert.equal(futureStored?.recordedAt, "2026-12-04T18:00:00.000Z");
+    assert.notEqual(futureStored?.recordedAt, "2099-01-01T00:00:00.000Z");
     const kept = stampedCanada();
     await redis.set(LEADS_KEY, book([card("ada", "ada.example", { consent: kept })]));
     const again = await importLeadsCompaniesBook([card("ada", "ada.example", { consent: forged, buyerTitle: "Replaced" })]);
@@ -378,6 +397,7 @@ test("import into an empty book keeps a validated stamp and does not replace a b
     assert.equal((await storedCard(redis, "ada"))?.consent?.history?.length, 1);
     assert.notEqual((await storedCard(redis, "ada"))?.buyerTitle, "Replaced");
   } finally {
+    useConsentClockForTests(null);
     useRedisClientForTests(null);
   }
 });

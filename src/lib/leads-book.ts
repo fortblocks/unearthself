@@ -152,9 +152,8 @@ export type SaveBookOptions = {
   /** New cards this write claims. Logged when the read-back does not contain them. */
   filed?: readonly FiledCardRef[];
   /**
-   * Empty-book import only. Legal fields are still validated.
-   * History, recordedAt, and writer are kept because this restores a book this desk already wrote.
-   * Staff-only. A non-empty book is not touched by import.
+   * Empty-book import. Legal fields are still validated, then stamped with server time and the staff writer.
+   * The client's recordedAt, writer, and history are ignored, including a future stamp.
    */
   restoreConsentStamps?: boolean;
   /** Writer stamped onto a new card's validated consent. Staff session email, or "staff". */
@@ -197,7 +196,7 @@ function wait(ms: number) {
  * shortens history. Only writeStampedCardConsent may change a stored consent.
  * A pending-review list on an existing card stays whole. Incoming lists are not applied.
  * A new card is validated. A save or replace stamps server recordedAt and writer.
- * An empty-book restore keeps the imported stamp after the legal fields pass.
+ * An empty-book import stamps server time and the staff writer. Client stamps are ignored.
  */
 export function mergeSavedCompanies(
   current: readonly Company[],
@@ -395,8 +394,8 @@ export function consentWithoutClientStamp(company: Company): Company {
 
 /**
  * A new card does not keep an unvalidated or unstamped consent.
- * Save and replace validate the legal fields, then stamp server recordedAt and the staff writer.
- * Empty-book import validates the same fields, then puts the imported stamp back.
+ * Save, replace, and empty-book import validate the legal fields, then stamp server recordedAt and the staff writer.
+ * Client history, recordedAt, and writer are not kept. A stored future time is not a stamp.
  * An invalid consent is dropped and logged. The card is still saved.
  */
 function settleNewCardConsent(
@@ -412,18 +411,8 @@ function settleNewCardConsent(
     delete dropped.consent;
     return dropped;
   }
-  if (options.restoreConsentStamps) {
-    const restored: LeadConsent = { ...written.consent };
-    if (company.consent.history) restored.history = [...company.consent.history];
-    if (company.consent.recordedAt) restored.recordedAt = company.consent.recordedAt;
-    if (company.consent.writer) restored.writer = company.consent.writer;
-    return {
-      ...stripped,
-      consent: restored,
-      ...(company.consentPendingReview ? { consentPendingReview: [...company.consentPendingReview] } : {}),
-    };
-  }
   const writer = options.consentWriter?.trim() || "staff";
+  // The client's recordedAt is not passed in, so a 1999 or 2099 stamp cannot land.
   return { ...stripped, consent: { ...written.consent, recordedAt: nextRecordedAt(undefined), writer } };
 }
 
@@ -489,14 +478,14 @@ export async function saveLeadsCompanyBook(company: Company, draftRevision?: num
 
 /**
  * importLeadsCompanies writes only when the book is empty.
- * That restore keeps history, recordedAt, and writer after readConsentWrite accepts the legal fields.
+ * Legal fields still pass readConsentWrite. The stamp is server time and the staff writer.
+ * Client history, recordedAt, and writer are ignored, including a future time.
  * A non-empty book is left as stored. This is staff-only.
  */
-export async function importLeadsCompaniesBook(companies: Company[]): Promise<LeadsBook> {
+export async function importLeadsCompaniesBook(companies: Company[], writer = "staff"): Promise<LeadsBook> {
   const loaded = await loadBook();
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
   if (loaded.book.companies.length > 0) return loaded.book;
   const next: LeadsBook = { ...loaded.book, companies };
-  await saveBook(next, { restoreConsentStamps: true });
-  return next;
+  return (await saveBook(next, { restoreConsentStamps: true, consentWriter: writer.trim() || "staff" })).book;
 }

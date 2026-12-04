@@ -840,6 +840,16 @@ test("the staff test card shows each missing consent field above Send now", () =
   assert.equal(ready.includes("No unsolicited statement: yes"), true);
   assert.equal(ready.includes('href="https://northwind.example/team"'), true);
   assert.equal(ready.includes("Published email URL:"), true);
+  assert.match(ready, /text-coal underline/);
+  assert.equal(ready.includes("text-ember"), false);
+  assert.equal((ready.match(/data-send-hold="true"/g) ?? []).length, 1);
+  assert.equal(ready.includes("Consent saved. Sending is on hold until the consent rules are signed off."), true);
+  assert.equal(ready.includes("From chris@badlandsbootcamp.com"), true);
+  assert.equal(ready.includes("Not sent"), true);
+  assert.equal(ready.includes("No consent record yet."), false);
+  assert.equal(ready.includes("consent sending held pending CO-15"), false);
+  assert.match(ready, /aria-describedby="send-hold-filled"/);
+  assert.match(ready, /text-muted/);
   assert.equal(consentSendRefusal(filled), "");
   const pageSource = deskCard({ id: "page-source", place: "Calgary, Alberta, Canada", city: "Calgary" });
   pageSource.consent = {

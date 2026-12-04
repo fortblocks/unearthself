@@ -7,8 +7,6 @@ import {
   BULK_ALREADY_SENT,
   BULK_CANCEL_BUTTON,
   BULK_CONFIRM_BUTTON,
-  BULK_CONFIRM_TITLE,
-  BULK_CONSENT_LINE,
   bulkConfirmCount,
   BULK_NO_LETTER,
   BULK_SELECT_ALL,
@@ -112,7 +110,7 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
     }),
   );
   assert.match(mixed, /aria-checked="mixed"/);
-  assert.match(mixed, /Send All \(1\)/);
+  assert.match(mixed, /Sending held/);
   assert.match(mixed, /id="lead-send-all"[^>]*disabled/);
   assert.match(mixed, /title="Reconnect Google"/);
 
@@ -136,19 +134,23 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   );
   assert.match(ready, /aria-checked="true"/);
   const sendAll = ready.match(/<button id="lead-send-all"[^>]*>[\s\S]*?<\/button>/);
-  assert.equal(sendAll?.[0]?.includes("disabled") ?? true, false);
-  assert.match(sendAll?.[0] ?? "", /Send All \(2\)/);
-  assert.match(ready, new RegExp(BULK_CONFIRM_TITLE));
+  assert.match(sendAll?.[0] ?? "", /Sending held/);
+  assert.match(ready, /Sending held/);
+  assert.match(ready, /id="lead-send-all"[^>]*disabled/);
+  assert.match(ready, /aria-describedby="send-all-hold"/);
+  assert.match(ready, /Sending is on hold until the consent rules are signed off\./);
+  assert.equal(ready.includes("Consent saved. Sending is on hold"), false);
+  assert.match(ready, /id="lead-send-these"[^>]*disabled/);
+  assert.match(ready, /aria-disabled="true"/);
+  assert.match(ready, /aria-describedby="send-these-hold"/);
   assert.match(ready, new RegExp(bulkConfirmCount(2)));
   assert.match(ready, /data-bulk-count="2"/);
-  assert.equal(BULK_CONSENT_LINE, "Consent saved, sending held.");
-  assert.equal(ready.includes(BULK_CONSENT_LINE), true);
+  assert.equal(ready.includes("consent sending held pending CO-15"), false);
   assert.equal(ready.includes("consent sheet"), false);
-  assert.match(ready, /To Ada North &lt;ada@northwind\.example&gt;/);
-  assert.match(ready, /ada@northwind\.example/);
-  assert.match(ready, /bea@northwind\.example/);
-  assert.match(ready, /Subject A different room/);
-  assert.match(ready, /Subject A second room/);
+  assert.match(ready, /Ada North &lt;ada@northwind\.example&gt;/);
+  assert.equal(ready.includes("To Ada North"), false);
+  assert.match(ready, /Subject: A different room/);
+  assert.match(ready, /Subject: A second room/);
   assert.match(ready, new RegExp(`>${BULK_CONFIRM_BUTTON}<`));
   assert.match(ready, new RegExp(`>${BULK_CANCEL_BUTTON}<`));
 
