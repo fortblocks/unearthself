@@ -8,7 +8,8 @@
 
 import { LETTER_SIGN_OFF } from "./coco-no-hook.ts";
 
-const BUSINESS_LINE = "Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited";
+const BUSINESS_LINE_OF = "Badlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited";
+const BUSINESS_LINE_BY = "Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited";
 const ADDRESS_LINE = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
 const SOLICITATION_LINE = "This is a business solicitation from Unearth Self.";
 const NOTICE_LINE = "Don't want these emails? Unsubscribe here and we won't contact you again.";
@@ -30,7 +31,7 @@ function isFooterLine(line: string, previous: string) {
   if (text === "Christopher Mair" || text === "Christopher Mair, Founding Partner") return true;
   if (text === "Phone: +1 403 823 0506" || text === "+1 (403) 823 0506" || text === "+1 403 823 0506") return true;
   if (text === "unearthself.xyz" || text === "https://unearthself.xyz" || text === "www.unearthself.xyz") return true;
-  if (text === BUSINESS_LINE || text === ADDRESS_LINE || text === SOLICITATION_LINE || text === NOTICE_LINE) return true;
+  if (text === BUSINESS_LINE_OF || text === BUSINESS_LINE_BY || text === ADDRESS_LINE || text === SOLICITATION_LINE || text === NOTICE_LINE) return true;
   if (text === RETIRED_LINE) return true;
   if (/^Don't want these emails\?/.test(text) && /unsubscribe/i.test(text)) return true;
   if (/^unsubscribe:\s+https?:\/\//i.test(text)) return true;

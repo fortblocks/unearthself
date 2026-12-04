@@ -24,6 +24,7 @@ export const OUTREACH_SIGNATORY_NAME = "Christopher Mair";
 export const OUTREACH_SIGNATORY_TITLE = "Founding Partner";
 /** The four-line block prints this. The previous footer said "Phone: +1 403 823 0506", the same number. */
 export const OUTREACH_PHONE_LINE = "+1 (403) 823 0506";
+/** HTML only. The visible line stays OUTREACH_PHONE_LINE. */
 export const OUTREACH_PHONE_TEL = "tel:+14038230506";
 
 /** Hostname shown as the link text. Plain text uses the same hostname, not the https URL. */
@@ -40,7 +41,7 @@ export const OUTREACH_SOLICITATION_LINE = "This is a business solicitation from 
  * Choice A. One line replaces the programme line and the RA Hamilton trading-name line.
  * Choice B does not include it.
  */
-export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited";
+export const BADLANDS_BUSINESS_LINE = "Badlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited";
 
 export type BadlandsFooterChoice = "A" | "B";
 
@@ -74,7 +75,7 @@ function outreachFooterLines(site: string, choice: BadlandsFooterChoice): string
   return lines;
 }
 
-/** Plain-text lines. The site line is the hostname. The unsubscribe URL is added by unsubscribePlain. */
+/** Plain-text lines. The site line is the hostname. The unsubscribe URL is appended by unsubscribePlain. */
 export function outreachFooterPlainLines(choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE): string[] {
   return outreachFooterLines(OUTREACH_FOOTER_SITE_LABEL, choice);
 }

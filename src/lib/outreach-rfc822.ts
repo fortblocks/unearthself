@@ -63,10 +63,14 @@ function letterHtml(letter: string, footerHtml: string) {
     .split(/\n{2,}/)
     .map((part) => part.trim())
     .filter(Boolean)
-    .map((part) => `<p>${linkBrand(escapeHtml(part)).replace(/\n/g, "<br>\n")}</p>`)
-    .join("\n");
-  const body = paragraphs ? `${paragraphs}\n<p>${footerHtml}</p>` : `<p>${footerHtml}</p>`;
-  return `<!DOCTYPE html>\n<html lang="en">\n<body>\n${body}\n</body>\n</html>`;
+    .map((part) => `<p>${linkBrand(escapeHtml(part)).replace(/\n/g, "<br>\n")}</p>`);
+  const footer = footerHtml
+    .split("<br><br>")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => `<p>${part}</p>`);
+  const body = [...paragraphs, ...footer].join("\n");
+  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>\n<body>\n<div style="max-width:600px">\n${body}\n</div>\n</body>\n</html>`;
 }
 
 /** Message-ID for this card and touch. A follow-up references the earlier ids. */

@@ -48,6 +48,7 @@ import {
   BADLANDS_BUSINESS_LINE,
   OUTREACH_EMAIL_ADDRESS,
   OUTREACH_SOLICITATION_LINE,
+  UNSUBSCRIBE_NOTICE,
   OUTREACH_SEND_ENABLED,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   setBadlandsFooterChoiceForTests,
@@ -57,6 +58,7 @@ import {
   setUnearthFromAddressForTests,
   storeBackgroundDraft,
   unsubscribeBlock,
+  unsubscribePlain,
   unsubscribeUrl,
   wakeCocoDraft,
   withdrawWording,
@@ -67,6 +69,7 @@ import { LEADS_KEY, emptyBook, loadBook, saveBook, upsertCompany, useRedisClient
 import { LeadCardActions } from "./lead-card-view.ts";
 import { draftProblems, letterForWordCount, refreshUnsentDrafts, wordCount } from "./lead-copy.ts";
 import { ensureUnsubscribeLink, outreachFooterPlainLines } from "./outreach-desk.ts";
+import { renderOutreachParts } from "./outreach-rfc822.ts";
 import { edmontonToday, ingestWhy, type Company } from "./lead-score.ts";
 import { redisLockStore } from "./redis-fake.ts";
 
@@ -2460,6 +2463,72 @@ Christopher`;
       const voice = humanizerCheck(letter.subject, letter.body, noHookLetterReference(card));
       assert.equal(voice.pass, true, voice.notes.join(" "));
       assert.equal(approvableLetter(card)?.body, letter.body);
+    }
+  });
+
+  test("the sign-off, separator, and footer stay in order, and the legal lines stay", () => {
+    const link = "https://www.unearthself.xyz/u/example-not-a-live-link";
+    const signOff = "Kind regards,\nChristopher";
+    const hooked = renderCocoLetter({
+      org: "Northwind Example",
+      greeting: "Hello,",
+      hookParagraph: "The about page names a leadership offsite.",
+    });
+    const noHook = NO_HOOK_TEMPLATE.split("{first_name}").join("Ada").split("{company}").join("Northwind Example");
+    assert.equal(hooked.body.endsWith(signOff), true);
+    assert.equal(noHook.endsWith(signOff), true);
+    assert.equal(hooked.body.includes("Founding Partner"), false);
+    assert.equal(noHook.includes("Founding Partner"), false);
+    assert.equal(hooked.body.includes("\u2014"), false);
+    assert.equal(noHook.includes("\u2014"), false);
+    const legal = [
+      BADLANDS_BUSINESS_LINE,
+      OUTREACH_EMAIL_ADDRESS,
+      OUTREACH_SOLICITATION_LINE,
+      UNSUBSCRIBE_NOTICE,
+      link,
+    ].join("\n");
+    const tail = [
+      "Kind regards,",
+      "Christopher",
+      "",
+      "Christopher Mair",
+      "Founding Partner",
+      "+1 (403) 823 0506",
+      "unearthself.xyz",
+      legal,
+    ].join("\n");
+    for (const body of [hooked.body, noHook]) {
+      const rendered = renderOutreachParts({
+        to: "Ada North <ada@northwind.example>",
+        subject: "A note",
+        letter: body,
+        unsubscribeUrl: link,
+      });
+      assert.ok(rendered);
+      assert.equal(rendered.text.endsWith(tail), true);
+      assert.equal(rendered.text.includes(legal), true);
+      assert.equal(rendered.text.includes("Phone:"), false);
+      assert.equal(rendered.text.includes("Website:"), false);
+      assert.equal(rendered.text.includes("\u2014"), false);
+      assert.equal(rendered.html.includes('<meta charset="utf-8">'), true);
+      assert.equal(rendered.html.includes('<meta name="viewport" content="width=device-width, initial-scale=1">'), true);
+      assert.equal(rendered.html.includes('<div style="max-width:600px">'), true);
+      assert.equal(rendered.html.includes("font-family"), false);
+      assert.equal(
+        rendered.html.includes(
+          `<p>Christopher Mair<br>Founding Partner<br><a href="tel:+14038230506">+1 (403) 823 0506</a><br><a href="https://unearthself.xyz">unearthself.xyz</a><br>${BADLANDS_BUSINESS_LINE}<br>${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>Don't want these emails? <a href="${link}">Unsubscribe here</a> and we won't contact you again.</p>`,
+        ),
+        true,
+      );
+      assert.equal(rendered.html.includes('<a href="https://unearthself.xyz">Unearth Self</a>'), true);
+      assert.equal(rendered.text.includes("<a "), false);
+      assert.equal(rendered.html.includes(OUTREACH_SOLICITATION_LINE), true);
+      assert.equal(rendered.html.includes(OUTREACH_EMAIL_ADDRESS), true);
+      assert.equal(rendered.html.includes(`<a href="${link}">Unsubscribe here</a>`), true);
+      assert.equal(rendered.html.includes("a trading name of RA Hamilton Limited"), true);
+      assert.equal(rendered.html.includes("Phone:"), false);
+      assert.equal(rendered.html.includes("Website:"), false);
     }
   });
 
