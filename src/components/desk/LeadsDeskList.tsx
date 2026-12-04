@@ -1,6 +1,6 @@
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ShieldAlert, Copy } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { StatusChip } from "@/components/desk/StatusChip";
 import { deskButtonClass, deskFocusRing, deskLabelClass } from "@/lib/desk-styles";
 import {
@@ -194,9 +194,16 @@ function DeskGroup({
 }) {
   const [all, setAll] = useState(false);
   const headerId = `${scope}-group-${kind}`;
-  const shown = all ? rows : rows.slice(0, DESK_GROUP_PAGE);
   const chips = rows.map((row) => ({ row, chip: chipFor(row.company) }));
-  const { repeats } = collapsedRepeats(chips.map(({ row, chip }) => ({ id: row.id, detail: chip.detail })));
+  const { repeats, covered } = collapsedRepeats(chips.map(({ row, chip }) => ({ id: row.id, detail: chip.detail })));
+  // Each repeat band sits directly above the rows it covers (B1-10): banded rows first, in sort order, then the rest.
+  const bandOf = new Map<string, string>();
+  for (const repeat of repeats) for (const id of repeat.ids) bandOf.set(id, repeat.detail);
+  const ordered = [
+    ...repeats.flatMap((repeat) => rows.filter((row) => bandOf.get(row.id) === repeat.detail)),
+    ...rows.filter((row) => !covered.has(row.id)),
+  ];
+  const shown = all ? ordered : ordered.slice(0, DESK_GROUP_PAGE);
   const label = DESK_GROUP_LABEL[kind];
   return (
     <Collapsible.Root open={open} onOpenChange={onOpen} asChild>
@@ -219,41 +226,28 @@ function DeskGroup({
           </span>
         </Collapsible.Trigger>
         <Collapsible.Content>
-          {repeats.map((repeat) => {
-            const words = repeatLine(repeat.ids.length, repeat.detail);
-            const Icon = kind === "consent" ? ShieldAlert : Copy;
-            return (
-              <p
-                key={repeat.detail}
-                className="flex items-start gap-2 border-b border-line bg-sandstone-tint px-4 py-3 text-sm text-coal"
-                data-desk-repeat={repeat.ids.length}
-              >
-                <span className="flex h-5 shrink-0 items-center">
-                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" className="text-sandstone-ink" />
-                </span>
-                <span>
-                  <span className="font-semibold tabular-nums">{words.lead}</span>
-                  {words.rest}
-                </span>
-              </p>
-            );
-          })}
           <ul className="grid">
-            {shown.map((row) => {
+            {shown.map((row, index) => {
               const chip = chipFor(row.company);
               const key = listOpenKey(scope, row.id);
+              const band = bandOf.get(row.id);
+              const startsBand = band != null && (index === 0 || bandOf.get(shown[index - 1]?.id ?? "") !== band);
+              const repeat = startsBand ? repeats.find((item) => item.detail === band) : undefined;
               return (
-                <DeskRow
-                  key={row.id}
-                  row={row}
-                  chip={chip}
-                  open={openKey === key}
-                  onToggle={() => onToggle(openKey === key ? "" : key)}
-                  sizeVisible={sizeVisible}
-                  selected={Boolean(selected?.has(row.id))}
-                  checkbox={renderCheckbox?.(row.company)}
-                  panel={openKey === key ? renderPanel(row, chip) : null}
-                />
+                <Fragment key={row.id}>
+                  {repeat ? <RepeatBand kind={kind} count={repeat.ids.length} detail={repeat.detail} /> : null}
+                  <DeskRow
+                    row={row}
+                    chip={chip}
+                    banded={band != null}
+                    open={openKey === key}
+                    onToggle={() => onToggle(openKey === key ? "" : key)}
+                    sizeVisible={sizeVisible}
+                    selected={Boolean(selected?.has(row.id))}
+                    checkbox={renderCheckbox?.(row.company)}
+                    panel={openKey === key ? renderPanel(row, chip) : null}
+                  />
+                </Fragment>
               );
             })}
           </ul>
@@ -273,9 +267,29 @@ function DeskGroup({
   );
 }
 
+function RepeatBand({ kind, count, detail }: { kind: DeskGroupKind; count: number; detail: string }) {
+  const words = repeatLine(count, detail);
+  const Icon = kind === "consent" ? ShieldAlert : Copy;
+  return (
+    <li
+      className="flex items-start gap-2 border-b border-line bg-sandstone-tint px-4 py-3 text-sm text-coal"
+      data-desk-repeat={count}
+    >
+      <span className="flex h-5 shrink-0 items-center">
+        <Icon size={16} strokeWidth={1.75} aria-hidden="true" className="text-sandstone-ink" />
+      </span>
+      <span>
+        <span className="font-semibold tabular-nums">{words.lead}</span>
+        {words.rest}
+      </span>
+    </li>
+  );
+}
+
 function DeskRow({
   row,
   chip,
+  banded = false,
   open,
   onToggle,
   sizeVisible,
@@ -285,6 +299,8 @@ function DeskRow({
 }: {
   row: DeskListRow;
   chip: RowChip;
+  /** Covered by the repeat band above it: a sandstone-tint edge ties the row to its band. */
+  banded?: boolean;
   open: boolean;
   onToggle: () => void;
   sizeVisible: boolean;
@@ -299,7 +315,7 @@ function DeskRow({
   return (
     <li className="desk-motion" data-desk-row={chip.kind}>
       <div
-        className={`${deskGrid(sizeVisible)} min-h-[72px] items-center border-b border-line px-4 transition-colors duration-150 ease-brand sm:min-h-14 ${selected || open ? "bg-row-selected" : "bg-paper hover:bg-fossil"}`}
+        className={`${deskGrid(sizeVisible)} min-h-[72px] items-center border-b border-line px-4 transition-colors duration-150 ease-brand sm:min-h-14 ${selected || open ? "bg-row-selected" : "bg-paper hover:bg-fossil"} ${banded ? "shadow-[inset_4px_0_0_var(--color-sandstone-tint)]" : ""}`}
       >
         <span className="row-span-2 flex items-center sm:row-span-1">{checkbox}</span>
         <button

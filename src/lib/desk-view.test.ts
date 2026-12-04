@@ -116,6 +116,11 @@ test("identical details shared by three or more rows collapse into one repeat li
   const line = repeatLine(3, detail);
   assert.equal(`${line.lead}${line.rest}`, "3 cards are missing the same 4 fields: email source, date checked, no unsolicited statement and role fit.");
   assert.equal(consentMissingCopy("Missing: role fit"), "Missing role fit.");
+  assert.equal(
+    consentMissingCopy("Missing: email source, date checked, no unsolicited statement, role fit"),
+    "Missing email source, date checked, no-unsolicited-email check and role fit.",
+    "desk wording follows the spec label (B1-10)",
+  );
 });
 
 test("refusal codes map to the plain desk copy, with the two fallbacks", () => {

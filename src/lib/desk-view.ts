@@ -111,13 +111,18 @@ function isConsentReason(reason: string) {
   return reason.startsWith("Missing:") || reason === CONSENT_UNKNOWN_COUNTRY || reason === CONSENT_OUTSIDE_COUNTRY || reason === CONSENT_UNSOLICITED;
 }
 
-/** The fields named in a "Missing: a, b, c" refusal. */
+/** lead-consent.ts field words → the spec's desk labels (§7.6, drawer). Display only (B1-10). */
+const DESK_FIELD_LABEL: Record<string, string> = {
+  "no unsolicited statement": "no-unsolicited-email check",
+};
+
+/** The fields named in a "Missing: a, b, c" refusal, in the spec's desk wording. */
 export function consentMissingFields(reason: string) {
   if (!reason.startsWith("Missing:")) return [];
   return reason
     .slice("Missing:".length)
     .split(",")
-    .map((field) => field.trim())
+    .map((field) => DESK_FIELD_LABEL[field.trim()] ?? field.trim())
     .filter(Boolean);
 }
 
