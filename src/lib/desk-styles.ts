@@ -35,12 +35,5 @@ export const deskFieldClass =
 export const deskFocusRing =
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal";
 
-/** Banners (spec §7.6d). Text ratios: bad 5.36, warn-text 5.21, ok 4.90 on their solid tints. */
-export const deskBannerClass = {
-  bad: "flex items-start gap-2 rounded-xs bg-bad-tint p-3 text-sm text-bad",
-  warn: "flex items-start gap-2 rounded-xs bg-sandstone-tint p-3 text-sm text-warn-text",
-  ok: "flex items-start gap-2 rounded-xs bg-ok-tint p-3 text-sm text-ok",
-} as const;
-
 /** A link inside desk copy: coal text, coal underline (spec §10). */
 export const deskLinkClass = `font-semibold text-coal underline decoration-coal underline-offset-2 hover:decoration-2 ${deskFocusRing}`;
