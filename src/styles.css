@@ -846,13 +846,20 @@
   animation: desk-pulse 1.5s var(--ease-brand) infinite;
 }
 
-.desk-scroll {
+.desk-fade {
+  animation: desk-fade 150ms var(--ease-brand) both;
+}
+
+/* The page scrolls on html, so the desk raises html's scroll padding by the sticky column header (FE-11). */
+.desk-scroll,
+html:has(.desk-scroll) {
   scroll-padding-top: calc(5.5rem + 40px);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .desk-reveal,
-  .desk-rise {
+  .desk-rise,
+  .desk-fade {
     animation-duration: 100ms;
     animation-name: desk-fade;
   }
