@@ -850,10 +850,10 @@
   animation: desk-fade 150ms var(--ease-brand) both;
 }
 
-/* The page scrolls on html, so the desk raises html's scroll padding by the sticky column header (FE-11). */
+/* Column header (40 px) plus group header (40 px). Designer override of FE-11, so a focused row is never hidden under them. */
 .desk-scroll,
 html:has(.desk-scroll) {
-  scroll-padding-top: calc(5.5rem + 40px);
+  scroll-padding-top: 80px;
 }
 
 @media (prefers-reduced-motion: reduce) {

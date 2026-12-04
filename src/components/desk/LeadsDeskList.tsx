@@ -70,7 +70,7 @@ export function SortHeader({
   );
 }
 
-/** Sticky column header under the Shell's 5.5rem offset (FE-11). */
+/** Sticky column header at the top of the scrollport. Designer override of FE-11 (3 Dec review of 9823d4b). */
 export function DeskColumnHeader({
   sort,
   onSort,
@@ -83,7 +83,7 @@ export function DeskColumnHeader({
   lead?: ReactNode;
 }) {
   return (
-    <div className={`${deskGrid(sizeVisible)} sticky top-[5.5rem] z-20 h-10 items-center border-b border-line bg-fossil px-4`} data-desk-columns="">
+    <div className={`${deskGrid(sizeVisible)} sticky top-0 z-20 h-10 items-center border-b border-line bg-fossil px-4`} data-desk-columns="">
       <span className="flex items-center">{lead}</span>
       <SortHeader label="Company" column="company" sort={sort} onSort={onSort} />
       <span className={`hidden sm:flex ${deskLabelClass}`}>Status</span>
@@ -197,7 +197,7 @@ function DeskGroup({
       <section aria-labelledby={headerId} data-desk-group={kind}>
         <Collapsible.Trigger
           id={headerId}
-          className={`${deskGrid(sizeVisible)} sticky top-[calc(5.5rem+40px)] z-10 h-10 w-full items-center border-b border-line bg-fossil px-4 text-left ${deskFocusRing} focus-visible:-outline-offset-2`}
+          className={`${deskGrid(sizeVisible)} sticky top-10 z-10 h-10 w-full items-center border-b border-line bg-fossil px-4 text-left ${deskFocusRing} focus-visible:-outline-offset-2`}
         >
           <span className="flex items-center justify-start">
             <ChevronDown
