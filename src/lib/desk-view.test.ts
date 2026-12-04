@@ -1,33 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  canSendNow,
   collapsedRepeats,
   consentMissingCopy,
   deskRowChip,
   deskStatusItems,
   expiredCaption,
   filtersActive,
-  footerLineSegments,
   formatCount,
   googleStatusItem,
   groupRows,
   listOpenKey,
   placeLabel,
   placeShort,
-  refusalCopy,
-  REFUSAL_PANEL_FALLBACK,
+  rowRefusalCopy,
   REFUSAL_ROW_FALLBACK,
   repeatLine,
-  runGuardedSend,
-  sendNowHandlers,
-  sendNowView,
-  sentReceipt,
   showingLine,
   SIZE_UNKNOWN_LABEL,
   sizeColumnVisible,
   sizeDisplay,
-  splitLetterFooter,
   statusSummary,
   toggleChipLabel,
   type RowChipInput,
@@ -123,133 +115,16 @@ test("identical details shared by three or more rows collapse into one repeat li
   );
 });
 
-test("refusal codes map to the plain desk copy, with the two fallbacks", () => {
-  assert.equal(refusalCopy("touch").copy, "Three emails already sent to this contact. No more touches.");
-  assert.equal(refusalCopy("unauthorized").copy, "Your session ended. Sign in again.");
-  assert.equal(refusalCopy("Unauthorized").copy, REFUSAL_PANEL_FALLBACK, "the free-text string is not a 401");
-  assert.equal(refusalCopy("The server said something new.").copy, REFUSAL_PANEL_FALLBACK);
-  assert.equal(refusalCopy("Something new", "row").copy, REFUSAL_ROW_FALLBACK);
-  assert.equal(refusalCopy("cap").copy, "Today's send limit is reached.");
-  assert.equal(refusalCopy("halt").copy, "Sending is paused.");
-  assert.equal(refusalCopy("coco-draft").chip, "waiting");
-  assert.equal(refusalCopy("idempotency").chip, "sent");
-  assert.equal(refusalCopy("Reconnect Google").copy, "Google isn't connected.");
-  assert.equal(refusalCopy("timeout").copy, "Couldn't reach Gmail. Nothing was sent.");
-  assert.equal(refusalCopy("timeout", "row").copy, "Couldn't send. Nothing went out.");
-  assert.equal(refusalCopy(CONSENT_OUTSIDE_COUNTRY).copy, "This card is outside Canada and the United States.");
-  assert.equal(refusalCopy("Missing: state").copy, "Missing state.");
-});
-
-test("Send now: canSend keeps main's enable condition and needs Google connected", () => {
-  const ok = { previewFresh: true, google: "connected" as const, gateReason: "", clickedRefusal: "", sending: false };
-  assert.equal(canSendNow(ok), true);
-  assert.equal(canSendNow({ ...ok, previewFresh: false }), false);
-  assert.equal(canSendNow({ ...ok, google: "unknown" }), false);
-  assert.equal(canSendNow({ ...ok, google: "not-connected" }), false);
-  assert.equal(canSendNow({ ...ok, google: null }), false);
-  assert.equal(canSendNow({ ...ok, gateReason: "halt" }), false);
-  assert.equal(canSendNow({ ...ok, clickedRefusal: "cap" }), false);
-  assert.equal(canSendNow({ ...ok, sending: true }), false);
-});
-
-test("a disabled Send now never asks for a CSRF token or calls the send, by click, Enter or Space", async () => {
-  let csrf = 0;
-  let sends = 0;
-  const inFlight = { current: false };
-  const sendLetter = () =>
-    runGuardedSend({ canSend: false, inFlight }, async () => {
-      csrf += 1;
-      sends += 1;
-    });
-  const handlers = sendNowHandlers(false, () => void sendLetter());
-  let prevented = 0;
-  const event = (key = "") => ({ key, preventDefault: () => (prevented += 1) });
-  handlers.onClick(event());
-  handlers.onKeyDown(event("Enter"));
-  handlers.onKeyDown(event(" "));
-  assert.equal((await sendLetter()).ran, false);
-  assert.equal(csrf, 0);
-  assert.equal(sends, 0);
-  assert.equal(prevented, 3, "click is swallowed and Enter/Space never synthesise a click");
-});
-
-test("an enabled Send now sends once, and a second press while in flight does nothing", async () => {
-  let calls = 0;
-  let release: () => void = () => undefined;
-  const inFlight = { current: false };
-  const run = () =>
-    runGuardedSend({ canSend: true, inFlight }, async () => {
-      calls += 1;
-      await new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return "sent";
-    });
-  const first = run();
-  const second = await run();
-  assert.equal(second.ran, false);
-  release();
-  const done = await first;
-  assert.equal(done.ran, true);
-  assert.equal(calls, 1);
-  assert.equal(inFlight.current, false);
-  let clicked = 0;
-  sendNowHandlers(true, () => (clicked += 1)).onClick({ preventDefault: () => undefined });
-  assert.equal(clicked, 1);
-});
-
-test("Send now's look and line follow the real enable value", () => {
-  const base = {
-    canSend: false,
-    sending: false,
-    google: "connected" as const,
-    previewFresh: false,
-    previewStale: false,
-    previewFailed: false,
-    gateReason: "",
-    clickedRefusal: "",
-    draftFlag: "",
-  };
-  assert.deepEqual(sendNowView({ ...base, canSend: true, previewFresh: true }).look, "primary");
-  assert.equal(sendNowView({ ...base, sending: true }).look, "loading");
-  assert.equal(sendNowView(base).line, "Preview the letter to turn on Send now.");
-  assert.equal(sendNowView({ ...base, previewStale: true }).line, "You changed the letter. Preview it again to send.");
-  const google = sendNowView({ ...base, google: "not-connected" });
-  assert.equal(google.look, "blocked");
-  assert.equal(google.link?.href, "/api/oauth/google/start");
-  const unknown = sendNowView({ ...base, google: "unknown" });
-  assert.equal(unknown.line, "Couldn't check Google. Refresh to try again.");
-  assert.equal(unknown.refresh, true);
-  assert.equal(sendNowView({ ...base, previewFresh: true, gateReason: "Missing: email source, role fit" }).line, "Consent record incomplete: email source and role fit.");
-  const network = sendNowView({ ...base, clickedRefusal: "unavailable" });
-  assert.equal(network.line, "Couldn't reach Gmail. Nothing was sent.");
-  assert.equal(network.retry, true);
-  assert.equal(sendNowView({ ...base, draftFlag: "x" }).line, "This draft is flagged. Edit it or redraft, then Preview.");
-  assert.equal(sendNowView({ ...base, previewFailed: true }).look, "disabled");
-});
-
-test("the plain-text footer split anchors on the #116 two-line signature and the legacy one-liner", () => {
-  const body = "Hello Ada,\n\nI'm Chris, one of the founders of Unearth Self.\n\nKind regards,\nChris";
-  const footer116 = "Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme of Unearth Self\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
-  const whole = `${body}\n\n${footer116}`;
-  const split = splitLetterFooter(whole);
-  assert.equal(split.body, `${body}\n`, "the blank line before the footer is kept, not trimmed");
-  assert.equal(`${split.body}\n${split.footer?.join("\n")}`, whole, "body and footer rejoin to the sent text byte for byte");
-  const spaced = splitLetterFooter(`Hello  \n\n\n\nKind regards,\nChris  \n\nChristopher Mair, Founding Partner`);
-  assert.equal(spaced.body, "Hello  \n\n\n\nKind regards,\nChris  \n", "blank-line runs and trailing spaces survive");
-  assert.equal(split.footer?.[0], "Christopher Mair");
-  assert.equal(split.footer?.[1], "Founding Partner");
-  const legacy = splitLetterFooter(`${body}\n\nChristopher Mair, Founding Partner\n+1 403 823 0506`);
-  assert.equal(legacy.body, `${body}\n`);
-  assert.equal(legacy.footer?.[0], "Christopher Mair, Founding Partner");
-  const none = splitLetterFooter("Hello.\n\nChristopher Mair\nSomething else");
-  assert.equal(none.footer, null);
-  assert.equal(none.body, "Hello.\n\nChristopher Mair\nSomething else");
-  assert.deepEqual(footerLineSegments("356 4th Street West, Drumheller, Alberta"), [
-    { text: "356 4th Street West", nowrap: true },
-    { text: ", Drumheller, Alberta", nowrap: false },
-  ]);
-  assert.deepEqual(footerLineSegments("unearthself.xyz"), [{ text: "unearthself.xyz", nowrap: false }]);
+test("refusal codes map to the plain row copy, with the fallback", () => {
+  assert.equal(rowRefusalCopy("touch"), "Three emails already sent to this contact. No more touches.");
+  assert.equal(rowRefusalCopy("unauthorized"), "Your session ended. Sign in again.");
+  assert.equal(rowRefusalCopy("Unauthorized"), REFUSAL_ROW_FALLBACK, "the free-text string is not a 401");
+  assert.equal(rowRefusalCopy("Something new"), REFUSAL_ROW_FALLBACK);
+  assert.equal(rowRefusalCopy("cap"), "Today's send limit is reached.");
+  assert.equal(rowRefusalCopy("Reconnect Google"), "Google isn't connected.");
+  assert.equal(rowRefusalCopy("timeout"), "Couldn't send. Nothing went out.");
+  assert.equal(rowRefusalCopy(CONSENT_OUTSIDE_COUNTRY), "This card is outside Canada and the United States.");
+  assert.equal(rowRefusalCopy("Missing: state"), "Missing state.");
 });
 
 test("the Expired caption drops repeats and keeps two lines", () => {
@@ -307,8 +182,6 @@ test("open keys are scoped per list, and small helpers behave", () => {
   assert.equal(filtersActive({ query: "", city: "all", industry: "all", band: "all", origin: "all" }), false);
   assert.equal(filtersActive({ query: " acme ", city: "all", industry: "all", band: "all", origin: "all" }), true);
   assert.equal(filtersActive({ query: "", city: "all", industry: "all", band: "all", origin: "all", showSent: true }), true);
-  assert.match(sentReceipt("2026-12-03T23:42:00.000Z"), /^3 Dec, \d{1,2}:42 pm M[SD]T$/, "the zone label comes from the tz data, not a hard-coded MST");
-  assert.equal(sentReceipt(""), "");
 });
 
 test("R-6: /admin/bots keeps main's ChrisGmailStatus; the unknown state and Refresh stay on the leads desk", async () => {
