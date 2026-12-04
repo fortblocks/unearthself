@@ -2,7 +2,10 @@
  * Exact match for the shipped no-hook letter.
  * {company} and {first_name} must each pass the slot rule. A failing value is not pre-cleared.
  * {company_reason} is filled only when the active template still has it.
- * The comparison removes an appended footer and the old close.
+ * The comparison removes an appended footer and normalises a stored close and the opening phrase.
+ * "Kind regards,\nChristopher", including a trailing "---", and "Christopher\nFounding Partner" match the current close.
+ * "I'm Christopher, one of the founders of Unearth Self" matches the current intro.
+ * They are not template drift.
  * It does not cut other suffixes, collapse blank lines inside the letter, or trim a trailing space.
  * The filled template matches on its own. The same text plus a footer matches.
  * Any other suffix is left in place, so it does not match.
@@ -16,7 +19,7 @@ import {
   noHookTemplate,
 } from "./coco-no-hook.ts";
 import type { Company } from "./lead-score.ts";
-import { stripFooter } from "./strip-footer.ts";
+import { shownLetter } from "./strip-footer.ts";
 
 /** The send refusal and the desk sentence. */
 export const NO_HOOK_TEMPLATE_DRIFT = "no-hook template drift";
@@ -74,5 +77,5 @@ export function noHookTemplateMatches(
   const expected = filledNoHookTemplate(company);
   if (!expected) return false;
   if (subject !== expected.subject) return false;
-  return stripFooter(body) === expected.body;
+  return shownLetter(body) === expected.body;
 }

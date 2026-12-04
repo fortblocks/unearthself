@@ -8,6 +8,7 @@ import {
   draftRejectionReason,
   emailableLead,
   outreachFooterPreview,
+  shownLetter,
   stripFooter,
 } from "./outreach-desk.ts";
 import { greetingNameCheck } from "./coco-letter.ts";
@@ -300,7 +301,7 @@ export function LeadCardActions({
   const hasDraft = hasDraftCopy(subject, body, coco.subject, coco.body);
   const showEditor = hasDraft || Boolean(coco.draftFlag);
   const link = coco.unsubscribeUrl;
-  const letter = stripFooter(body);
+  const letter = shownLetter(body);
   const rows = Math.min(
     40,
     Math.max(4, letter.split("\n").reduce((total, line) => total + Math.max(1, Math.ceil(line.length / 68)), 0)),

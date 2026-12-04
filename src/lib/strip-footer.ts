@@ -1,9 +1,13 @@
 /**
  * Turns a stored letter back into the letter body.
  * Appended footers (HTML, plain text, either, or both, and repeats) come off.
- * A stored close of "Christopher\nFounding Partner", with or without a leading
- * "Kind regards,", becomes "Kind regards,\nChristopher".
- * Stored drafts still end that way, so the swap stays. Running it twice is the same.
+ * A stored close is swapped by normalizeSignOff.
+ * "Christopher\nFounding Partner" (with or without a leading "Kind regards,")
+ * and "Kind regards,\nChristopher", including a trailing "---" separator, become "Kind regards,\nChris".
+ * The opening phrase "I'm Christopher, one of the founders of Unearth Self"
+ * becomes "I'm Chris, one of the founders of Unearth Self".
+ * "Christopher" anywhere else, including "Christopher Mair", is left as written.
+ * Show and send apply both swaps and do not write the stored draft. Running them twice is the same.
  */
 
 import { LETTER_SIGN_OFF } from "./coco-no-hook.ts";
@@ -15,7 +19,9 @@ const SOLICITATION_LINE = "This is a business solicitation from Unearth Self.";
 const NOTICE_LINE = "Don't want these emails? Unsubscribe here and we won't contact you again.";
 const RETIRED_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
 
-const OLD_CLOSE = /(?:Kind regards,\n)?Christopher\nFounding Partner$/;
+const FOUNDER_CLOSE = /(?:Kind regards,\n)?Christopher\nFounding Partner$/;
+/** #111 letters end with this name. A trailing "---" separator from that template is part of the same close. */
+const CHRISTOPHER_CLOSE = /Kind regards,\nChristopher(?:\n\n---)?$/;
 
 function isHtmlFooterLine(line: string) {
   if (!/<br\s*\/?>/i.test(line)) return false;
@@ -23,7 +29,7 @@ function isHtmlFooterLine(line: string) {
   return /Unsubscribe here|unsubscribe|823 0506|356 4th Street West|unearthself\.xyz|tel:/i.test(line);
 }
 
-function isFooterLine(line: string, previous: string) {
+export function isFooterLine(line: string, previous: string) {
   const text = line.trim();
   if (!text) return true;
   if (/^https:\/\/\S+$/.test(text)) return true;
@@ -63,13 +69,27 @@ function footerCut(body: string) {
   return -1;
 }
 
-function normalizeSignOff(body: string) {
+/**
+ * The stored close, and only the close.
+ * A letter that already ends with the current close is returned unchanged, including its trailing newlines.
+ */
+export function normalizeSignOff(body: string) {
   const trimmed = body.replace(/\n+$/g, "");
-  if (!OLD_CLOSE.test(trimmed)) return body;
-  return trimmed.replace(OLD_CLOSE, LETTER_SIGN_OFF);
+  if (FOUNDER_CLOSE.test(trimmed)) return trimmed.replace(FOUNDER_CLOSE, LETTER_SIGN_OFF);
+  if (CHRISTOPHER_CLOSE.test(trimmed)) return trimmed.replace(CHRISTOPHER_CLOSE, LETTER_SIGN_OFF);
+  return body;
 }
 
-/** The letter body, with any appended footer removed and the close normalized. */
+const STORED_INTRO = "I'm Christopher, one of the founders of Unearth Self";
+const CURRENT_INTRO = "I'm Chris, one of the founders of Unearth Self";
+
+/** That opening phrase only. "Christopher Mair" does not contain it, so the footer name stays. */
+export function normalizeIntro(body: string) {
+  if (!body.includes(STORED_INTRO)) return body;
+  return body.split(STORED_INTRO).join(CURRENT_INTRO);
+}
+
+/** The letter body, with any appended footer removed. The stored close is left for normalizeSignOff. */
 export function stripFooter(body: string) {
   let next = body.replace(/\r\n/g, "\n");
   for (let pass = 0; pass < 8; pass += 1) {
@@ -77,5 +97,18 @@ export function stripFooter(body: string) {
     if (cut < 0) break;
     next = next.slice(0, cut).replace(/\n+$/g, "");
   }
-  return normalizeSignOff(next);
+  return next;
+}
+
+/**
+ * What a save stores: the footer is gone and the close, including a trailing "---", is current.
+ * The opening phrase is left as stored. Show and send swap that phrase without writing.
+ */
+export function letterForStore(body: string) {
+  return normalizeSignOff(stripFooter(body));
+}
+
+/** What show and send render. Does not write the stored draft. */
+export function shownLetter(body: string) {
+  return normalizeIntro(normalizeSignOff(stripFooter(body)));
 }

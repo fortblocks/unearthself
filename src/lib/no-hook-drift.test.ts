@@ -5,6 +5,7 @@ import { humanizerCheck } from "./humanizer.ts";
 import {
   cocoJoin,
   HUNTER_OUTREACH_KEY,
+  readCocoCard,
   RETIRED_SENDER_LINE,
   setDraftHumanizerForTests,
   settleStaleNoHookDraft,
@@ -198,7 +199,7 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     const letter = noHookLetter(card);
     assert.ok(letter);
     const opener =
-      "I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+      "I'm Chris, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
     assert.equal(letter.body.includes(opener), true);
     const oldBody = letter.body.replace(opener, RETIRED_NO_HOOK_OPENER);
     const link = unsubscribeUrl(card.id);
@@ -493,5 +494,81 @@ describe("no-hook template check", { concurrency: 1 }, () => {
     assert.equal(settled.kind, "fresh");
     assert.equal(await redis.hget(HUNTER_OUTREACH_KEY, card.id), before);
     assert.equal(await draftStatus(redis, card.id), "checked");
+  });
+
+  test("a stored no-hook letter with the old intro, old close, and trailing separator matches and stays checked", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "stored-intro", cocoDraft: "checked" });
+    const letter = noHookLetter(card);
+    assert.ok(letter);
+    const stored = letter.body
+      .replace(
+        "I'm Chris, one of the founders of Unearth Self",
+        "I'm Christopher, one of the founders of Unearth Self",
+      )
+      .replace(/\nKind regards,\nChris$/, "\nKind regards,\nChristopher\n\n---");
+    const link = unsubscribeUrl(card.id);
+    assert.ok(link);
+    assert.equal(noHookTemplateMatches(card, letter.subject, stored, link), true);
+    assert.equal(noHookTemplateMatches(card, letter.subject, `${stored}\n\n${unsubscribeBlock(link)}`, link), true);
+    const record: OutreachRecord = {
+      cardId: card.id,
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: letter.subject, body: stored, noHook: true } },
+    };
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+    await redis.hset(HUNTER_OUTREACH_KEY, { [card.id]: JSON.stringify(record) });
+    const settled = await settleStaleNoHookDraft(card);
+    assert.equal(settled.kind, "fresh");
+    assert.equal(await draftStatus(redis, card.id), "checked");
+    const opened = await readCocoCard(card.id);
+    assert.equal(opened?.body.includes("I'm Chris, one of the founders of Unearth Self"), true);
+    assert.equal(opened?.body.includes("I'm Christopher, one of the founders of Unearth Self"), false);
+    assert.equal(opened?.body.endsWith("Kind regards,\nChris"), true);
+    assert.equal(opened?.body.includes("---"), false);
+    assert.equal(await draftStatus(redis, card.id), "checked");
+    const after = await recordOf(redis, card.id);
+    assert.equal(after?.drafts?.["1"]?.body, stored);
+    assert.equal(after?.draftRejected, undefined);
+
+    const sourced = company({
+      id: "stored-hooked-intro",
+      hook: {
+        text: "Opened a second office in Calgary.",
+        sourceUrl: "https://northwind.example/news",
+        sourceDate: "2026-11-01",
+        kind: "news",
+      },
+    });
+    const hooked = cocoLetter(sourced);
+    assert.ok(hooked);
+    const hookedStored = hooked.body
+      .replace(
+        "I'm Chris, one of the founders of Unearth Self",
+        "I'm Christopher, one of the founders of Unearth Self",
+      )
+      .replace(/\nKind regards,\nChris$/, "\nKind regards,\nChristopher\n\n---");
+    const view = cocoJoin(
+      sourced,
+      {
+        cardId: sourced.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: hooked.subject, body: hookedStored } },
+      },
+      [],
+      "2026-12-02",
+    );
+    assert.equal(
+      view.body.includes(
+        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+      ),
+      true,
+    );
+    assert.equal(view.body.includes("I'm Christopher, one of the founders"), false);
+    assert.equal(view.body.endsWith("Kind regards,\nChris"), true);
+    assert.equal(view.body.includes("---"), false);
   });
 });

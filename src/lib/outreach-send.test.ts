@@ -1151,7 +1151,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const mail = sender();
-    const opener = "I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+    const opener = "I'm Chris, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
     const card = company({ id: "old-opener" });
     const letter = noHookLetter(card);
     assert.ok(letter);
@@ -1192,7 +1192,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.ok(hooked);
     assert.equal(
       hooked.body.includes(
-        "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
       ),
       true,
     );
@@ -1221,7 +1221,8 @@ describe("human outreach send", { concurrency: 1 }, () => {
     function assertSentClose(html: string, text: string) {
       assert.equal(text.split("Founding Partner").length - 1, 1);
       assert.equal(html.split("Founding Partner").length - 1, 1);
-      assert.equal(text.includes("Kind regards,\nChristopher"), true);
+      assert.equal(text.includes("Kind regards,\nChris"), true);
+      assert.equal(text.includes("I'm Chris, one of the founders"), true);
       assert.equal(html.includes("Kind regards,"), true);
       assert.equal(text.includes("\n---\n"), false);
       assert.equal(html.includes("---"), false);
@@ -1365,5 +1366,96 @@ describe("human outreach send", { concurrency: 1 }, () => {
       letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
     );
     assert.equal(mail.sent.length, 6);
+  });
+
+  test("a stored no-hook letter with the old intro, old close, and separator sends the current wording", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const currentIntro = "I'm Chris, one of the founders of Unearth Self";
+    const storedIntro = "I'm Christopher, one of the founders of Unearth Self";
+
+    function age(body: string) {
+      return body.replace(currentIntro, storedIntro).replace(/\nKind regards,\nChris$/, "\nKind regards,\nChristopher\n\n---");
+    }
+
+    async function markNoHook(cardId: string) {
+      const record = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, cardId)) ?? "{}") as {
+        drafts?: { "1"?: { noHook?: boolean } };
+      };
+      if (record.drafts?.["1"]) record.drafts["1"].noHook = true;
+      await redis.hset(HUNTER_OUTREACH_KEY, { [cardId]: JSON.stringify(record) });
+    }
+
+    const bare = company({ id: "aged-intro" });
+    const bareLetter = noHookLetter(bare);
+    assert.ok(bareLetter);
+    const bareStored = age(bareLetter.body);
+    await seed(redis, bare, bareStored, bareLetter.subject);
+    await markNoHook(bare.id);
+    const bareSend = await sendReady(redis, bare, mail);
+    assert.equal(bareSend.result.ok, true, bareSend.result.reason);
+    assert.equal(bareSend.preview.text.includes(`${currentIntro}. We run team retreats`), true);
+    assert.equal(bareSend.preview.text.includes(storedIntro), false);
+    assert.equal(bareSend.preview.text.includes("Kind regards,\nChris"), true);
+    assert.equal(bareSend.preview.text.includes("---"), false);
+    assert.equal(bareSend.preview.text.includes("Christopher Mair\nFounding Partner"), true);
+    const bareRaw = mail.sent.at(-1) ?? "";
+    const bareLink = unsubscribeUrl(bare.id);
+    assert.ok(bareLink);
+    assert.match(bareRaw, new RegExp(`List-Unsubscribe: <${bareLink.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>`));
+    assert.match(bareRaw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
+    const kept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, bare.id)) ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(kept.drafts?.["1"]?.body, bareStored);
+
+    const footered = company({ id: "aged-intro-footer" });
+    const footeredLetter = noHookLetter(footered);
+    assert.ok(footeredLetter);
+    const footerLink = unsubscribeUrl(footered.id);
+    assert.ok(footerLink);
+    const footeredStored = `${age(footeredLetter.body)}\n\n${unsubscribeBlock(footerLink)}`;
+    await seed(redis, footered, footeredStored, footeredLetter.subject);
+    await markNoHook(footered.id);
+    const footeredSend = await sendReady(redis, footered, mail);
+    assert.equal(footeredSend.result.ok, true, footeredSend.result.reason);
+    assert.equal(footeredSend.preview.text.includes(`${currentIntro}. We run team retreats`), true);
+    assert.equal(footeredSend.preview.text.includes("Kind regards,\nChris"), true);
+    assert.equal(footeredSend.preview.text.split("Don't want these emails?").length - 1, 1);
+    const footeredKept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, footered.id)) ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(footeredKept.drafts?.["1"]?.body, footeredStored);
+
+    const sourced = company({
+      id: "aged-hooked-intro",
+      hook: {
+        text: "Opened a second office in Calgary.",
+        sourceUrl: "https://northwind.example/news",
+        sourceDate: "2026-11-01",
+        kind: "news",
+      },
+    });
+    const hooked = cocoLetter(sourced);
+    assert.ok(hooked);
+    const hookedStored = age(hooked.body);
+    await seed(redis, sourced, hookedStored, hooked.subject);
+    const hookedSend = await sendReady(redis, sourced, mail);
+    assert.equal(hookedSend.result.ok, true, hookedSend.result.reason);
+    assert.equal(
+      hookedSend.preview.text.includes(
+        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+      ),
+      true,
+    );
+    assert.equal(hookedSend.preview.text.includes(storedIntro), false);
+    assert.equal(hookedSend.preview.text.includes("Kind regards,\nChris"), true);
+    assert.equal(hookedSend.preview.text.includes("---"), false);
+    assert.equal(hookedSend.preview.text.split("Christopher Mair").length - 1, 1);
+    const hookedKept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, sourced.id)) ?? "{}") as {
+      drafts?: { "1"?: { body?: string } };
+    };
+    assert.equal(hookedKept.drafts?.["1"]?.body, hookedStored);
   });
 });

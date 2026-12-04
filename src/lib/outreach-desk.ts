@@ -9,7 +9,7 @@ import { draftHasPrice } from "./lead-copy.ts";
 import { hasAccess, type Company } from "./lead-score.ts";
 import { stripFooter } from "./strip-footer.ts";
 
-export { stripFooter } from "./strip-footer.ts";
+export { isFooterLine, letterForStore, normalizeIntro, normalizeSignOff, shownLetter, stripFooter } from "./strip-footer.ts";
 
 /** The opt-out sentence. The link sits on "Unsubscribe here". The card shows this same line as text. */
 export const UNSUBSCRIBE_NOTICE = "Don't want these emails? Unsubscribe here and we won't contact you again.";

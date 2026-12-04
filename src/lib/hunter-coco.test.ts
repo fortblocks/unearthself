@@ -1105,7 +1105,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(letter.body.includes("We're taking bookings for 2027 now."), true);
     assert.equal(/first window|that window|Spring 2027/i.test(letter.body), false);
     assert.equal(letter.body.includes("If you're curious, reply and I'll tell you more."), true);
-    assert.equal(letter.body.endsWith("Kind regards,\nChristopher"), true);
+    assert.equal(letter.body.endsWith("Kind regards,\nChris"), true);
+    assert.equal(letter.body.includes("I'm Chris, one of the founders"), true);
     assert.equal(letter.body.includes("Founding Partner"), false);
     assert.equal(draftMentionsTessAndI(letter.subject) || draftMentionsTessAndI(letter.body), false);
     assert.equal(letter.body.includes("\u2014"), false);
@@ -1192,7 +1193,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(ready?.stage, "draft-ready");
     assert.equal(ready?.body.includes("<a href="), false);
     assert.equal(ready?.body.includes("Unsubscribe here"), false);
-    assert.equal(ready?.body.endsWith("Kind regards,\nChristopher"), true);
+    assert.equal(ready?.body.endsWith("Kind regards,\nChris"), true);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.a ?? "{}") as {
       sendApproved?: unknown;
       touches?: number;
@@ -1796,7 +1797,7 @@ Christopher`;
       letter.body,
       `Hello,
 
-I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.
+I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
 I saw that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.
 
@@ -1807,7 +1808,7 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
 Kind regards,
-Christopher`,
+Chris`,
     );
     assert.equal(letter.body.includes("Research card"), false);
     assert.equal(draftMentionsTessAndI(letter.body), false);
@@ -2313,7 +2314,7 @@ Christopher`,
   function expectedNoHookBody(greeting: string, org: string) {
     return `${greeting}
 
-I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
+I'm Chris, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
 I came across ${org} while looking for teams who might like a few days away from the office.
 
@@ -2324,7 +2325,7 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
 Kind regards,
-Christopher`;
+Chris`;
   }
 
   test("the approved no-hook letter renders Hi, Hello, and the same body without a company reason", () => {
@@ -2334,7 +2335,7 @@ Christopher`;
     assert.equal(NO_HOOK_FALLBACK, NO_HOOK_TEMPLATE);
     assert.equal(
       COCO_INTRO,
-      "I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+      "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
     );
     assert.equal(cocoLetterSubject("Northwind Example"), "A different room for the Northwind Example team");
     assert.equal(OUTREACH_SEND_ENABLED, true);
@@ -2468,7 +2469,7 @@ Christopher`;
 
   test("the sign-off, separator, and footer stay in order, and the legal lines stay", () => {
     const link = "https://www.unearthself.xyz/u/example-not-a-live-link";
-    const signOff = "Kind regards,\nChristopher";
+    const signOff = "Kind regards,\nChris";
     const hooked = renderCocoLetter({
       org: "Northwind Example",
       greeting: "Hello,",
@@ -2490,7 +2491,7 @@ Christopher`;
     ].join("\n");
     const tail = [
       "Kind regards,",
-      "Christopher",
+      "Chris",
       "",
       "Christopher Mair",
       "Founding Partner",
@@ -3190,5 +3191,35 @@ Christopher`;
     });
     assert.equal(refused.ok, false);
     if (!refused.ok) assert.equal(refused.error, "humanizer");
+  });
+
+  test("saving a footered letter twice stores the letter and no footer", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "save-footer-twice", cocoDraft: "checked", hook: undefined, signals: [] });
+    const letter = noHookLetter(card);
+    assert.ok(letter);
+    const link = unsubscribeUrl(card.id);
+    assert.ok(link);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+    const filed = await storeBackgroundDraft({
+      company: card,
+      subject: letter.subject,
+      body: letter.body,
+      noHook: true,
+    });
+    assert.equal(filed, "ready");
+    const footered = `${letter.body}\n\n${unsubscribeBlock(link)}`;
+    const first = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body: footered });
+    assert.equal(first.ok, true);
+    const second = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: letter.subject, body: footered });
+    assert.equal(second.ok, true);
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+      drafts?: { "1"?: { body?: string; editedBody?: string } };
+    };
+    assert.equal(stored.drafts?.["1"]?.editedBody, letter.body);
+    assert.equal(stored.drafts?.["1"]?.editedBody?.includes("Unsubscribe"), false);
+    assert.equal(stored.drafts?.["1"]?.editedBody?.includes(link), false);
+    assert.equal(stored.drafts?.["1"]?.body, letter.body);
   });
 });

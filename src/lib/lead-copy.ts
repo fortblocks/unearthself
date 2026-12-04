@@ -1,5 +1,5 @@
 import type { Company } from "./lead-score.ts";
-import { stripFooter } from "./strip-footer.ts";
+import { shownLetter } from "./strip-footer.ts";
 
 function firstName(contact: string) {
   const raw = (contact ?? "").split("·")[0]?.trim() ?? "";
@@ -22,7 +22,7 @@ export function draftSellsCanyon(body: string) {
 
 /** The house-voice count ignores the legal opt-out footer. That block is not the letter. */
 export function letterForWordCount(text: string) {
-  return stripFooter(text).trim();
+  return shownLetter(text).trim();
 }
 
 export function draftProblems(body: string): string[] {
