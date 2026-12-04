@@ -11,6 +11,7 @@ import {
   groupRows,
   listOpenKey,
   placeLabel,
+  placeShort,
   repeatLine,
   SIZE_UNKNOWN_LABEL,
   sizeDisplay,
@@ -321,10 +322,12 @@ function DeskRow({
             <span className="hidden truncate text-xs text-muted sm:block xl:hidden">{place}</span>
           </span>
         </button>
-        <span className="col-start-2 row-start-2 flex min-w-0 items-center gap-2 pb-3 sm:col-start-auto sm:row-start-auto sm:justify-end sm:pb-0 xl:justify-start">
+        <span className="col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-3 sm:col-start-auto sm:row-start-auto sm:justify-end sm:pb-0 xl:justify-start">
           {/* min-w-max: the chip always shows its whole label (B1-02, §7.4). */}
           <StatusChip kind={chip.kind} label={chip.label} title={chip.detail || undefined} className="min-w-max" />
-          <span className="truncate text-xs text-muted sm:hidden">{place}</span>
+          <span className="min-w-0 text-xs text-muted sm:hidden" title={place}>
+            {placeShort(company)}
+          </span>
         </span>
         <span className="hidden truncate text-sm text-shale xl:block" title={place}>
           {place}

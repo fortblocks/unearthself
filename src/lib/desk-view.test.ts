@@ -14,6 +14,7 @@ import {
   groupRows,
   listOpenKey,
   placeLabel,
+  placeShort,
   refusalCopy,
   REFUSAL_PANEL_FALLBACK,
   REFUSAL_ROW_FALLBACK,
@@ -293,6 +294,10 @@ test("open keys are scoped per list, and small helpers behave", () => {
   assert.equal(placeLabel({ place: "Calgary, Alberta, Canada", city: "Calgary" }), "Calgary, Alberta");
   assert.equal(placeLabel({ place: "Canada", city: "Elsewhere" }), "Canada");
   assert.equal(placeLabel({ place: "", city: "Red Deer" }), "Red Deer");
+  assert.equal(placeShort({ place: "Calgary, Alberta, Canada", city: "Calgary" }), "Calgary, AB");
+  assert.equal(placeShort({ place: "Austin, Texas", city: "Elsewhere" }), "Austin, TX");
+  assert.equal(placeShort({ place: "Leeds, West Yorkshire", city: "Elsewhere" }), "Leeds, West Yorkshire");
+  assert.equal(placeShort({ place: "", city: "Red Deer" }), "Red Deer");
   assert.equal(filtersActive({ query: "", city: "all", industry: "all", band: "all", origin: "all" }), false);
   assert.equal(filtersActive({ query: " acme ", city: "all", industry: "all", band: "all", origin: "all" }), true);
   assert.equal(filtersActive({ query: "", city: "all", industry: "all", band: "all", origin: "all", showSent: true }), true);

@@ -229,6 +229,28 @@ export function placeLabel(company: { place?: string | null; city?: string | nul
   return company.city ?? "";
 }
 
+const REGION_ABBR: Record<string, string> = {
+  alberta: "AB", "british columbia": "BC", manitoba: "MB", "new brunswick": "NB", "newfoundland and labrador": "NL",
+  "nova scotia": "NS", ontario: "ON", "prince edward island": "PE", quebec: "QC", "québec": "QC", saskatchewan: "SK",
+  "northwest territories": "NT", nunavut: "NU", yukon: "YT",
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO", connecticut: "CT",
+  delaware: "DE", "district of columbia": "DC", florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID", illinois: "IL",
+  indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD",
+  massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO", montana: "MT", nebraska: "NE",
+  nevada: "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY", "north carolina": "NC",
+  "north dakota": "ND", ohio: "OH", oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI",
+  "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT", virginia: "VA",
+  washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY",
+};
+
+/** Phone place line (B1-04, wireframes): "Calgary, AB". Unknown regions keep their own name. */
+export function placeShort(company: { place?: string | null; city?: string | null }) {
+  const full = placeLabel(company);
+  const [city, region] = full.split(", ");
+  if (!region) return full;
+  return `${city}, ${REGION_ABBR[region.trim().toLowerCase()] ?? region}`;
+}
+
 // ---------------------------------------------------------------- tiles (§7.3)
 
 /** The Expired tile caption: repeats dropped, two lines at most. */
