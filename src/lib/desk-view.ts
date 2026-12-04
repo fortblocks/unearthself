@@ -17,17 +17,6 @@ export function formatCount(n: number) {
   return COUNT.format(Number.isFinite(n) ? n : 0);
 }
 
-/**
- * The All companies header when filters are on (FE-6, B1-15, QA W5). `total` is the cards in the current view
- * (after the Archived / Sent / Waiting chips), so X matches the list below and Y − X is what search and selects hide.
- */
-export function showingLine(shown: number, total: number) {
-  const noun = total === 1 ? "company" : "companies";
-  const hidden = Math.max(0, total - shown);
-  const line = `Showing ${formatCount(shown)} of ${formatCount(total)} ${noun}`;
-  return hidden > 0 ? `${line} · ${formatCount(hidden)} hidden by filters` : line;
-}
-
 /** "a, b and c" (§9). */
 export function joinList(items: readonly string[]) {
   return new Intl.ListFormat("en-CA", { type: "conjunction" }).format(items);
@@ -148,18 +137,6 @@ export function deskRowChip(input: RowChipInput): RowChip {
   return { kind: "ready", label: "Ready to send", detail: "Consent complete, letter checked." };
 }
 
-/** Groups in display order, empty groups dropped (§7.5). */
-export function groupRows<T>(rows: readonly T[], chipOf: (row: T) => RowChip) {
-  const groups = new Map<DeskGroupKind, T[]>();
-  for (const row of rows) {
-    const kind = chipOf(row).kind;
-    const list = groups.get(kind) ?? [];
-    list.push(row);
-    groups.set(kind, list);
-  }
-  return DESK_GROUP_ORDER.filter((kind) => groups.has(kind)).map((kind) => ({ kind, rows: groups.get(kind) ?? [] }));
-}
-
 /**
  * Collapsed repeats (§7.5): a detail sentence shared by three or more rows in one group gets one repeat line.
  * Returns the repeats, biggest first, and the set of ids they cover.
@@ -186,22 +163,28 @@ export type DeskPin = { id: string; kind: DeskGroupKind } | null;
 
 export type DeskGroupLayout<T extends { id: string }> = {
   kind: DeskGroupKind;
-  /** Every row in the group, for the count. */
+  /** Rows whose live chip is this group: the header count and "Show all {n}". A pinned row counts where its chip is now. */
   rows: T[];
   open: boolean;
   showAll: boolean;
+  /** True when the group has more rows than one page, so it has a Show all button (when open). */
+  paged: boolean;
   repeats: Array<{ detail: string; ids: string[] }>;
   /** Row id → the repeat detail that covers it. */
   bandOf: Map<string, string>;
   /** Rows to mount, in display order. A closed group mounts only its pinned open row (hidden). */
   mounted: T[];
-  /** Rows a person can see: an open group's first page (or all), plus the pinned row. */
+  /** Rows a person can see: an open group's page (or all), plus the pinned row. Collapsed groups show none. */
   visible: T[];
+  /** Displayed here but out of view: in a closed group, or past the first page. */
+  inClosed: T[];
+  pastPage: T[];
 };
 
 /**
  * The grouped list, as data (§7.5, LD-12, W2). Repeat bands sit directly above the rows they cover, banded rows
- * first in sort order, then the rest. The pinned open row keeps its group and is always mounted.
+ * first in sort order, then the rest. The pinned open row stays displayed in the group it was opened in and is
+ * always mounted, but it is counted in the group its chip is in now (QA W1), so no count goes stale.
  */
 export function deskGroupLayout<T extends { id: string }>(
   rows: readonly T[],
@@ -209,45 +192,90 @@ export function deskGroupLayout<T extends { id: string }>(
   options: { isOpen: (kind: DeskGroupKind) => boolean; showAll: (kind: DeskGroupKind) => boolean; pin?: DeskPin },
 ): Array<DeskGroupLayout<T>> {
   const pin = options.pin ?? null;
-  const kindOf = (row: T) => (pin && row.id === pin.id ? pin.kind : chipOf(row).kind);
-  const grouped = new Map<DeskGroupKind, T[]>();
-  for (const row of rows) {
-    const kind = kindOf(row);
-    const list = grouped.get(kind) ?? [];
+  const pinned = (row: T) => pin != null && row.id === pin.id;
+  const shownIn = new Map<DeskGroupKind, T[]>();
+  const countedIn = new Map<DeskGroupKind, T[]>();
+  const add = (map: Map<DeskGroupKind, T[]>, kind: DeskGroupKind, row: T) => {
+    const list = map.get(kind) ?? [];
     list.push(row);
-    grouped.set(kind, list);
+    map.set(kind, list);
+  };
+  for (const row of rows) {
+    const live = chipOf(row).kind;
+    add(countedIn, live, row);
+    add(shownIn, pinned(row) && pin ? pin.kind : live, row);
   }
-  return DESK_GROUP_ORDER.filter((kind) => grouped.has(kind)).map((kind) => {
-    const groupRowsList = grouped.get(kind) ?? [];
+  return DESK_GROUP_ORDER.filter((kind) => shownIn.has(kind) || countedIn.has(kind)).map((kind) => {
+    const display = shownIn.get(kind) ?? [];
+    const counted = countedIn.get(kind) ?? [];
     // Ready and Sent rows all carry the same fixed sentence, so a repeat line there says nothing (§7.5 is for reasons).
     const { repeats, covered } = NO_REPEATS.has(kind)
       ? { repeats: [], covered: new Set<string>() }
-      : collapsedRepeats(groupRowsList.map((row) => ({ id: row.id, detail: chipOf(row).detail })));
+      : collapsedRepeats(display.map((row) => ({ id: row.id, detail: chipOf(row).detail })));
     const bandOf = new Map<string, string>();
     for (const repeat of repeats) for (const id of repeat.ids) bandOf.set(id, repeat.detail);
     const ordered = [
-      ...repeats.flatMap((repeat) => groupRowsList.filter((row) => bandOf.get(row.id) === repeat.detail)),
-      ...groupRowsList.filter((row) => !covered.has(row.id)),
+      ...repeats.flatMap((repeat) => display.filter((row) => bandOf.get(row.id) === repeat.detail)),
+      ...display.filter((row) => !covered.has(row.id)),
     ];
     const open = options.isOpen(kind);
     const showAll = options.showAll(kind);
-    const pinned = (row: T) => pin != null && row.id === pin.id;
     const page = showAll ? ordered : ordered.filter((row, index) => index < DESK_GROUP_PAGE || pinned(row));
-    const mounted = open ? page : ordered.filter(pinned);
-    return { kind, rows: groupRowsList, open, showAll, repeats, bandOf, mounted, visible: open ? page : [] };
+    const pageIds = new Set(page.map((row) => row.id));
+    return {
+      kind,
+      rows: counted,
+      open,
+      showAll,
+      paged: ordered.length > DESK_GROUP_PAGE,
+      repeats,
+      bandOf,
+      mounted: open ? page : ordered.filter(pinned),
+      visible: open ? page : [],
+      inClosed: open ? [] : ordered,
+      pastPage: open ? ordered.filter((row) => !pageIds.has(row.id)) : [],
+    };
   });
 }
 
-/** Sendable ids a person can see, in list order: what Select all picks (LD-12). */
+/** Ids a person can see, in list order: what Select all picks and what Send All counts (LD-12, QA W3/W10). */
 export function visibleIds<T extends { id: string }>(groups: ReadonlyArray<DeskGroupLayout<T>>) {
   return groups.flatMap((group) => group.visible.map((row) => row.id));
 }
 
-/** "Select all picks the 50 letters shown. Use Show all to include the rest." when some are off screen (LD-12). */
-export function selectAllScopeLine(shownSendable: number, allSendable: number) {
-  if (shownSendable >= allSendable) return "";
-  const letters = shownSendable === 1 ? "letter" : "letters";
-  return `Select all picks the ${formatCount(shownSendable)} ${letters} shown. Use Show all to include the rest.`;
+/**
+ * The line under the bulk bar when some sendable letters are out of view (LD-12).
+ * Past the first page: the spec's own words, since that group has a Show all button. In a closed group: there is
+ * no Show all there, so it points at opening the group (QA W2). Ticked letters out of view are named, since they
+ * don't count and won't be sent (QA W3).
+ */
+export function selectAllScopeLine(input: { shown: number; pastPage: number; inClosed: number; tickedOutOfView?: number }) {
+  const parts: string[] = [];
+  const word = (n: number) => (n === 1 ? "letter" : "letters");
+  if (input.pastPage > 0 || input.inClosed > 0) {
+    const reach = [
+      input.pastPage > 0 ? "Use Show all to include the rest" : "",
+      input.inClosed > 0 ? `${input.pastPage > 0 ? "open" : "Open"} the closed groups to include theirs` : "",
+    ].filter(Boolean);
+    parts.push(`Select all picks the ${formatCount(input.shown)} ${word(input.shown)} shown. ${reach.join(", and ")}.`);
+  }
+  const ticked = input.tickedOutOfView ?? 0;
+  if (ticked > 0) parts.push(`${formatCount(ticked)} ticked ${word(ticked)} out of view won't be sent.`);
+  return parts.join(" ");
+}
+
+/**
+ * "Showing X of Y companies" (FE-6, B1-15, QA W5/W10). X is the rows in view: open groups, first page or Show all.
+ * Y is the cards in the current view (after the Archived / Sent / Waiting chips). The rest is named by cause.
+ */
+export function showingLine(input: { inView: number; total: number; filtered: number }) {
+  const noun = input.total === 1 ? "company" : "companies";
+  const parts = [`Showing ${formatCount(input.inView)} of ${formatCount(input.total)} ${noun}`];
+  const byFilters = Math.max(0, input.total - input.filtered);
+  const byGroups = Math.max(0, input.filtered - input.inView);
+  if (byFilters > 0) parts.push(`${formatCount(byFilters)} hidden by filters`);
+  if (byGroups > 0) parts.push(`${formatCount(byGroups)} in closed groups or under Show all`);
+  return parts.join(" · ");
 }
 
 /** The repeat line's words. Consent repeats name the fields once. */

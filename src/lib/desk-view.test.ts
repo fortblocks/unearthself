@@ -10,7 +10,6 @@ import {
   filtersActive,
   formatCount,
   googleStatusItem,
-  groupRows,
   listOpenKey,
   placeLabel,
   placeShort,
@@ -46,9 +45,14 @@ test("counts use en-CA thousands separators everywhere, and 0 stays 0", () => {
   assert.equal(formatCount(5678), "5,678");
   assert.equal(formatCount(0), "0");
   assert.equal(formatCount(Number.NaN), "0");
-  assert.equal(showingLine(1234, 5678), "Showing 1,234 of 5,678 companies · 4,444 hidden by filters");
-  assert.equal(showingLine(7, 7), "Showing 7 of 7 companies");
-  assert.equal(showingLine(1, 1), "Showing 1 of 1 company");
+  assert.equal(showingLine({ inView: 1234, filtered: 1234, total: 5678 }), "Showing 1,234 of 5,678 companies · 4,444 hidden by filters");
+  assert.equal(showingLine({ inView: 7, filtered: 7, total: 7 }), "Showing 7 of 7 companies");
+  assert.equal(showingLine({ inView: 1, filtered: 1, total: 1 }), "Showing 1 of 1 company");
+  assert.equal(
+    showingLine({ inView: 1, filtered: 3, total: 4 }),
+    "Showing 1 of 4 companies · 1 hidden by filters · 2 in closed groups or under Show all",
+    "X counts only rows in view (QA W10)",
+  );
   assert.equal(toggleChipLabel("Archived on desk", 1031), "Archived on desk 1,031");
   assert.equal(toggleChipLabel("Archived on desk", 0), "Archived on desk");
   assert.equal(toggleChipLabel("Sent", null), "Sent …");
@@ -81,13 +85,13 @@ test("the row chip follows the spec order, first match wins", () => {
   assert.equal(deskRowChip({ ...readyCard, bulkResult: { result: "sent", reason: "" } }).kind, "ready");
 });
 
-test("groups come out in the spec order with empty groups dropped", () => {
+test("groups come out in the spec order with empty groups dropped (deskGroupLayout)", () => {
   const rows = [
     { id: "a", chip: { ...readyCard, contactReady: false } },
     { id: "b", chip: readyCard },
     { id: "c", chip: { ...readyCard, consentRefusal: "Missing: role fit" } },
   ];
-  const groups = groupRows(rows, (row) => deskRowChip(row.chip));
+  const groups = deskGroupLayout(rows, (row) => deskRowChip(row.chip), { isOpen: () => true, showAll: () => false });
   assert.deepEqual(
     groups.map((group) => [group.kind, group.rows.map((row) => row.id)]),
     [
@@ -204,13 +208,22 @@ test("the grouped layout: repeat lines only for reasons, an open row pinned to i
   assert.deepEqual(ready.repeats, [], "no repeat line for the fixed Ready sentence");
   kinds.a = { kind: "blocked", label: "Blocked", detail: "Today's send limit is reached." };
   const pinned = deskGroupLayout(rows, (row) => kinds[row.id], { ...open, pin: { id: "a", kind: "ready" } });
-  assert.deepEqual(pinned.find((group) => group.kind === "ready")?.rows.map((row) => row.id), ["a", "b", "c"]);
-  assert.equal(pinned.some((group) => group.kind === "blocked"), false);
+  const pinnedReady = pinned.find((group) => group.kind === "ready");
+  assert.deepEqual(pinnedReady?.mounted.map((row) => row.id), ["a", "b", "c"], "the open row stays displayed in Ready");
+  assert.deepEqual(pinnedReady?.rows.map((row) => row.id), ["b", "c"], "but Ready's count is live (QA W1)");
+  assert.deepEqual(pinned.find((group) => group.kind === "blocked")?.rows.map((row) => row.id), ["a"], "and Blocked counts it");
+  assert.deepEqual(pinned.find((group) => group.kind === "blocked")?.mounted, [], "without showing it twice");
   const closed = deskGroupLayout(rows, (row) => kinds[row.id], { isOpen: () => false, showAll: () => false, pin: { id: "a", kind: "ready" } });
   assert.deepEqual(closed.find((group) => group.kind === "ready")?.mounted.map((row) => row.id), ["a"], "a closed group keeps only the open row mounted");
   assert.deepEqual(visibleIds(closed), [], "nothing in a closed group is on screen");
-  assert.equal(selectAllScopeLine(50, 57), "Select all picks the 50 letters shown. Use Show all to include the rest.");
-  assert.equal(selectAllScopeLine(3, 3), "");
+  assert.equal(selectAllScopeLine({ shown: 50, pastPage: 7, inClosed: 0 }), "Select all picks the 50 letters shown. Use Show all to include the rest.");
+  assert.equal(selectAllScopeLine({ shown: 1, pastPage: 0, inClosed: 2 }), "Select all picks the 1 letter shown. Open the closed groups to include theirs.", "no Show all promised for a closed group (QA W2)");
+  assert.equal(
+    selectAllScopeLine({ shown: 50, pastPage: 7, inClosed: 2 }),
+    "Select all picks the 50 letters shown. Use Show all to include the rest, and open the closed groups to include theirs.",
+  );
+  assert.equal(selectAllScopeLine({ shown: 3, pastPage: 0, inClosed: 0, tickedOutOfView: 2 }), "2 ticked letters out of view won't be sent.");
+  assert.equal(selectAllScopeLine({ shown: 3, pastPage: 0, inClosed: 0 }), "");
 });
 
 test("R-6: /admin/bots keeps main's ChrisGmailStatus; the unknown state and Refresh stay on the leads desk", async () => {

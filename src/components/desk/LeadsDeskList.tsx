@@ -11,6 +11,7 @@ import {
   placeShort,
   repeatLine,
   SIZE_UNKNOWN_CELL,
+  SIZE_UNKNOWN_LABEL,
   sizeDisplay,
   type DeskGroupKind,
   type DeskGroupLayout,
@@ -243,13 +244,13 @@ function DeskGroup({
           );
         })}
       </ul>
-      {open && rows.length > DESK_GROUP_PAGE ? (
+      {open && group.paged ? (
         <div className="flex h-14 items-center border-b border-line bg-paper px-4">
           <button type="button" className={deskButtonClass("tertiary")} onClick={() => onShowAll(!showAll)}>
-            {showAll ? `Show first ${formatCount(DESK_GROUP_PAGE)}` : `Show all ${formatCount(rows.length)}`}
+            {showAll ? `Show first ${formatCount(DESK_GROUP_PAGE)}` : `Show all ${formatCount(group.visible.length + group.pastPage.length)}`}
           </button>
           <span className="sr-only" aria-live="polite">
-            {`Showing ${formatCount(group.visible.length)} of ${formatCount(rows.length)}`}
+            {`Showing ${formatCount(group.visible.length)} of ${formatCount(group.visible.length + group.pastPage.length)}`}
           </span>
         </div>
       ) : null}
@@ -322,7 +323,8 @@ function DeskRow({
             className={`shrink-0 text-shale transition-transform duration-150 ease-brand ${open ? "rotate-90" : ""}`}
           />
           <span className="grid min-w-0">
-            <span className="truncate text-sm font-semibold text-coal" title={company.org}>
+            {/* B1-18: below xl the name gets two lines rather than "Northwind Ener…"; one line with an ellipsis from xl. */}
+            <span className="line-clamp-2 text-sm font-semibold text-coal [overflow-wrap:anywhere] xl:line-clamp-none xl:truncate" title={company.org}>
               {company.org}
             </span>
             <span className="hidden truncate text-xs text-muted sm:block xl:hidden">{place}</span>
@@ -334,6 +336,8 @@ function DeskRow({
           <span className="min-w-0 text-xs text-muted sm:hidden" title={place}>
             {placeShort(company)}
           </span>
+          {/* B1-13: at 390 there is no Size column, so an unknown size is said in words on line 2. */}
+          {size.empty ? <span className="text-xs text-muted sm:hidden">{SIZE_UNKNOWN_LABEL}</span> : null}
         </span>
         <span className="hidden truncate text-sm text-shale xl:block" title={place}>
           {place}

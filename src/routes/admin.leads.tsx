@@ -88,7 +88,7 @@ import { cardSource } from "@/lib/card-source";
 import { isContactReady } from "@/lib/hunter-cap";
 import { countExpiredBook } from "@/lib/expired-book";
 import { countHeldNoEmail } from "@/lib/usable-email";
-import { DEFAULT_LEAD_SORT, deskScoreRank, nextLeadSort, sortLeadRows } from "@/lib/leads-table";
+import { DEFAULT_LEAD_SORT, deskScoreRank, nextLeadSort, sortLeadRows, type LeadSortKey } from "@/lib/leads-table";
 import {
   bandLabel,
   daysBetween,
@@ -652,11 +652,6 @@ function LeadsPage() {
           active={anyFilter}
           onClear={clearFilters}
         />
-        {rows && anyFilter ? (
-          <p className="text-sm tabular-nums text-shale" aria-live="polite" data-desk-showing="">
-            {showingLine(filtered.length, visible.length)}
-          </p>
-        ) : null}
         {rows == null ? (
           <DeskListSkeleton rows={6} />
         ) : rows.length === 0 ? (
@@ -717,8 +712,10 @@ function LeadsPage() {
             scope="all"
             rows={filtered}
             {...listProps}
+            showing={anyFilter ? { total: visible.length } : null}
             bulk={{
               googleConnected,
+              googleUnknown: googleStatus?.state === "unknown",
               sending: bulkSending,
               results: bulkLines,
               onSend: sendSelected,
@@ -757,6 +754,10 @@ function DeskEmpty({
 
 type BulkLine = { line: string; result: string; reason: string };
 
+type DeskListRowLike = { id: string };
+
+const SORT_LABEL: Partial<Record<LeadSortKey, string>> = { company: "Company", place: "Place", size: "Size", score: "Score" };
+
 function bulkCard(company: Company, coco: CocoJoin | undefined): BulkCard {
   return {
     id: company.id,
@@ -784,6 +785,7 @@ function CompanyList({
   onToggle,
   onMutate,
   onStopped,
+  showing,
   bulk,
 }: {
   scope: "morning" | "all";
@@ -799,8 +801,11 @@ function CompanyList({
   onToggle: (key: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
   onStopped: (id: string, scope: "person" | "company") => void;
+  /** All companies with filters on: the "Showing X of Y" line, Y being the cards in the current view (B1-15). */
+  showing?: { total: number } | null;
   bulk?: {
     googleConnected: boolean;
+    googleUnknown?: boolean;
     sending: boolean;
     results: Record<string, BulkLine>;
     onSend: (ids: string[]) => Promise<void>;
@@ -821,10 +826,6 @@ function CompanyList({
     [sorted, cocoById],
   );
   const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
-  const chosen = selectedSendableIds(sendableIds, selected);
-  const confirmItems = cards
-    .filter((card) => chosen.includes(card.id))
-    .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
   const listRows = useMemo(
     () => sorted.map((row) => ({ id: row.company.id, company: row.company, score: deskScoreRank(row).value, full: row })),
     [sorted],
@@ -844,11 +845,33 @@ function CompanyList({
     showAll: (kind) => groupsAll[kind] ?? false,
     pin: pinRef.current,
   });
-  // LD-12: Select all picks only the sendable letters a person can see.
+  // LD-12, QA W3/W10: Select all picks, and Send All counts, only sendable letters in view (open groups, this page).
   const shown = new Set(visibleIds(groups));
   const shownSendableIds = sendableIds.filter((id) => shown.has(id));
-  const scopeLine = bulk ? selectAllScopeLine(shownSendableIds.length, sendableIds.length) : "";
-  const selection = bulkSelectionState(shownSendableIds.length, shownSendableIds.filter((id) => selected.has(id)).length);
+  const chosen = selectedSendableIds(shownSendableIds, selected);
+  const confirmItems = cards
+    .filter((card) => chosen.includes(card.id))
+    .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
+  const sendable = new Set(sendableIds);
+  const outOfView = (pick: (group: (typeof groups)[number]) => DeskListRowLike[]) =>
+    groups.flatMap(pick).filter((row) => sendable.has(row.id)).length;
+  const scopeLine = bulk
+    ? selectAllScopeLine({
+        shown: shownSendableIds.length,
+        pastPage: outOfView((group) => group.pastPage),
+        inClosed: outOfView((group) => group.inClosed),
+        tickedOutOfView: sendableIds.filter((id) => selected.has(id) && !shown.has(id)).length,
+      })
+    : "";
+  const selection = bulkSelectionState(shownSendableIds.length, chosen.length);
+  const inView = groups.reduce((sum, group) => sum + group.visible.length, 0);
+  const [sortNote, setSortNote] = useState("");
+  function changeSort(column: LeadSortKey) {
+    const next = nextLeadSort(sort, column);
+    setSort(next);
+    // QA W6: say the new order once, politely; the header's own name changes silently under focus.
+    setSortNote(`Sorted by ${SORT_LABEL[next.key] ?? next.key}, ${next.dir === "asc" ? "ascending" : "descending"}`);
+  }
   function toggleOne(id: string) {
     setSelected((current) => {
       const next = new Set(current);
@@ -865,6 +888,7 @@ function CompanyList({
           selectedCount={chosen.length}
           selection={selection}
           googleConnected={bulk.googleConnected}
+          googleUnknown={bulk.googleUnknown}
           sending={bulk.sending}
           confirming={confirming}
           confirmItems={confirmItems}
@@ -890,12 +914,16 @@ function CompanyList({
           {scopeLine}
         </p>
       ) : null}
+      {showing ? (
+        <p className="text-sm tabular-nums text-shale" aria-live="polite" data-desk-showing="">
+          {showingLine({ inView, total: showing.total, filtered: rows.length })}
+        </p>
+      ) : null}
+      <p className="sr-only" aria-live="polite" data-desk-sort-status="">
+        {sortNote}
+      </p>
       <div className="border-t border-line">
-        <DeskColumnHeader
-          sort={sort}
-          onSort={(column) => setSort((current) => nextLeadSort(current, column))}
-          sizeVisible={sizeVisible}
-        />
+        <DeskColumnHeader sort={sort} onSort={changeSort} sizeVisible={sizeVisible} />
         <DeskGroupedList
           scope={scope}
           groups={groups}
