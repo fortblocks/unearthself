@@ -388,14 +388,38 @@ test("w1CutExactThreeLineRemnant cuts phone, host, address after a blank line an
   assert.equal(letterForStore(afterColon, LINK), afterColon);
 });
 
-test("a footer slice after a blank line or a single newline comes off once, and a colon lead-in stays", () => {
+test("a phone and host in the footer slot come off, and a signature typed under the close stays", () => {
   expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz`, KEPT);
-  expectLetter(`${KEPT}\n+1 (403) 823 0506\nunearthself.xyz`, KEPT);
+  const typedUnder = `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz`;
+  assert.equal(shownLetter(typedUnder, LINK), typedUnder);
+  assert.equal(letterBodyForSend(typedUnder, LINK), typedUnder);
+  assert.equal(letterForStore(typedUnder, LINK), typedUnder);
+  const signature = `${KEPT}\nChristopher Mair\nFounding Partner`;
+  assert.equal(shownLetter(signature, LINK), signature);
+  assert.equal(letterBodyForSend(signature, LINK), signature);
+  assert.equal(letterForStore(signature, LINK), signature);
   expectLetter(`${KEPT}\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz`, KEPT);
   expectLetter(`${KEPT}\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`, KEPT);
   const legal = `${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`;
   const afterColon = `${KEPT}\n\nCall me any time:\n+1 (403) 823 0506\nunearthself.xyz\n\n${legal}`;
   expectLetter(afterColon, `${KEPT}\n\nCall me any time:\n+1 (403) 823 0506\nunearthself.xyz`);
+});
+
+test("a P.S., a three-line run with no blank, and a lead-in keep their contact lines", () => {
+  const postscript = `${KEPT}\n\nP.S. Reach me\n\n+1 (403) 823 0506\nunearthself.xyz`;
+  assert.equal(shownLetter(postscript, LINK), postscript);
+  assert.equal(letterBodyForSend(postscript, LINK), postscript);
+  assert.equal(letterForStore(postscript, LINK), postscript);
+  const threeLines = `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`;
+  assert.equal(shownLetter(threeLines, LINK), threeLines);
+  assert.equal(letterBodyForSend(threeLines, LINK), threeLines);
+  assert.equal(letterForStore(threeLines, LINK), threeLines);
+  const legal = `${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`;
+  const leadIns = ["Call me :)", "Reach me \u2014", "Reach me\uFF1A", "Note: the number is below"];
+  for (const lead of leadIns) {
+    const stored = `${KEPT}\n\n${lead}\n+1 (403) 823 0506\nunearthself.xyz\n\n${legal}`;
+    expectLetter(stored, `${KEPT}\n\n${lead}\n+1 (403) 823 0506\nunearthself.xyz`);
+  }
 });
 
 test("a marker inside a sentence stays, including quotes, dashes, marks, emoji, and digits", () => {
@@ -434,27 +458,97 @@ test("a marker inside a sentence stays, including quotes, dashes, marks, emoji, 
   assert.equal(textarea?.[1]?.includes("just tell me.") ?? false, true);
 });
 
-test("a non-footer line is never lost", () => {
-  const lines = [
+test("a truncated notice, a double-spaced footer, and a mid-line phone cut come off once", () => {
+  const prose = `Hi Ada,\n\nHello there.\n\nKind regards,\nChris`;
+  const notice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
+  const footer = unsubscribePlain(LINK);
+  assert.equal(footer.startsWith("Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n"), true);
+  for (let length = 1; length <= notice.length; length += 1) {
+    const prefix = notice.slice(0, length);
+    const plain = `${prose}\n\n${prefix}`;
+    const glued = `${prose}${prefix}`;
+    const crlf = plain.replaceAll("\n", "\r\n");
+    if (length < 12) {
+      assert.equal(shownLetter(plain, LINK), plain, prefix);
+      assert.equal(shownLetter(glued, LINK), glued, prefix);
+      continue;
+    }
+    assert.equal(shownLetter(plain, LINK), prose, prefix);
+    assert.equal(letterBodyForSend(plain, LINK), prose, prefix);
+    assert.equal(letterForStore(plain, LINK), prose, prefix);
+    assert.equal(shownLetter(glued, LINK), prose, `glued ${prefix}`);
+    assert.equal(letterBodyForSend(glued, LINK), prose, `glued ${prefix}`);
+    assert.equal(letterForStore(glued, LINK), prose, `glued ${prefix}`);
+    assert.equal(shownLetter(crlf, LINK), prose, `crlf ${prefix}`);
+  }
+  for (let length = 1; length <= footer.length; length += 1) {
+    const prefix = footer.slice(0, length);
+    const plain = `${prose}\n\n${prefix}`;
+    const glued = `${prose}${prefix}`;
+    assert.equal(shownLetter(plain, LINK), prose, `footer ${length}`);
+    assert.equal(letterBodyForSend(plain, LINK), prose, `footer ${length}`);
+    assert.equal(letterForStore(plain, LINK), prose, `footer ${length}`);
+    assert.equal(shownLetter(glued, LINK), prose, `glued footer ${length}`);
+    assert.equal(letterBodyForSend(glued, LINK), prose, `glued footer ${length}`);
+    assert.equal(letterForStore(glued, LINK), prose, `glued footer ${length}`);
+    if (length % 25 === 0) assert.equal(shownLetter(plain.replaceAll("\n", "\r\n"), LINK), prose, `crlf footer ${length}`);
+  }
+  const phoneAt = footer.indexOf("+1 (403) 823 0506");
+  const midPhone = `${footer.slice(0, phoneAt)}+1 (40`;
+  expectLetter(`${prose}\n\n${midPhone}`, prose);
+  expectLetter(`${prose}\n\n${footer.split("\n").join("\n\n")}`, prose);
+  const room = `Room 4Don't want these emails? Unsubscribe here, I tell clients. Thanks!`;
+  assert.equal(shownLetter(room, LINK), room);
+  assert.equal(letterBodyForSend(room, LINK), room);
+  assert.equal(letterForStore(room, LINK), room);
+  const sameLine = `ThanksChristopher Mair, Founding Partner and welcome.`;
+  assert.equal(shownLetter(sameLine, LINK), sameLine);
+  assert.equal(letterBodyForSend(sameLine, LINK), sameLine);
+  assert.equal(letterForStore(sameLine, LINK), sameLine);
+});
+
+test("a seeded letter never loses a non-footer line", () => {
+  const seed = 20261204;
+  let state = seed >>> 0;
+  const random = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let next = Math.imul(state ^ (state >>> 15), 1 | state);
+    next = (next + Math.imul(next ^ (next >>> 7), 61 | next)) ^ next;
+    return ((next ^ (next >>> 14)) >>> 0) / 4294967296;
+  };
+  const sentences = [
+    "The hoodoos are the point of the week.",
+    "We walk the coulees in the afternoon.",
     `If you ever wonder "Don't want these emails?" just tell me.`,
-    `(Don't want these emails? Tell me.)`,
-    `Welcome Dr.Christopher Mair, Founding Partner`,
-    `The hoodoos are the point.`,
-    `Room 4Don't want these emails? just tell me.`,
+    "(Don't want these emails? Tell me.)",
+    "Welcome Dr.Christopher Mair, Founding Partner",
+    "Room 4Don't want these emails? just tell me.",
+    "ThanksChristopher Mair, Founding Partner and welcome.",
+    "P.S. Reach me",
+    "The evenings end at Basecamp.",
+    "Northwind Example is a made-up company.",
   ];
-  const footers = [
-    `+1 (403) 823 0506\nunearthself.xyz`,
-    `Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
-    `+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`,
-  ];
-  for (const line of lines) {
-    assert.equal(shownLetter(line, LINK), line);
-    for (const footer of footers) {
-      for (const stored of [`${line}\n\n${footer}`, `${line}\n${footer}`]) {
-        assert.equal(shownLetter(stored, LINK).includes(line), true, line);
-        assert.equal(letterBodyForSend(stored, LINK).includes(line), true, line);
-        assert.equal(letterForStore(stored, LINK).includes(line), true, line);
-      }
+  const footer = unsubscribePlain(LINK);
+  const notice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
+  for (let trial = 0; trial < 48; trial += 1) {
+    const count = 2 + Math.floor(random() * 3);
+    const picked: string[] = [];
+    for (let index = 0; index < count; index += 1) picked.push(sentences[Math.floor(random() * sentences.length)] ?? sentences[0]);
+    const letter = `Hi Ada,\n\n${picked.join("\n\n")}\n\nKind regards,\nChris`;
+    const mode = Math.floor(random() * 3);
+    const source = mode === 2 ? notice : footer;
+    const length = 1 + Math.floor(random() * source.length);
+    const prefix = source.slice(0, mode === 2 ? Math.max(12, length) : length).slice(0, source.length);
+    const stored =
+      mode === 1 ? `${letter}${prefix}` : mode === 0 ? `${letter}\n\n${prefix}`.replaceAll("\n", "\r\n") : `${letter}\n\n${prefix}`;
+    const shown = shownLetter(stored, LINK);
+    const sent = letterBodyForSend(stored, LINK);
+    const saved = letterForStore(stored, LINK);
+    for (const line of letter.split("\n")) {
+      if (!line.trim()) continue;
+      assert.equal(shown.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
+      assert.equal(sent.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
+      assert.equal(saved.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
     }
   }
 });
