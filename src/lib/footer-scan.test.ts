@@ -4,9 +4,12 @@ import { noHookLetter } from "./coco-letter.ts";
 import {
   cleanExactFooter,
   exactFooterSpans,
+  footerMarkerSpans,
   runFooterScan,
   staffFooterScanMode,
+  STORED_FOOTER_REASON,
 } from "./footer-scan.ts";
+import { HISTORICAL_FOOTER_FORMATS, historicalFooters, mainStoredFooterBlock } from "./historical-footers.ts";
 import {
   HUNTER_OUTREACH_KEY,
   setBadlandsFooterChoiceForTests,
@@ -140,14 +143,14 @@ test("an exact legal footer is a span, and a similar sentence is not", () => {
   assert.equal(found[0]?.text, plain);
   assert.equal(stored.slice(found[0]?.start, found[0]?.end), plain);
   const cleaned = cleanExactFooter(stored, link);
-  assert.equal(cleaned.cleaned, `${letter.body}\n\n`);
+  assert.equal(cleaned.cleaned, letter.body);
   assert.equal(cleaned.cleaned.includes("Don't want these emails?"), false);
 
   const block = `${letter.body}\n\n${unsubscribeBlock(link)}`;
   const whole = cleanExactFooter(block, link);
   assert.equal(whole.spans.length, 1);
   assert.equal(whole.spans[0]?.text, unsubscribeBlock(link));
-  assert.equal(whole.cleaned, `${letter.body}\n\n`);
+  assert.equal(whole.cleaned, letter.body);
 
   assert.equal(exactFooterSpans(`${letter.body}\n\nChristopher Mair is our guide.`, link).length, 0);
   assert.equal(
@@ -191,7 +194,8 @@ test("dry run lists the exact span and writes nothing", async () => {
   assert.equal(match?.spans.length, 1);
   assert.equal(match?.spans[0]?.text, unsubscribeBlock(link));
   assert.equal(stored.slice(match?.spans[0]?.start, match?.spans[0]?.end), unsubscribeBlock(link));
-  assert.equal(match?.cleaned, `${letter.body}\n\n`);
+  assert.equal(match?.kind, "exact");
+  assert.equal(match?.cleaned, letter.body);
   assert.equal(report.matches.some((item) => item.cardId === "C-1258"), false);
 });
 
@@ -228,12 +232,108 @@ test("write mode removes only the exact footer, and a dry run never does", async
   assert.equal(report.wrote, true);
   assert.equal(report.applied, 2);
   const saved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-1257")) ?? "{}") as OutreachRecord;
-  assert.equal(saved.drafts?.["1"]?.body, `${letter.body}\n\n`);
-  assert.equal(saved.drafts?.["1"]?.editedBody, `${letter.body}\n\n\n\n`);
+  assert.equal(saved.drafts?.["1"]?.body, letter.body);
+  assert.equal(saved.drafts?.["1"]?.editedBody, letter.body);
   assert.equal(saved.drafts?.["1"]?.body?.includes(plain), false);
   assert.equal(saved.drafts?.["1"]?.subject, "A short note");
   assert.equal(saved.drafts?.["1"]?.noHook, true);
   assert.equal(saved.events.length, 1);
   const untouched = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-note")) ?? "{}") as OutreachRecord;
   assert.equal(untouched.drafts?.["1"]?.body, `${letter.body}\n\n${note}`);
+  assert.equal(footerMarkerSpans(`${letter.body}\n\n${note}`).length, 0);
+});
+
+test("every footer main stored is an exact span, including the rule above it", () => {
+  const link = unsubscribeUrl("C-1113");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const formats = historicalFooters(link);
+  for (const format of HISTORICAL_FOOTER_FORMATS) {
+    assert.equal(
+      formats.some((item) => item.id.startsWith(`${format.id}-`)),
+      true,
+      format.id,
+    );
+  }
+  for (const format of formats) {
+    const stored = `${letter.body}\n\n${format.text}`;
+    const found = exactFooterSpans(stored, link);
+    assert.equal(found.length, 1, format.id);
+    assert.equal(found[0]?.text, format.text, format.id);
+    const cleaned = cleanExactFooter(stored, link);
+    assert.equal(cleaned.cleaned, letter.body, format.id);
+    assert.equal(cleaned.cleaned.includes("Don't want these emails?"), false, format.id);
+  }
+  const kept = `Thanks for the walk. Chris \n\n${unsubscribePlain(link)}`;
+  assert.equal(cleanExactFooter(kept, link).cleaned, "Thanks for the walk. Chris ");
+});
+
+test("a near-match is listed with its span and write mode leaves it stored", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const link = unsubscribeUrl("C-1113");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const plain = unsubscribePlain(link);
+  const cut = plain.slice(0, plain.indexOf("?"));
+  const oneLine = plain.replace(/\n/g, " ");
+  const inside = plain.replace(
+    "Don't want these emails? Unsubscribe here and we won't contact you again.",
+    "Don't want these emails? Unsub",
+  );
+  const doubled = plain.replace(/\n/g, "\n\n");
+  const spaced = `${plain.slice(0, plain.lastIndexOf("\n"))} \n${link}`;
+  const shapes = [cut, oneLine, inside, doubled, spaced];
+  for (const shape of shapes) {
+    assert.equal(exactFooterSpans(`${letter.body}\n\n${shape}`, link).length, 0, shape.slice(0, 40));
+    const spans = footerMarkerSpans(`${letter.body}\n\n${shape}`);
+    assert.ok(spans.length > 0, shape.slice(0, 40));
+    assert.ok(spans.every((span) => span.end > span.start && span.text.length > 0));
+  }
+  const stored = `${letter.body}\n\n${doubled}`;
+  await redis.hset(HUNTER_OUTREACH_KEY, { "C-1113": JSON.stringify(record("C-1113", stored)) });
+  const report = await runFooterScan({ mode: "write" });
+  assert.equal(report.matches[0]?.kind, "near");
+  assert.equal(report.wrote, false);
+  assert.equal(report.applied, 0);
+  const saved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-1113")) ?? "{}") as OutreachRecord;
+  assert.equal(saved.drafts?.["1"]?.body, stored);
+  assert.equal(STORED_FOOTER_REASON.includes("old footer"), true);
+});
+
+test("a draft main saved is an exact match and the blank lines beside it go", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const link = unsubscribeUrl("C-1113");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const aged = letter.body
+    .replace("I'm Chris, one of the founders of Unearth Self", "I'm Christopher, one of the founders of Unearth Self")
+    .replace(/\nKind regards,\nChris$/, "\nKind regards,\nChristopher\n\n---");
+  const block = mainStoredFooterBlock(link);
+  assert.match(block, /Christopher Mair, Founding Partner/);
+  assert.match(block, /\+1 403 823 0506/);
+  assert.match(block, /href="https:\/\/www\.unearthself\.xyz"/);
+  assert.match(block, /unearthself\.xyz\n\nBadlands Bootcamp is a programme of/);
+  const stored = `${aged}\n\n${block}`;
+  const trailing = `${letter.body}\n\n${block}   \n`;
+  assert.equal(exactFooterSpans(stored, link).length, 1);
+  assert.equal(exactFooterSpans(trailing, link)[0]?.text, block);
+  assert.equal(cleanExactFooter(trailing, link).cleaned, letter.body);
+  await redis.hset(HUNTER_OUTREACH_KEY, { "C-1113": JSON.stringify(record("C-1113", stored)) });
+  const listed = await runFooterScan({ mode: "dry-run" });
+  assert.equal(listed.matches[0]?.kind, "exact");
+  assert.equal(listed.wrote, false);
+  const written = await runFooterScan({ mode: "write" });
+  assert.equal(written.applied, 1);
+  const saved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-1113")) ?? "{}") as OutreachRecord;
+  assert.equal(
+    saved.drafts?.["1"]?.body,
+    aged.replace(/\n\n---$/, ""),
+  );
+  assert.equal(saved.drafts?.["1"]?.body?.includes("Unsubscribe"), false);
+  assert.equal(saved.drafts?.["1"]?.body?.includes("---"), false);
 });

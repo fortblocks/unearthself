@@ -1,29 +1,44 @@
 /**
- * One-time scan for a saved draft that already contains the legal footer.
+ * One-time scan for a saved draft that already contains a legal footer.
  * Dry run is the default. It reads the outreach hash and writes nothing.
- * Write mode removes only an exact match of the legal footer for that card.
+ * Write mode removes only an exact historical footer for that card, under the same
+ * per-card lock a save uses, and only when the field still holds the scanned text.
+ * A near-match is listed with its span and is never written.
  * It does not change wording, cocoDraft, or the daily cap.
  * Nothing in the Hunter cron, the build, or deploy calls this.
  */
 
+import { historicalFooters } from "./historical-footers.ts";
 import { getRedisClient, type LeadsRedis } from "./leads-book.ts";
 import {
   HUNTER_OUTREACH_KEY,
   readOutreachMap,
   readOutreachRecord,
   unsubscribeUrl,
+  withOutreachLock,
   type OutreachRecord,
 } from "./hunter-outreach.ts";
-import { unsubscribeBlock, unsubscribeHtml, unsubscribePlain } from "./outreach-desk.ts";
+import {
+  BADLANDS_BUSINESS_LINE,
+  OUTREACH_EMAIL_ADDRESS,
+  OUTREACH_SENDER_LINE,
+  OUTREACH_SOLICITATION_LINE,
+  unsubscribeBlock,
+  unsubscribeHtml,
+  unsubscribePlain,
+} from "./outreach-desk.ts";
 
 export type FooterScanMode = "dry-run" | "write";
 
 export type FooterScanSpan = { start: number; end: number; text: string };
 
+export type FooterScanKind = "exact" | "near";
+
 export type FooterScanMatch = {
   cardId: string;
   touch: "1" | "2" | "3";
   field: "body" | "editedBody";
+  kind: FooterScanKind;
   spans: FooterScanSpan[];
   cleaned: string;
 };
@@ -39,6 +54,31 @@ export type FooterScanReport = {
 const TOUCHES = ["1", "2", "3"] as const;
 const FIELDS = ["body", "editedBody"] as const;
 
+/** Send refuses with this sentence when the stored body still holds a footer marker. */
+export const STORED_FOOTER_REASON = "This letter still contains an old footer. Clean it before sending.";
+
+const PROGRAMME_BY_UNEARTHSELF = "Badlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited";
+const PROGRAMME_BY_SPACE = "Badlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited";
+const PROGRAMME_SHORT = "Badlands Bootcamp is an Unearth Self programme.";
+const CONTACT_LINE =
+  "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada \u00b7 www.unearthself.xyz \u00b7 chris@badlandsbootcamp.com";
+
+/** Longer lines first so a fragment inside a full line is one span. */
+const FOOTER_MARKER_LINES = [
+  OUTREACH_SOLICITATION_LINE,
+  OUTREACH_EMAIL_ADDRESS,
+  OUTREACH_SENDER_LINE,
+  BADLANDS_BUSINESS_LINE,
+  PROGRAMME_BY_UNEARTHSELF,
+  PROGRAMME_BY_SPACE,
+  PROGRAMME_SHORT,
+  CONTACT_LINE,
+  "RA Hamilton",
+  "T0J 0Y3",
+].sort((left, right) => right.length - left.length);
+
+const UNSUBSCRIBE_LINK = /https:\/\/(?:www\.)?unearthself\.xyz\/u\/[^\s<"']+/gi;
+
 /** GET is always a dry run. POST writes only when the body is { "confirm": true }. */
 export function staffFooterScanMode(method: string, body: unknown): FooterScanMode {
   if (method.toUpperCase() !== "POST") return "dry-run";
@@ -46,21 +86,20 @@ export function staffFooterScanMode(method: string, body: unknown): FooterScanMo
   return (body as { confirm?: unknown }).confirm === true ? "write" : "dry-run";
 }
 
-/** The legal footer texts for this card, longest first. */
-export function legalFooterTexts(link: string) {
-  const plain = unsubscribePlain(link);
-  const html = unsubscribeHtml(link);
-  const block = unsubscribeBlock(link);
-  return [...new Set([block, html, plain])].sort((left, right) => right.length - left.length);
+/** The current legal footer plus every footer main stored, longest first. */
+export function exactFooterTexts(link: string) {
+  const current = [unsubscribeBlock(link), unsubscribeHtml(link), unsubscribePlain(link)];
+  const historical = historicalFooters(link).map((item) => item.text);
+  return [...new Set([...current, ...historical])].sort((left, right) => right.length - left.length);
 }
 
 /**
- * Exact occurrences of the legal footer. A shorter footer inside a longer one
+ * Exact occurrences of a known footer. A shorter footer inside a longer one
  * is one span, the longer text. A sentence that merely contains a footer line
- * is not a match.
+ * is not an exact match.
  */
 export function exactFooterSpans(text: string, link: string): FooterScanSpan[] {
-  const needles = legalFooterTexts(link).filter((item) => item.length > 0);
+  const needles = exactFooterTexts(link).filter((item) => item.length > 0);
   const spans: FooterScanSpan[] = [];
   let cursor = 0;
   while (cursor < text.length) {
@@ -80,12 +119,68 @@ export function exactFooterSpans(text: string, link: string): FooterScanSpan[] {
   return spans;
 }
 
-/** The text with those exact spans removed and nothing else rewritten. */
+function covered(spans: FooterScanSpan[], start: number, end: number) {
+  return spans.some((span) => start < span.end && end > span.start);
+}
+
+/** A solicitation line, an /u/ link, the address or RA Hamilton line, or the word Unsubscribe. */
+export function footerMarkerSpans(text: string): FooterScanSpan[] {
+  const spans: FooterScanSpan[] = [];
+  for (const marker of FOOTER_MARKER_LINES) {
+    let from = 0;
+    while (from < text.length) {
+      const at = text.indexOf(marker, from);
+      if (at < 0) break;
+      const end = at + marker.length;
+      if (!covered(spans, at, end)) spans.push({ start: at, end, text: text.slice(at, end) });
+      from = at + marker.length;
+    }
+  }
+  for (const match of text.matchAll(UNSUBSCRIBE_LINK)) {
+    const at = match.index ?? 0;
+    const end = at + match[0].length;
+    if (!covered(spans, at, end)) spans.push({ start: at, end, text: match[0] });
+  }
+  const lower = text.toLowerCase();
+  let from = 0;
+  while (from < text.length) {
+    const at = lower.indexOf("unsubscribe", from);
+    if (at < 0) break;
+    const end = at + "unsubscribe".length;
+    if (!covered(spans, at, end)) spans.push({ start: at, end, text: text.slice(at, end) });
+    from = end;
+  }
+  spans.sort((left, right) => left.start - right.start);
+  return spans;
+}
+
+/** The plain refusal, or null when the stored body has no footer marker. */
+export function storedFooterReason(body: string) {
+  return footerMarkerSpans(body).length > 0 ? STORED_FOOTER_REASON : null;
+}
+
+/** Blank lines that sat against a removed footer. A trailing space on the letter stays. */
+function trimFooterGapBefore(value: string) {
+  return value.replace(/(?:\r?\n[ \t]*)+$/g, "");
+}
+
+function trimFooterGapAfter(value: string) {
+  if (/^[ \t\r\n]*$/.test(value)) return "";
+  return value.replace(/^(?:[ \t]*\r?\n)+/, "");
+}
+
+/** The text with those exact spans removed, and the blank lines beside them trimmed. */
 export function cleanExactFooter(text: string, link: string) {
   const spans = exactFooterSpans(text, link);
   let cleaned = text;
   for (const span of [...spans].reverse()) {
-    cleaned = cleaned.slice(0, span.start) + cleaned.slice(span.end);
+    const rawBefore = cleaned.slice(0, span.start);
+    const rawAfter = cleaned.slice(span.end);
+    const before = trimFooterGapBefore(rawBefore);
+    const after = trimFooterGapAfter(rawAfter);
+    const hadGap = before !== rawBefore || after !== rawAfter;
+    if (before && after) cleaned = hadGap ? `${before}\n\n${after}` : before + after;
+    else cleaned = before + after;
   }
   return { spans, cleaned };
 }
@@ -106,9 +201,30 @@ function hitsIn(record: OutreachRecord): Hit[] {
     for (const field of FIELDS) {
       const before = draft[field];
       if (typeof before !== "string" || before.length === 0) continue;
-      const { spans, cleaned } = cleanExactFooter(before, link);
-      if (spans.length === 0) continue;
-      found.push({ cardId: record.cardId, touch, field, spans, cleaned, before });
+      const exact = cleanExactFooter(before, link);
+      if (exact.spans.length > 0) {
+        found.push({
+          cardId: record.cardId,
+          touch,
+          field,
+          kind: "exact",
+          spans: exact.spans,
+          cleaned: exact.cleaned,
+          before,
+        });
+        continue;
+      }
+      const near = footerMarkerSpans(before);
+      if (near.length === 0) continue;
+      found.push({
+        cardId: record.cardId,
+        touch,
+        field,
+        kind: "near",
+        spans: near,
+        cleaned: before,
+        before,
+      });
     }
   }
   return found;
@@ -117,6 +233,7 @@ function hitsIn(record: OutreachRecord): Hit[] {
 async function writeHits(redis: LeadsRedis, hits: Hit[]) {
   const byCard = new Map<string, Hit[]>();
   for (const hit of hits) {
+    if (hit.kind !== "exact") continue;
     const list = byCard.get(hit.cardId) ?? [];
     list.push(hit);
     byCard.set(hit.cardId, list);
@@ -124,32 +241,41 @@ async function writeHits(redis: LeadsRedis, hits: Hit[]) {
   let applied = 0;
   let skippedChanged = 0;
   for (const [cardId, cardHits] of byCard) {
-    const fresh = await readOutreachRecord(redis, cardId);
-    if (!fresh?.drafts) {
+    const locked = await withOutreachLock(redis, cardId, async () => {
+      const fresh = await readOutreachRecord(redis, cardId);
+      if (!fresh?.drafts) return { applied: 0, skipped: cardHits.length };
+      let changed = false;
+      let wrote = 0;
+      let skipped = 0;
+      for (const hit of cardHits) {
+        const draft = fresh.drafts[hit.touch];
+        if (!draft || draft[hit.field] !== hit.before) {
+          skipped += 1;
+          continue;
+        }
+        draft[hit.field] = hit.cleaned;
+        changed = true;
+        wrote += 1;
+      }
+      if (changed) {
+        if (!redis.hset) throw new Error("Redis hash writes are unavailable");
+        await redis.hset(HUNTER_OUTREACH_KEY, { [fresh.cardId]: JSON.stringify(fresh) });
+      }
+      return { applied: wrote, skipped };
+    });
+    if (!locked) {
       skippedChanged += cardHits.length;
       continue;
     }
-    let changed = false;
-    for (const hit of cardHits) {
-      const draft = fresh.drafts[hit.touch];
-      if (!draft || draft[hit.field] !== hit.before) {
-        skippedChanged += 1;
-        continue;
-      }
-      draft[hit.field] = hit.cleaned;
-      changed = true;
-      applied += 1;
-    }
-    if (!changed) continue;
-    if (!redis.hset) throw new Error("Redis hash writes are unavailable");
-    await redis.hset(HUNTER_OUTREACH_KEY, { [fresh.cardId]: JSON.stringify(fresh) });
+    applied += locked.applied;
+    skippedChanged += locked.skipped;
   }
   return { applied, skippedChanged };
 }
 
 /**
- * Lists every saved draft field that contains the legal footer as an exact match.
- * Write mode runs only when mode is "write". Dry run does not call hset.
+ * Lists every saved draft field that contains a known footer or a footer marker.
+ * Write mode removes exact spans only. A near-match is listed and left as stored.
  */
 export async function runFooterScan(input: { mode: FooterScanMode }): Promise<FooterScanReport> {
   const redis = await getRedisClient();

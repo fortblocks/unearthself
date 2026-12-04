@@ -1,18 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { runFooterScan, staffFooterScanMode } from "@/lib/footer-scan";
-import { requireStaffSession } from "@/lib/staff-session";
+import { runFooterScan, staffFooterScanMode } from "../lib/footer-scan.ts";
+import { requireStaffSession } from "../lib/staff-session.ts";
 
 const NO_STORE = { "cache-control": "no-store" };
 const MAX_BODY_BYTES = 2048;
 
 /**
- * Staff-only scan of saved drafts that already contain the legal footer.
+ * Staff-only scan of saved drafts that already contain a legal footer.
  * GET is a dry run and writes nothing.
  * POST writes only when the JSON body is { "confirm": true }.
- * A write removes only an exact match of that card's legal footer.
+ * An empty body is not confirmation. Invalid JSON is rejected and writes nothing.
+ * A write removes only an exact historical footer. A near-match is listed and left as stored.
  * The Hunter cron does not call this route.
  */
-async function handle(request: Request) {
+export async function handleFooterScanRequest(request: Request) {
   try {
     await requireStaffSession();
   } catch (error) {
@@ -45,8 +46,8 @@ async function handle(request: Request) {
 export const Route = createFileRoute("/api/hunter/staff/footer-scan")({
   server: {
     handlers: {
-      GET: ({ request }) => handle(request),
-      POST: ({ request }) => handle(request),
+      GET: ({ request }) => handleFooterScanRequest(request),
+      POST: ({ request }) => handleFooterScanRequest(request),
     },
   },
 });

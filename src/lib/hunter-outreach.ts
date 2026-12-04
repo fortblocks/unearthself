@@ -43,28 +43,16 @@ import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.t
 import { isTestCard } from "./test-card.ts";
 import { countHeldNoEmail, hasUsableEmail } from "./usable-email.ts";
 import {
-  BADLANDS_BUSINESS_LINE,
   BADLANDS_FOOTER_CHOICE,
-  OUTREACH_EMAIL_ADDRESS,
-  OUTREACH_FOOTER_SITE_LABEL,
-  OUTREACH_FOOTER_SITE_URL,
   OUTREACH_PHONE_LINE,
-  OUTREACH_SENDER_LINE,
-  OUTREACH_SIGNATORY_NAME,
-  OUTREACH_SOLICITATION_LINE,
-  RETIRED_SENDER_LINE,
   SEND_DISABLED,
   SEND_IMPOSSIBLE_COPY,
-  UNSUBSCRIBE_NOTICE,
   cocoBlockCopy,
   draftEditWarnings,
   draftRejectionCheck,
   draftRejectionReason,
   emailableLead,
   escapeHtml,
-  footerSiteHtml,
-  letterWithoutUnsubscribe,
-  outreachFooterPlainLines,
   unsubscribeHtml,
   unsubscribePlain,
   type BadlandsFooterChoice,
@@ -479,41 +467,6 @@ export function outreachFooterError(body: string): OutreachFooterError | null {
   if (body.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return "sender-identification";
   if (!outreachSendEnabled()) return SEND_DISABLED;
   return null;
-}
-
-/**
- * The letter plus the HTML footer and the plain-text footer.
- * Does not read OUTREACH_SEND_ENABLED. Approve-to-send still goes through withOutreachFooter.
- */
-export function composeLetterWithFooter(body: string, link: string): string | null {
-  const choice = effectiveBadlandsChoice();
-  const letter = letterWithoutUnsubscribe(body, link);
-  const html = unsubscribeHtml(link, choice);
-  const text = unsubscribePlain(link, choice);
-  const block = `${html}\n${text}`;
-  const trimmed = letter.replace(/\s+$/g, "");
-  const next = trimmed ? `${trimmed}\n\n${block}` : block;
-  if (next.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return null;
-  if (!next.includes(html) || !next.includes(text)) return null;
-  if (!block.includes(OUTREACH_SIGNATORY_NAME) || !plainFooterHasPhoneLine(text) || !block.includes(OUTREACH_PHONE_LINE) || !block.includes(OUTREACH_EMAIL_ADDRESS)) return null;
-  if (!block.includes(footerSiteHtml()) || !block.includes(OUTREACH_FOOTER_SITE_URL)) return null;
-  if (!block.includes(`<a href="${escapeHtml(link)}">Unsubscribe here</a>`)) return null;
-  if (!block.includes(`${UNSUBSCRIBE_NOTICE}\n${link}`)) return null;
-  if (block.includes("mailto:") || block.includes("http://") || block.includes("chris@badlandsbootcamp.com")) return null;
-  if (block.includes(OUTREACH_SENDER_LINE)) return null;
-  if (!text.startsWith(`${outreachFooterPlainLines(choice).join("\n")}\n`)) return null;
-  if (!html.includes(`${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>`)) return null;
-  if (!text.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n${UNSUBSCRIBE_NOTICE}\n`)) return null;
-  if (choice === "A" && !html.includes(`${BADLANDS_BUSINESS_LINE}<br>${OUTREACH_EMAIL_ADDRESS}`)) return null;
-  if (choice === "A" && !text.includes(`${OUTREACH_FOOTER_SITE_LABEL}\n${BADLANDS_BUSINESS_LINE}\n${OUTREACH_EMAIL_ADDRESS}\n`)) return null;
-  if (choice !== "A" && next.includes(BADLANDS_BUSINESS_LINE)) return null;
-  return next;
-}
-
-/** The footer stored on a send. Returns null while sending is disabled, or when the body contains the placeholder. */
-export function withOutreachFooter(body: string, link: string): string | null {
-  if (outreachFooterError(body)) return null;
-  return composeLetterWithFooter(body, link);
 }
 
 /** A sample for Legal. Not used by a route, the card, or a send. Sending stays off. */
