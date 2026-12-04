@@ -20,43 +20,8 @@ export const DeskStatusPanel = forwardRef<
   }
 >(function DeskStatusPanel({ items, apolloUnverified, needsResearch, onRefreshGoogle }, ref) {
   const summary = items ? statusSummary(items) : null;
-  const list = items ? <StatusList items={items} onRefreshGoogle={onRefreshGoogle} /> : <StatusSkeleton />;
-  return (
-    <div
-      ref={ref}
-      tabIndex={-1}
-      role="region"
-      aria-label="Desk status"
-      id="desk-status"
-      className={`grid gap-2 border border-line bg-paper p-4 ${deskFocusRing}`}
-    >
-      <Collapsible.Root className="grid gap-2 sm:contents">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className={deskLabelClass}>Desk status</h2>
-          {summary ? (
-            <>
-              <Collapsible.Trigger
-                className={`group -my-2.5 inline-flex min-h-11 items-center gap-1 sm:hidden ${deskFocusRing}`}
-                aria-label={`${summary.label}. Show desk status`}
-              >
-                <StatusChip kind={summary.kind} label={summary.label} />
-                <ChevronDown
-                  size={16}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  className="text-shale transition-transform duration-150 ease-brand group-data-[state=open]:rotate-180"
-                />
-              </Collapsible.Trigger>
-              <span className="hidden sm:inline-flex">
-                <StatusChip kind={summary.kind} label={summary.label} />
-              </span>
-            </>
-          ) : null}
-        </div>
-        <Collapsible.Content className="desk-reveal sm:hidden">{list}</Collapsible.Content>
-        <div className="hidden sm:block">{list}</div>
-      </Collapsible.Root>
-      {apolloUnverified || needsResearch.length > 0 ? (
+  const dataRow =
+    apolloUnverified || needsResearch.length > 0 ? (
         <ul className="flex flex-wrap items-center gap-2 border-t border-line pt-2" aria-label="Data">
           {apolloUnverified && apolloUnverified.flagged > 0 ? (
             <li>
@@ -93,7 +58,49 @@ export const DeskStatusPanel = forwardRef<
             </li>
           ) : null}
         </ul>
-      ) : null}
+    ) : null;
+  // Below sm the data row sits inside the collapsed panel with the status list (B1-09, §7.2).
+  const list = (
+    <>
+      {items ? <StatusList items={items} onRefreshGoogle={onRefreshGoogle} /> : <StatusSkeleton />}
+      {dataRow}
+    </>
+  );
+  return (
+    <div
+      ref={ref}
+      tabIndex={-1}
+      role="region"
+      aria-label="Desk status"
+      id="desk-status"
+      className={`grid gap-2 border border-line bg-paper p-4 ${deskFocusRing}`}
+    >
+      <Collapsible.Root className="grid gap-2 sm:contents">
+        <div className="flex items-center justify-between gap-4">
+          <h2 className={deskLabelClass}>Desk status</h2>
+          {summary ? (
+            <>
+              <Collapsible.Trigger
+                className={`group -my-2.5 inline-flex min-h-11 items-center gap-1 sm:hidden ${deskFocusRing}`}
+                aria-label={`${summary.label}. Show desk status`}
+              >
+                <StatusChip kind={summary.kind} label={summary.label} />
+                <ChevronDown
+                  size={16}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                  className="text-shale transition-transform duration-150 ease-brand group-data-[state=open]:rotate-180"
+                />
+              </Collapsible.Trigger>
+              <span className="hidden sm:inline-flex">
+                <StatusChip kind={summary.kind} label={summary.label} />
+              </span>
+            </>
+          ) : null}
+        </div>
+        <Collapsible.Content className="desk-reveal grid gap-2 sm:hidden">{list}</Collapsible.Content>
+        <div className="hidden gap-2 sm:grid">{list}</div>
+      </Collapsible.Root>
     </div>
   );
 });
