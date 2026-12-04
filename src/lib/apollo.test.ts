@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   APOLLO_CEILING,
   APOLLO_EMAIL_NOT_VERIFIED,
-  APOLLO_OFF,
+  APOLLO_NO_KEY,
   APOLLO_SOURCE,
   APOLLO_STALE,
   apolloApiKey,
@@ -104,7 +104,9 @@ test("Apollo stays off when the key is missing", async () => {
   assert.equal(calls, 0);
   assert.equal(result.searches, 0);
   assert.equal(result.reveals, 0);
-  assert.equal(result.note, APOLLO_OFF);
+  assert.equal(result.note, APOLLO_NO_KEY);
+  assert.equal(result.failed, true);
+  assert.equal(result.failures["no-key"], 1);
   assert.equal(result.companies[0]?.email, "");
 });
 

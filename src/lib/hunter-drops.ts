@@ -17,6 +17,9 @@ export const DROP_LABELS: Record<DropReason, string> = {
   outOfRegion: "outside Canada and the United States",
   notBuyerJudged: "not judged a buyer",
   judgmentUnavailable: "buyer judgement unavailable",
+  "empty-domain": "empty domain",
+  "already-on-book": "already on the book",
+  "id-collision": "id collision",
 };
 
 /**

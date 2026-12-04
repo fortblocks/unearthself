@@ -13,6 +13,8 @@ import { apolloFieldSources, coerceSize, normalizeDomain, scoreCompany, type Com
 
 export const APOLLO_DAILY_CREDIT_CAP_DEFAULT = 48;
 export const APOLLO_OFF = "Apollo off: no key";
+export const APOLLO_NO_KEY = "no Apollo key";
+export const APOLLO_QUEUE_EMPTY = "Apollo people queue is empty";
 export const APOLLO_CEILING = "Apollo reveal ceiling reached";
 export const APOLLO_EMAIL_NOT_VERIFIED = "Apollo email not verified";
 export const APOLLO_STALE = "Stale";
@@ -445,10 +447,10 @@ export async function enrichHunterContacts(input: {
   const companies = input.companies.map((company) => markPublicContact(company, input.today));
   const empty = { verifiedEmails: 0, apolloNoPerson: 0, notBuyer: 0, failures: {} as Record<string, number> };
   if (!input.apiKey) {
-    return { companies, searches: 0, reveals: 0, note: APOLLO_OFF, failed: false, ...empty };
+    return { companies, searches: 0, reveals: 0, note: APOLLO_NO_KEY, failed: true, ...empty, failures: { "no-key": 1 } };
   }
   const queue = apolloQueue(companies, input.domains, input.limit);
-  if (queue.length === 0) return { companies, searches: 0, reveals: 0, note: "", failed: false, ...empty };
+  if (queue.length === 0) return { companies, searches: 0, reveals: 0, note: APOLLO_QUEUE_EMPTY, failed: false, ...empty };
   if (input.revealsUsed >= input.cap) {
     return { companies, searches: 0, reveals: 0, note: APOLLO_CEILING, failed: false, ...empty, failures: { ceiling: 1 } };
   }
@@ -875,7 +877,7 @@ export async function buyerTitlesAtCompany(input: {
   maxRetries?: number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
-}): Promise<string[]> {
+}): Promise<{ titles: string[]; failure: string }> {
   const called = await apolloCall(
     input.fetchImpl ?? fetch,
     apolloRequestUrl("mixed_people/api_search", apolloSearchParams({ domain: input.domain, org: input.org })),
@@ -884,10 +886,10 @@ export async function buyerTitlesAtCompany(input: {
     input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     input.timeoutMs ?? 8_000,
   );
-  if ("failure" in called) return [];
+  if ("failure" in called) return { titles: [], failure: called.failure };
+  if (!called.response.ok) return { titles: [], failure: `Apollo HTTP ${called.response.status}` };
   const { body } = await readJson(called.response, input.apiKey);
-  if (!called.response.ok) return [];
-  return titlesFromPeopleSearch(body);
+  return { titles: titlesFromPeopleSearch(body), failure: "" };
 }
 
 export function searchedCountryFor(input: { country?: "Canada" | "United States"; locations?: string[] }): "Canada" | "United States" {

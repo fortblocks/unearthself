@@ -161,6 +161,31 @@ export type HunterApolloSummary = {
   verifiedEmails: number;
   contactReady: number;
   failures: Record<string, number>;
+  note?: string;
+  failed?: boolean;
+};
+
+export type HunterStageSource = "campaign-queue" | "new-page" | "xai" | "none";
+
+/** One pass, with the reason a stage was empty or stopped. No names or emails. */
+export type HunterPassStage = {
+  pass: number;
+  source: HunterStageSource;
+  drawn: number;
+  verifyInput: number;
+  modelCalls: number;
+  verified: number;
+  fileInput: number;
+  filed: number;
+  drops: HunterFunnel["drops"];
+  why: string;
+};
+
+/** Run-level stages. reachedVerification is false when no candidate was sent to verify. */
+export type HunterRunStages = {
+  passes: HunterPassStage[];
+  reachedVerification: boolean;
+  why: string;
 };
 
 /** One line in the Vercel runtime log. No secrets, no webhook URL, no key. Not stored in Redis. */
@@ -183,11 +208,23 @@ export function logHunterRunLine(line: {
   apollo?: HunterApolloSummary;
   /** New cards still in the book on the read-back. Id and domain only. */
   cards?: { id: string; domain: string }[];
+  stages?: HunterRunStages;
 }) {
   const cards = (line.cards ?? [])
     .filter((card) => card.id.trim() && card.domain.trim())
     .map((card) => ({ id: card.id, domain: card.domain }));
-  console.log(JSON.stringify({ hunterRun: { ...line, cards } }));
+  const payload = JSON.stringify({ hunterRun: { ...line, cards } });
+  const skipped = line.outcome.startsWith("skipped");
+  const noVerification = line.stages?.reachedVerification === false && !skipped;
+  if (line.outcome === "error" || line.apollo?.failed || noVerification) {
+    console.error(payload);
+    return;
+  }
+  if (line.apollo?.note) {
+    console.warn(payload);
+    return;
+  }
+  console.log(payload);
 }
 
 /** New rows on runs stamped this Edmonton day. A skip contributes 0. */
