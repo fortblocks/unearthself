@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CircleX, Inbox, Search } from "lucide-react";
-import { useChrisGmailStatus } from "@/components/desk/ChrisGmailStatus";
+import { useChrisGmailStatus } from "@/components/desk/useChrisGmailStatus";
 import { DeskSection } from "@/components/desk/DeskSection";
 import { DeskStatusPanel } from "@/components/desk/DeskStatusPanel";
 import { DeskTiles } from "@/components/desk/DeskTiles";

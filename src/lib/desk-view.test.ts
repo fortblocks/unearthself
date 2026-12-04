@@ -310,3 +310,25 @@ test("open keys are scoped per list, and small helpers behave", () => {
   assert.match(sentReceipt("2026-12-03T23:42:00.000Z"), /^3 Dec, \d{1,2}:42 pm M[SD]T$/, "the zone label comes from the tz data, not a hard-coded MST");
   assert.equal(sentReceipt(""), "");
 });
+
+test("R-6: /admin/bots keeps main's ChrisGmailStatus; the unknown state and Refresh stay on the leads desk", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const shared = read("../components/desk/ChrisGmailStatus.tsx");
+  // Same as main: a failed load still reads "Not connected"; no desk copy, no Refresh, no desk status type.
+  assert.match(shared, /const next = \{ state: "not-connected" as const, label: "Not connected" as const \};/);
+  for (const desk of ["unknown", "Refresh", "desk-gmail-status", "GMAIL_UNKNOWN", "Couldn't check Google"]) {
+    assert.equal(shared.includes(desk), false, desk);
+  }
+  assert.match(shared, /Connect Google/);
+  assert.match(shared, /Disconnect Google/);
+  const bots = read("../routes/admin.bots.tsx");
+  assert.match(bots, /import \{ ChrisGmailStatus \} from "@\/components\/desk\/ChrisGmailStatus";/);
+  assert.match(bots, /<ChrisGmailStatus \/>/);
+  // The desk hook is used by the leads page and nothing else.
+  const routes = new URL("../routes/", import.meta.url);
+  const users = readdirSync(routes).filter((name) => read(`../routes/${name}`).includes("useChrisGmailStatus"));
+  assert.deepEqual(users, ["admin.leads.tsx"]);
+  const hook = read("../components/desk/useChrisGmailStatus.ts");
+  assert.match(hook, /next = GMAIL_STATUS_UNKNOWN;/);
+});
