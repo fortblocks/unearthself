@@ -584,12 +584,12 @@ function LeadsPage() {
         helperId="morning-count-help"
         action={
           <div className="flex items-center gap-2">
-            <label htmlFor="morning-count" className={deskLabelClass}>
+            <label htmlFor="morning-count" className={`whitespace-nowrap ${deskLabelClass}`}>
               Leads shown each morning
             </label>
             <select
               id="morning-count"
-              className={`${deskFieldClass} w-20`}
+              className={`${deskFieldClass} max-w-20`}
               value={morningCount}
               aria-describedby="morning-count-help"
               onChange={(event) => void changeCount(event.target.value)}
