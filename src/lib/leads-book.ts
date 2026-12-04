@@ -229,6 +229,87 @@ export async function releaseBookLock(redis: LeadsRedis, token: string) {
 }
 
 /**
+ * Re-reads the book under the lead-book lock and writes only the book patch returns.
+ * Callers finish MX lookups before this. The lock is not held during those lookups.
+ * A null patch writes nothing. Redis not configured returns null.
+ */
+export async function updateBookUnderLock(
+  patch: (book: LeadsBook) => LeadsBook | null,
+): Promise<{ book: LeadsBook; wrote: boolean } | null> {
+  const redis = await getRedisClient();
+  if (!redis) return null;
+  const token = crypto.randomUUID();
+  if (!(await acquireBookLock(redis, token))) throw new Error("Lead book is busy");
+  try {
+    const current = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const next = patch(current);
+    if (!next) return { book: current, wrote: false };
+    await redis.set(LEADS_KEY, next);
+    return { book: parseBook(await redis.get<unknown>(LEADS_KEY)), wrote: true };
+  } finally {
+    await releaseBookLock(redis, token);
+  }
+}
+
+export type EmailMxPatch = {
+  id: string;
+  /** The email the lookup described. The stored card must still have this exact string. */
+  email: string;
+  apply: (company: Company) => Company;
+};
+
+export type EmailMxPatchCounts = { applied: number; skippedChanged: number };
+
+function sameMailboxMark(current: Company, next: Company) {
+  return current.email === next.email
+    && current.emailSource === next.emailSource
+    && current.emailMx === next.emailMx
+    && Object.hasOwn(current, "emailMx") === Object.hasOwn(next, "emailMx");
+}
+
+/**
+ * Patches the current book, not the snapshot from before the lookups.
+ * A card is changed only when its email still matches and emailMx is still false.
+ * Desk edits, a new email, and a manual true are left alone.
+ * A patch that does not change the mailbox is not a write.
+ */
+export function applyEmailMxPatches(
+  book: LeadsBook,
+  patches: readonly EmailMxPatch[],
+): { book: LeadsBook | null; applied: number; skippedChanged: number } {
+  if (patches.length === 0) return { book: null, applied: 0, skippedChanged: 0 };
+  const byId = new Map(patches.map((patch) => [patch.id, patch]));
+  let applied = 0;
+  let skippedChanged = 0;
+  const companies = book.companies.map((company) => {
+    const patch = byId.get(company.id);
+    if (!patch) return company;
+    if (company.emailMx !== false || company.email !== patch.email) {
+      skippedChanged += 1;
+      return company;
+    }
+    const next = patch.apply(company);
+    if (sameMailboxMark(company, next)) return company;
+    applied += 1;
+    return next;
+  });
+  return { book: applied > 0 ? { ...book, companies } : null, applied, skippedChanged };
+}
+
+/** Lock, re-read, and apply mailbox patches. An empty list does not take the lock. */
+export async function commitEmailMxPatches(patches: readonly EmailMxPatch[]): Promise<EmailMxPatchCounts & { wrote: boolean }> {
+  if (patches.length === 0) return { wrote: false, applied: 0, skippedChanged: 0 };
+  const counts: EmailMxPatchCounts = { applied: 0, skippedChanged: 0 };
+  const result = await updateBookUnderLock((book) => {
+    const applied = applyEmailMxPatches(book, patches);
+    counts.applied = applied.applied;
+    counts.skippedChanged = applied.skippedChanged;
+    return applied.book;
+  });
+  return { wrote: result?.wrote === true, applied: counts.applied, skippedChanged: counts.skippedChanged };
+}
+
+/**
  * Re-reads under a short lock and unions by card id, so a stale snapshot cannot
  * drop a card another writer stored. Uncontended this adds a lock, a re-read,
  * and a read-back around the write: a few Redis round trips on the save path.
