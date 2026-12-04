@@ -4,6 +4,7 @@
  * what may be filed, and what Rex sees.
  */
 
+import { domainToASCII } from "node:url";
 import { daysBetween, normalizeDomain, type CardHook, type LeadConsent } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { readXaiUsage, XAI_USD_TICKS } from "./xai-search.ts";
@@ -961,13 +962,30 @@ export function readDohMx(body: unknown): DohMxRead {
   return { status: "no" };
 }
 
+/** Punycode host for a DoH query. An empty or failed conversion is not a domain. */
+export function mxDohHost(host: string): string | null {
+  try {
+    const ascii = domainToASCII(host.trim());
+    return ascii ? ascii : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Google DoH, then Cloudflare when Google does not answer cleanly.
  * A clean yes or no is returned. Both failing throws, which checkEmailMx stores as unknown.
+ * A host that does not convert to ASCII throws before either request, so it stays unknown.
  */
 export async function resolveMxOverDoh(host: string, fetchImpl: MxFetch): Promise<{ exchange?: string }[]> {
+  const name = mxDohHost(host);
+  if (!name) {
+    const error = new Error("MX host was not a domain");
+    (error as { code?: string }).code = "EMXUNKNOWN";
+    throw error;
+  }
   for (const vendor of ["google", "cloudflare"] as const) {
-    const request = mxDohRequest(host, vendor);
+    const request = mxDohRequest(name, vendor);
     try {
       const response = await fetchImpl(request.url, {
         method: "GET",

@@ -2,14 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  EMAIL_MX_RECHECK_CONCURRENCY,
+  FALSE_EMAIL_MX_RECHECK_LIMIT,
   falseMxLookupEmail,
+  recheckCliLimit,
   recheckCliMode,
   recheckFalseEmailMx,
+  recheckLimit,
   runFalseEmailMxRecheck,
   staffEmailMxRecheckMode,
 } from "./email-mx-recheck.ts";
-import { emptyBook, type LeadsBook } from "./leads-book.ts";
+import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
+import { redisLockStore } from "./redis-fake.ts";
 
 function card(over: Partial<Company> & Pick<Company, "id" | "domain">): Company {
   return {
@@ -55,67 +60,114 @@ function book(companies: Company[]): { book: LeadsBook; storage: "redis" } {
   return { book: { ...emptyBook(), companies }, storage: "redis" };
 }
 
+function memoryRedis() {
+  const values = new Map<string, unknown>();
+  const lock = redisLockStore(values);
+  const redis: LeadsRedis = {
+    async get<T>(key: string): Promise<T | null> {
+      if (!lock.unexpired(key)) return null;
+      return values.get(key) as T;
+    },
+    async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
+      if (opts?.nx && lock.unexpired(key)) return null;
+      values.set(key, value);
+      lock.keep(key, opts);
+      return "OK";
+    },
+    async del(key: string) {
+      values.delete(key);
+      return 1;
+    },
+    async incr() {
+      return 1;
+    },
+    async decr() {
+      return 0;
+    },
+    async incrby() {
+      return 0;
+    },
+    async expire() {
+      return 1;
+    },
+    async eval(_script: string, keys: string[] = [], args: string[] = []) {
+      return lock.release(keys, args);
+    },
+    async lpush() {
+      return 1;
+    },
+    async ltrim() {
+      return "OK";
+    },
+    async lrange() {
+      return [];
+    },
+  };
+  return { values, redis };
+}
+
 test("the one-off recheck dry run reads and the write sets true only for a found mail server", async () => {
   const companies = [
-    card({ id: "loopio", domain: "loopio.com", email: "" }),
+    card({ id: "loopio", domain: "loopio.com", email: "ada@loopio.com", emailSource: "Apollo" }),
     card({ id: "pathpoint", domain: "pathpoint.com", email: "ada@pathpoint.com", emailSource: "Apollo" }),
     card({ id: "nomail", domain: "nomail.test", email: "ada@nomail.test", emailSource: "Apollo" }),
-    card({ id: "fixture", domain: "gone.example", email: "" }),
+    card({ id: "fixture", domain: "gone.example", email: "ada@gone.example", emailSource: "Apollo" }),
+    card({ id: "blank", domain: "blank.test", email: "" }),
     card({ id: "ready", domain: "ready.test", email: "ada@ready.test", emailSource: "Apollo", emailMx: true }),
     card({ id: "open", domain: "open.test", email: "ada@open.test", emailSource: "Apollo", emailMx: undefined }),
   ];
-  delete companies[5]?.emailMx;
+  delete companies[6]?.emailMx;
   const before = JSON.stringify(companies);
   lookedUp.length = 0;
   assert.equal(falseMxLookupEmail(companies[0]!), "postmaster@loopio.com");
   assert.equal(falseMxLookupEmail(companies[1]!), "postmaster@pathpoint.com");
+  assert.equal(falseMxLookupEmail(companies[4]!), "");
 
-  let saves = 0;
   const dry = await runFalseEmailMxRecheck({
     lookup,
     load: async () => book(companies),
-    save: async () => {
-      saves += 1;
-    },
   });
   assert.equal(dry.mode, "dry-run");
   assert.equal(dry.wrote, false);
-  assert.equal(saves, 0);
   assert.equal(JSON.stringify(companies), before);
-  assert.equal(dry.considered, 4);
-  assert.deepEqual(dry.counts, { falseNegatives: 1, possibles: 1, trueNegatives: 2 });
+  assert.equal(dry.considered, 5);
+  assert.equal(dry.processed, 4);
+  assert.equal(dry.remaining, 0);
+  assert.deepEqual(dry.counts, { falseNegatives: 1, possibles: 1, trueNegatives: 2, skipped: 1 });
   assert.deepEqual(dry.falseNegatives, [{ id: "loopio", domain: "loopio.com" }]);
   assert.deepEqual(dry.possibles, [{ id: "pathpoint", domain: "pathpoint.com" }]);
   assert.deepEqual(dry.trueNegatives, [
     { id: "nomail", domain: "nomail.test" },
     { id: "fixture", domain: "gone.example" },
   ]);
+  assert.deepEqual(dry.skipped, [{ id: "blank", domain: "blank.test" }]);
   assert.deepEqual(lookedUp, ["loopio.com", "pathpoint.com", "nomail.test"]);
 
-  const saved: { book: LeadsBook | null } = { book: null };
-  const written = await runFalseEmailMxRecheck({
-    mode: "write",
-    lookup,
-    load: async () => book(companies),
-    save: async (next) => {
-      saves += 1;
-      saved.book = next;
-    },
-  });
-  assert.equal(written.mode, "write");
-  assert.equal(written.wrote, true);
-  assert.equal(saves, 1);
-  assert.equal(JSON.stringify(companies), before);
-  const stored = new Map((saved.book?.companies ?? []).map((company) => [company.id, company]));
-  assert.equal(stored.get("loopio")?.emailMx, true);
-  assert.equal(stored.get("loopio")?.email, "");
-  assert.equal(stored.get("pathpoint")?.emailMx, false);
-  assert.equal(stored.get("pathpoint")?.email, "ada@pathpoint.com");
-  assert.equal(stored.get("nomail")?.emailMx, false);
-  assert.equal(stored.get("nomail")?.email, "ada@nomail.test");
-  assert.equal(stored.get("fixture")?.emailMx, false);
-  assert.equal(stored.get("ready")?.emailMx, true);
-  assert.equal(Object.hasOwn(stored.get("open") ?? {}, "emailMx"), false);
+  const store = memoryRedis();
+  useRedisClientForTests(store.redis);
+  await store.redis.set(LEADS_KEY, { ...emptyBook(), companies });
+  try {
+    const written = await runFalseEmailMxRecheck({ mode: "write", lookup });
+    assert.equal(written.mode, "write");
+    assert.equal(written.wrote, true);
+    assert.equal(written.counts.skipped, 1);
+    assert.equal(JSON.stringify(companies), before);
+    const saved = await store.redis.get<LeadsBook>(LEADS_KEY);
+    const stored = new Map((saved?.companies ?? []).map((company) => [company.id, company]));
+    assert.equal(stored.get("loopio")?.emailMx, true);
+    assert.equal(stored.get("loopio")?.email, "ada@loopio.com");
+    assert.equal(stored.get("pathpoint")?.emailMx, false);
+    assert.equal(stored.get("pathpoint")?.email, "ada@pathpoint.com");
+    assert.equal(stored.get("nomail")?.emailMx, false);
+    assert.equal(stored.get("nomail")?.email, "ada@nomail.test");
+    assert.equal(stored.get("fixture")?.emailMx, false);
+    assert.equal(stored.get("blank")?.emailMx, false);
+    assert.equal(stored.get("blank")?.email, "");
+    assert.equal(stored.get("ready")?.emailMx, true);
+    assert.equal(Object.hasOwn(stored.get("open") ?? {}, "emailMx"), false);
+  } finally {
+    useRedisClientForTests(null);
+  }
 
   const none = await recheckFalseEmailMx(
     [card({ id: "ready", domain: "ready.test", emailMx: true })],
@@ -126,11 +178,160 @@ test("the one-off recheck dry run reads and the write sets true only for a found
   assert.equal(none.companies[0]?.emailMx, true);
 });
 
+test("a write re-reads under the lock and keeps edits made while the lookup ran", async () => {
+  const store = memoryRedis();
+  const companies = [
+    card({ id: "desk", domain: "desk.test", email: "ada@desk.test", emailSource: "Apollo", buyerName: "Before" }),
+    card({ id: "moved", domain: "moved.test", email: "ada@moved.test", emailSource: "Apollo" }),
+    card({ id: "manual", domain: "manual.test", email: "ada@manual.test", emailSource: "Apollo" }),
+    card({ id: "nomail", domain: "nomail.test", email: "ada@nomail.test", emailSource: "Apollo", why: "Before" }),
+  ];
+  useRedisClientForTests(store.redis);
+  await store.redis.set(LEADS_KEY, { ...emptyBook(), companies });
+  let edited = false;
+  try {
+    const written = await runFalseEmailMxRecheck({
+      mode: "write",
+      lookup: async (host) => {
+        if (!edited) {
+          edited = true;
+          const current = await store.redis.get<LeadsBook>(LEADS_KEY);
+          const next = (current?.companies ?? []).map((company) => {
+            if (company.id === "desk") return { ...company, buyerName: "During" };
+            if (company.id === "moved") return { ...company, email: "other@moved.test", emailSource: "desk" };
+            if (company.id === "manual") return { ...company, emailMx: true, buyerTitle: "Kept" };
+            if (company.id === "nomail") return { ...company, why: "During" };
+            return company;
+          });
+          await store.redis.set(LEADS_KEY, { ...emptyBook(), ...current, companies: next });
+        }
+        if (host === "nomail.test") return [];
+        return [{ exchange: `mail.${host}` }];
+      },
+    });
+    assert.equal(written.wrote, true);
+    assert.deepEqual(written.falseNegatives.map((row) => row.id), ["desk", "moved", "manual"]);
+    assert.deepEqual(written.trueNegatives.map((row) => row.id), ["nomail"]);
+    const saved = await store.redis.get<LeadsBook>(LEADS_KEY);
+    const stored = new Map((saved?.companies ?? []).map((company) => [company.id, company]));
+    const desk = stored.get("desk");
+    assert.equal(desk?.email, "ada@desk.test");
+    assert.equal(desk?.emailMx, true);
+    assert.equal(desk?.buyerName, "During");
+    const moved = stored.get("moved");
+    assert.equal(moved?.email, "other@moved.test");
+    assert.equal(moved?.emailSource, "desk");
+    assert.equal(moved?.emailMx, false);
+    const manual = stored.get("manual");
+    assert.equal(manual?.email, "ada@manual.test");
+    assert.equal(manual?.emailMx, true);
+    assert.equal(manual?.buyerTitle, "Kept");
+    const nomail = stored.get("nomail");
+    assert.equal(nomail?.email, "ada@nomail.test");
+    assert.equal(nomail?.emailMx, false);
+    assert.equal(nomail?.why, "During");
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("the one-off recheck caps lookups, shares a domain, and skips a blank email", async () => {
+  const companies = [
+    card({ id: "a", domain: "a.test", email: "ada@a.test" }),
+    card({ id: "b", domain: "b.test", email: "ada@b.test" }),
+    card({ id: "c", domain: "c.test", email: "ada@c.test" }),
+    card({ id: "blank", domain: "blank.test", email: "  " }),
+    card({ id: "same-1", domain: "loopio.com", email: "ada@loopio.com" }),
+    card({ id: "same-2", domain: "loopio.com", email: "bob@loopio.com" }),
+  ];
+  const hosts: string[] = [];
+  const limited = await recheckFalseEmailMx(companies.slice(0, 4), {
+    lookup: async (host) => {
+      hosts.push(host);
+      return [{ exchange: `mail.${host}` }];
+    },
+    limit: 1,
+  });
+  assert.equal(limited.report.processed, 1);
+  assert.equal(limited.report.remaining, 2);
+  assert.equal(limited.report.counts.skipped, 1);
+  assert.deepEqual(limited.report.skipped, [{ id: "blank", domain: "blank.test" }]);
+  assert.deepEqual(limited.report.remainingCards.map((row) => row.id), ["b", "c"]);
+  assert.deepEqual(hosts, ["a.test"]);
+  assert.equal(limited.companies[0]?.emailMx, false);
+
+  let shared = 0;
+  const cached = await recheckFalseEmailMx(companies.slice(4), {
+    lookup: async () => {
+      shared += 1;
+      return [{ exchange: "mail.loopio.com" }];
+    },
+  });
+  assert.equal(shared, 1);
+  assert.equal(cached.report.processed, 2);
+  assert.equal(cached.report.counts.falseNegatives, 2);
+
+  let active = 0;
+  let maxActive = 0;
+  const many = Array.from({ length: EMAIL_MX_RECHECK_CONCURRENCY + 2 }, (_, index) =>
+    card({ id: `n${index}`, domain: `n${index}.test`, email: `ada@n${index}.test` }),
+  );
+  await recheckFalseEmailMx(many, {
+    lookup: async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active -= 1;
+      return [{ exchange: "mail.test" }];
+    },
+  });
+  assert.equal(maxActive, EMAIL_MX_RECHECK_CONCURRENCY);
+
+  const drySkipped = await runFalseEmailMxRecheck({
+    load: async () => book([card({ id: "blank", domain: "blank.test" })]),
+    lookup: async () => {
+      throw new Error("blank email was looked up");
+    },
+  });
+  assert.equal(drySkipped.counts.skipped, 1);
+  assert.equal(drySkipped.processed, 0);
+  const store = memoryRedis();
+  useRedisClientForTests(store.redis);
+  await store.redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [card({ id: "blank", domain: "blank.test" }), card({ id: "loopio", domain: "loopio.com", email: "ada@loopio.com" })],
+  });
+  try {
+    const written = await runFalseEmailMxRecheck({
+      mode: "write",
+      lookup: async (host) => {
+        assert.equal(host, "loopio.com");
+        return [{ exchange: "mail.loopio.com" }];
+      },
+    });
+    assert.equal(written.counts.skipped, 1);
+    assert.equal(written.wrote, true);
+    const saved = await store.redis.get<LeadsBook>(LEADS_KEY);
+    const blank = saved?.companies.find((company) => company.id === "blank");
+    assert.equal(blank?.email, "");
+    assert.equal(blank?.emailMx, false);
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
 test("the recheck defaults to a dry run and nothing in the cron calls it", () => {
   assert.equal(recheckCliMode([]), "dry-run");
   assert.equal(recheckCliMode(["--dry-run"]), "dry-run");
   assert.equal(recheckCliMode(["--write"]), "write");
   assert.equal(recheckCliMode(["--dry-run", "--write"]), "conflict");
+  assert.equal(recheckCliLimit([]), FALSE_EMAIL_MX_RECHECK_LIMIT);
+  assert.equal(recheckCliLimit(["--limit", "10"]), 10);
+  assert.equal(recheckCliLimit(["--write", "--limit=4"]), 4);
+  assert.equal(recheckCliLimit(["--limit", "1000"]), FALSE_EMAIL_MX_RECHECK_LIMIT);
+  assert.equal(recheckCliLimit(["--limit"]), FALSE_EMAIL_MX_RECHECK_LIMIT);
+  assert.equal(recheckLimit("nope"), FALSE_EMAIL_MX_RECHECK_LIMIT);
+  assert.equal(recheckLimit(0), 0);
   assert.equal(staffEmailMxRecheckMode("GET", { mode: "write" }), "dry-run");
   assert.equal(staffEmailMxRecheckMode("POST", {}), "dry-run");
   assert.equal(staffEmailMxRecheckMode("POST", { mode: "dry-run" }), "dry-run");
@@ -146,6 +347,9 @@ test("the recheck defaults to a dry run and nothing in the cron calls it", () =>
   assert.equal(cron.includes("/api/hunter/staff/email-mx-recheck"), false);
   assert.match(route, /await requireStaffSession\(\)/);
   assert.match(route, /staffEmailMxRecheckMode/);
+  assert.match(route, /searchParams\.get\("limit"\)/);
   assert.match(script, /recheckCliMode/);
+  assert.match(script, /recheckCliLimit/);
   assert.match(script, /--write/);
+  assert.match(script, /--limit/);
 });

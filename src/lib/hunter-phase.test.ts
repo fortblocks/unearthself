@@ -36,6 +36,7 @@ import {
   dncBlocks,
   alignMailUnit,
   checkEmailMx,
+  mxDohHost,
   doNotContactKey,
   emailDomainHasMx,
   mailboxAlreadySettled,
@@ -533,6 +534,33 @@ test("DNS-over-HTTPS counts only a clean no, and every other result stays unknow
   assert.equal(fallback.failed, false);
   assert.deepEqual(fallback.records, [{ exchange: "mx.pathpoint.com" }]);
   assert.equal(fallback.urls.length, 2);
+});
+
+test("a host that does not convert to ASCII stays unknown and is not queried", async () => {
+  assert.equal(mxDohHost("loopio.com"), "loopio.com");
+  assert.equal(mxDohHost("bücher.de"), "xn--bcher-kva.de");
+  assert.equal(mxDohHost("exa mple.com"), null);
+  assert.equal(mxDohHost(""), null);
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mail.loopio.com." }] });
+  };
+  await assert.rejects(resolveMxOverDoh("exa mple.com", fetchImpl), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "EMXUNKNOWN");
+    return true;
+  });
+  assert.equal(calls, 0);
+  assert.equal(await checkEmailMx("ada@exa mple.com", (host) => resolveMxOverDoh(host, fetchImpl)), "unknown");
+  assert.equal(storedEmailMx(await checkEmailMx("ada@exa mple.com", (host) => resolveMxOverDoh(host, fetchImpl))), undefined);
+  assert.equal(calls, 0);
+  const urls: string[] = [];
+  const found = await resolveMxOverDoh("bücher.de", async (url) => {
+    urls.push(url);
+    return Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mail.example." }] });
+  });
+  assert.deepEqual(found, [{ exchange: "mail.example" }]);
+  assert.match(urls[0] ?? "", /name=xn--bcher-kva\.de/);
 });
 
 test("email, its source, and its mailbox mark stay one unit", () => {

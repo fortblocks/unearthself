@@ -50,7 +50,7 @@ import {
 } from "./hunter-cap.ts";
 import { appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterRunOutcome } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
-import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
+import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import {
   asLeadCompany,
   coerceIndustry,
@@ -1173,28 +1173,30 @@ async function settleApolloCompany(company: Company, dnc: DncEntry[], today: str
  * Cards stored with emailMx false and a non-blank email were an unknown lookup written as false.
  * Check each once. Yes stores true. Unknown drops the flag. A confirmed no clears the email.
  * Stops at the cap and when the run clock is out. A later cron continues the rest.
+ * Lookups finish before the lock. The write re-reads the book and patches a card only when
+ * its email still matches the one that was looked up and emailMx is still false.
  */
 export async function recheckStoredEmailMx(input: { cap?: number; stopped?: () => boolean } = {}) {
   const cap = input.cap ?? FALSE_EMAIL_MX_RECHECK_CAP;
   const stopped = input.stopped ?? (() => false);
   const loaded = await loadBook();
   if (loaded.storage !== "redis") return { checked: 0 };
-  let checked = 0;
-  const companies: Company[] = [];
+  const patches: EmailMxPatch[] = [];
   for (const company of loaded.book.companies) {
     const held = company.emailMx === false && company.email.trim() !== "";
-    if (!held || checked >= cap || stopped()) {
-      companies.push(company);
-      continue;
-    }
-    checked += 1;
-    const flag = storedEmailMx(await checkEmailMx(company.email, lookupMx));
-    if (flag === false) companies.push(clearMissingMailbox(company));
-    else if (flag === true) companies.push({ ...company, emailMx: true });
-    else companies.push(withoutEmailMx(company));
+    if (!held || patches.length >= cap || stopped()) continue;
+    const email = company.email;
+    const flag = storedEmailMx(await checkEmailMx(email, lookupMx));
+    const apply =
+      flag === false
+        ? (current: Company) => clearMissingMailbox(current)
+        : flag === true
+          ? (current: Company) => ({ ...current, emailMx: true })
+          : (current: Company) => withoutEmailMx(current);
+    patches.push({ id: company.id, email, apply });
   }
-  if (checked > 0) await saveBook({ ...loaded.book, companies });
-  return { checked };
+  if (patches.length > 0) await commitEmailMxPatches(patches);
+  return { checked: patches.length };
 }
 
 function revealsOn(state: HunterState, today: string) {

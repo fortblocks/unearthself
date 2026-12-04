@@ -911,7 +911,7 @@ test("the MX recheck keeps a stored consent record missing from its snapshot and
   useMxLookupForTests(async () => {
     const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     const companies = (current?.companies ?? []).map((company) =>
-      company.id === "C-held" ? { ...company, consent: storedConsent } : company,
+      company.id === "C-held" && company.consent == null ? { ...company, consent: storedConsent } : company,
     );
     await redis.set(LEADS_KEY, { ...emptyBook(), ...current, companies });
     return [{ exchange: "mail.held.test" }];
@@ -937,6 +937,59 @@ test("the MX recheck keeps a stored consent record missing from its snapshot and
     assert.deepEqual(replaced?.consent, incomingConsent);
   } finally {
     await restore(previousFetch, {});
+  }
+});
+
+test("the cron recheck keeps a desk edit, a new email, and a manual true made during the lookup", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  const companies = [
+    heldCard("C-desk", "desk.test"),
+    heldCard("C-moved", "moved.test"),
+    heldCard("C-manual", "manual.test"),
+    { ...heldCard("C-none", "nomail.test"), why: "Before" },
+  ];
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+  let edited = false;
+  useMxLookupForTests(async (host) => {
+    if (!edited) {
+      edited = true;
+      const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+      const next = (current?.companies ?? []).map((company) => {
+        if (company.id === "C-desk") return { ...company, buyerName: "During" };
+        if (company.id === "C-moved") return { ...company, email: "other@moved.test", emailSource: "desk" };
+        if (company.id === "C-manual") return { ...company, emailMx: true, buyerTitle: "Kept" };
+        if (company.id === "C-none") return { ...company, why: "During" };
+        return company;
+      });
+      await redis.set(LEADS_KEY, { ...emptyBook(), companies: next });
+    }
+    if (host === "nomail.test") return [];
+    return [{ exchange: "mail.test" }];
+  });
+  try {
+    const result = await recheckStoredEmailMx();
+    assert.equal(result.checked, 4);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    const desk = stored.get("C-desk");
+    assert.equal(desk?.email, "ada@desk.test");
+    assert.equal(desk?.emailMx, true);
+    assert.equal(desk?.buyerName, "During");
+    const moved = stored.get("C-moved");
+    assert.equal(moved?.email, "other@moved.test");
+    assert.equal(moved?.emailSource, "desk");
+    assert.equal(moved?.emailMx, false);
+    const manual = stored.get("C-manual");
+    assert.equal(manual?.email, "ada@manual.test");
+    assert.equal(manual?.emailMx, true);
+    assert.equal(manual?.buyerTitle, "Kept");
+    const none = stored.get("C-none");
+    assert.equal(none?.email, "");
+    assert.equal(none?.emailMx, false);
+    assert.equal(none?.why, "During");
+  } finally {
+    await restore(globalThis.fetch, {});
   }
 });
 
