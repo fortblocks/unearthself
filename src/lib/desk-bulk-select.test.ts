@@ -244,10 +244,29 @@ test("Send All is reached through a client-safe server function", () => {
   assert.match(leads, /id="lead-send-all"|LeadBulkBar/);
   assert.match(leads, /bulkConfirmSelection/);
   assert.match(leads, /split\.passIds/);
+  const onConfirm = leads.slice(leads.indexOf("onConfirm={() =>"));
+  assert.match(onConfirm, /bulkConfirmSelection\(cards, selected\)/);
+  assert.match(onConfirm, /split\.passIds\.length === 0/);
+  assert.match(onConfirm, /line: BULK_NOTHING_LINE/);
+  assert.match(onConfirm, /nothingToSend: true/);
+  assert.match(onConfirm, /onSend\(ids\)/);
   assert.equal(
     view.includes("This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now."),
     true,
   );
+});
+
+test("an empty selection is not a send", () => {
+  const ready = card({ id: "ready" });
+  const gap = card({ id: "gap", consent: null });
+  const empty = bulkConfirmSelection([ready, gap], new Set());
+  assert.equal(empty.n, 0);
+  assert.equal(empty.k, 0);
+  assert.deepEqual(empty.passIds, []);
+  assert.deepEqual(empty.leftOut, []);
+  assert.equal(empty.nothingToSend, false);
+  assert.equal(empty.line, BULK_CONSENT_LINE);
+  assert.deepEqual(splitBulkConsent([]), empty);
 });
 
 test("Send All leaves out cards whose consent record is incomplete", () => {

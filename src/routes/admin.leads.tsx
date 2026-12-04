@@ -50,6 +50,7 @@ import {
   LeadBulkBar,
   LeadBulkCheckbox,
   LeadBulkResult,
+  BULK_NOTHING_LINE,
   bulkConfirmSelection,
   bulkSelectionState,
   bulkSendChoice,
@@ -728,9 +729,17 @@ function CompanyList({
             setConfirmState({ split, items });
           }}
           onConfirm={() => {
-            if (!confirmState || sendingRef.current || bulk.sending || confirmState.items.length === 0) return;
+            if (!confirmState || sendingRef.current || bulk.sending) return;
+            const split = bulkConfirmSelection(cards, selected);
+            if (split.passIds.length === 0) {
+              setConfirmState({
+                items: [],
+                split: { ...split, line: BULK_NOTHING_LINE, nothingToSend: true },
+              });
+              return;
+            }
             sendingRef.current = true;
-            const ids = confirmState.items.map((item) => item.id);
+            const ids = split.passIds;
             setConfirmState(null);
             setSelected(new Set());
             void bulk.onSend(ids).finally(() => {
