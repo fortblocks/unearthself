@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { consentDesk, consentSendRefusal, readConsentWrite } from "./lead-consent.ts";
+import { edmontonToday } from "./lead-score.ts";
 
 const canadaCard = { place: "Calgary, Alberta, Canada", city: "Calgary" };
 const roleFit = "People Lead books team offsites.";
@@ -85,6 +86,11 @@ test("a missing date or role line is refused", () => {
   assert.equal(consentSendRefusal(blankRole), "Missing: role fit");
   assert.equal(readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", checkedOn: "2026-11-31" }).ok, false);
   assert.equal(readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", roleFit: "" }).ok, false);
+  const future = readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", checkedOn: "2099-01-01" });
+  assert.equal(future.ok, false);
+  if (!future.ok) assert.equal(future.field, "checkedOn");
+  const today = readConsentWrite(canadaCard, { ...checked, emailSource: "Apollo", checkedOn: edmontonToday() });
+  assert.equal(today.ok, true);
 });
 
 test("no unsolicited statement refuses Send", () => {

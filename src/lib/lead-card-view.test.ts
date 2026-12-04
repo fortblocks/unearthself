@@ -30,7 +30,7 @@ const stages: CocoJoin[] = [
   emptyCoco({
     stage: "draft-ready",
     stageLabel: "Draft ready",
-    status: "Preview the letter, then use Send now.",
+    status: "Consent saved, sending held.",
     touch: 1,
     subject: "A note",
     body: "Hello from Drumheller.",
@@ -38,7 +38,7 @@ const stages: CocoJoin[] = [
   emptyCoco({
     stage: "draft-ready",
     stageLabel: "Draft ready",
-    status: "Preview the letter, then use Send now.",
+    status: "Consent saved, sending held.",
     touch: 1,
     subject: "A note",
     body: "Hello from Drumheller.",
@@ -768,6 +768,10 @@ test("the staff test card shows each missing consent field above Send now", () =
     assert.equal(html.includes(line), true);
     assert.ok(html.indexOf(line) < sendAt);
   }
+  assert.equal(html.includes("Consent saved."), false);
+  const missingAt = html.indexOf("Missing: email source");
+  const holdAt = html.indexOf("Sending is on hold until the consent rules are signed off.");
+  assert.ok(missingAt >= 0 && holdAt > missingAt);
   const openingTags = html.match(/<p\b[^>]*>/g) ?? [];
   for (const label of ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"]) {
     const tag = openingTags.find((item) => item.includes(`data-consent-line="${label}"`)) ?? "";
@@ -840,6 +844,16 @@ test("the staff test card shows each missing consent field above Send now", () =
   assert.equal(ready.includes("No unsolicited statement: yes"), true);
   assert.equal(ready.includes('href="https://northwind.example/team"'), true);
   assert.equal(ready.includes("Published email URL:"), true);
+  assert.match(ready, /text-coal underline/);
+  assert.equal(ready.includes("text-ember"), false);
+  assert.equal((ready.match(/data-send-hold="true"/g) ?? []).length, 1);
+  assert.equal(ready.includes("Consent saved. Sending is on hold until the consent rules are signed off."), true);
+  assert.equal(ready.includes("From chris@badlandsbootcamp.com"), true);
+  assert.equal(ready.includes("Not sent"), true);
+  assert.equal(ready.includes("No consent record yet."), false);
+  assert.equal(ready.includes("consent sending held pending CO-15"), false);
+  assert.match(ready, /aria-describedby="send-hold-filled"/);
+  assert.match(ready, /text-muted/);
   assert.equal(consentSendRefusal(filled), "");
   const pageSource = deskCard({ id: "page-source", place: "Calgary, Alberta, Canada", city: "Calgary" });
   pageSource.consent = {

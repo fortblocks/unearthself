@@ -5,7 +5,9 @@
  * Secrets stay in the environment. Nothing here is a credential.
  */
 
-import { edmontonToday, type Company } from "./lead-score.ts";
+import { nextRecordedAt } from "./lead-consent-clock.ts";
+import { readConsentWrite } from "./lead-consent.ts";
+import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
 import {
   DRAFT_REVISION,
   LEADS_KEY,
@@ -60,14 +62,21 @@ export type LeadsRedis = {
 };
 
 let testRedis: LeadsRedis | null = null;
+let noRedisForTests = false;
 
 /** Tests pass a fake client. Production never sets this. */
 export function useRedisClientForTests(client: LeadsRedis | null) {
   testRedis = client;
 }
 
+/** Tests force the browser storage path. Production never sets this. */
+export function useNoRedisForTests(disabled: boolean) {
+  noRedisForTests = disabled;
+}
+
 export async function getRedisClient(): Promise<LeadsRedis | null> {
   if (testRedis) return testRedis;
+  if (noRedisForTests) return null;
   const hasKv = process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN;
   const hasUpstash = process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!hasKv && !hasUpstash) return null;
@@ -108,11 +117,21 @@ async function withOutreachMarks(redis: LeadsRedis, companies: Company[]): Promi
 
 /** Card ids removed on purpose. A later stale save must not put them back. */
 export const LEADS_REMOVED_KEY = "unearth:leads:removed:v1";
-/** Short lock around the re-read and the write. Not held during MX, search, or Apollo. */
+/**
+ * Short lock around the re-read and the write. Not held during MX, search, or Apollo.
+ * TTL is 15 seconds. The consent write checks this token again in the same Redis call that stores the book.
+ * A holder that pauses longer than the TTL loses the lock, and that write does not land.
+ */
 export const LEADS_LOCK_KEY = "unearth:leads:v1:lock";
 const LOCK_TTL_SECONDS = 15;
 const LOCK_ATTEMPTS = 80;
 const LOCK_WAIT_MS = 25;
+let lockAttemptsForTests: number | null = null;
+
+/** Tests shorten the wait so a held lock returns busy without an 80-attempt pause. Production leaves this unset. */
+export function useBookLockAttemptsForTests(attempts: number | null) {
+  lockAttemptsForTests = attempts;
+}
 /**
  * Same compare-and-delete the Hunter lock uses. eval is part of LeadsRedis,
  * and the Upstash client implements it, so the release is one atomic command.
@@ -132,6 +151,13 @@ export type SaveBookOptions = {
   releaseArchiveIds?: readonly string[];
   /** New cards this write claims. Logged when the read-back does not contain them. */
   filed?: readonly FiledCardRef[];
+  /**
+   * Empty-book import. Legal fields are still validated, then stamped with server time and the staff writer.
+   * The client's recordedAt, writer, and history are ignored, including a future stamp.
+   */
+  restoreConsentStamps?: boolean;
+  /** Writer stamped onto a new card's validated consent. Staff session email, or "staff". */
+  consentWriter?: string;
 };
 
 export type SaveBookResult = {
@@ -165,14 +191,18 @@ function wait(ms: number) {
  * Union by card id. Cards only in `current` stay (a concurrent writer added them).
  * Cards in `removeIds` or already tombstoned stay out, even if `desired` still has them.
  * An archive stamp on `current` stays unless this write is allowed to release it.
- * A consent record on `current` stays when the incoming card has none.
- * An incoming card that carries a consent record still replaces the stored one.
+ * Consent on an existing card stays, including when the incoming consent is missing,
+ * older, or a shorter history. This merge never replaces consent wholesale and never
+ * shortens history. Only writeStampedCardConsent may change a stored consent.
+ * A pending-review list on an existing card stays whole. Incoming lists are not applied.
+ * A new card is validated. A save or replace stamps server recordedAt and writer.
+ * An empty-book import stamps server time and the staff writer. Client stamps are ignored.
  */
 export function mergeSavedCompanies(
   current: readonly Company[],
   desired: readonly Company[],
   removed: readonly RemovedCard[],
-  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds"> = {},
+  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds" | "restoreConsentStamps" | "consentWriter"> = {},
 ): { companies: Company[]; removed: RemovedCard[] } {
   const release = new Set(options.releaseArchiveIds ?? []);
   const remove = new Set((options.removeIds ?? []).filter((id) => id.trim()));
@@ -192,7 +222,7 @@ export function mergeSavedCompanies(
   };
   for (const company of desired) {
     if (currentById.has(company.id)) continue;
-    push(company);
+    push(settleNewCardConsent(company, options));
   }
   for (const company of current) {
     const incoming = desiredById.get(company.id);
@@ -202,8 +232,7 @@ export function mergeSavedCompanies(
     }
     const storedStamp = archiveStamp(company);
     const incomingStamp = archiveStamp(incoming);
-    const next =
-      incoming.consent == null && company.consent != null ? { ...incoming, consent: company.consent } : incoming;
+    const next = withStoredPendingReview(consentFromStored(incoming, company), storedPending(company));
     if (storedStamp && !incomingStamp && !release.has(company.id)) {
       push({ ...next, review: company.review, archivedOn: company.archivedOn });
       continue;
@@ -215,10 +244,11 @@ export function mergeSavedCompanies(
 
 /** One SET NX EX. A null result means another writer holds an unexpired lock. */
 export async function acquireBookLock(redis: LeadsRedis, token: string) {
-  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+  const attempts = lockAttemptsForTests ?? LOCK_ATTEMPTS;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     const taken = await redis.set(LEADS_LOCK_KEY, token, { nx: true, ex: LOCK_TTL_SECONDS });
     if (taken === "OK") return true;
-    if (attempt < LOCK_ATTEMPTS - 1) await wait(LOCK_WAIT_MS);
+    if (attempt < attempts - 1) await wait(LOCK_WAIT_MS);
   }
   return false;
 }
@@ -352,8 +382,79 @@ export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): 
   }
 }
 
+/** Drops history, recordedAt, and writer. A client cannot forge a stamp or a history. */
+export function consentWithoutClientStamp(company: Company): Company {
+  if (!company.consent) return company;
+  const next: LeadConsent = { ...company.consent };
+  delete next.history;
+  delete next.recordedAt;
+  delete next.writer;
+  return { ...company, consent: next };
+}
+
+/**
+ * A new card does not keep an unvalidated or unstamped consent.
+ * Save, replace, and empty-book import validate the legal fields, then stamp server recordedAt and the staff writer.
+ * Client history, recordedAt, and writer are not kept. A stored future time is not a stamp.
+ * An invalid consent is dropped and logged. The card is still saved.
+ */
+function settleNewCardConsent(
+  company: Company,
+  options: Pick<SaveBookOptions, "restoreConsentStamps" | "consentWriter">,
+): Company {
+  const stripped = withoutClientPending(consentWithoutClientStamp(company));
+  if (!company.consent) return stripped;
+  const written = readConsentWrite(stripped, stripped.consent);
+  if (!written.ok) {
+    console.warn(JSON.stringify({ consent: "dropped-unvalidated", cardId: company.id, field: written.field }));
+    const dropped = { ...stripped };
+    delete dropped.consent;
+    return dropped;
+  }
+  const writer = options.consentWriter?.trim() || "staff";
+  // The client's recordedAt is not passed in, so a 1999 or 2099 stamp cannot land.
+  return { ...stripped, consent: { ...written.consent, recordedAt: nextRecordedAt(undefined), writer } };
+}
+
+function withoutClientPending(company: Company): Company {
+  if (!company.consentPendingReview) return company;
+  const next = { ...company };
+  delete next.consentPendingReview;
+  return next;
+}
+
+function storedPending(company: Company) {
+  return company.consentPendingReview ? [...company.consentPendingReview] : undefined;
+}
+
+/** An existing card keeps the consent already stored. Incoming consent is not applied. */
+function consentFromStored(incoming: Company, stored: Company): Company {
+  if (stored.consent == null) {
+    if (incoming.consent == null) return incoming;
+    const cleared = { ...incoming };
+    delete cleared.consent;
+    return cleared;
+  }
+  return { ...incoming, consent: stored.consent };
+}
+
+/** An existing card keeps its pending-review list. A stale save cannot shorten or replace it. */
+function withStoredPendingReview(incoming: Company, pending: Company["consentPendingReview"]): Company {
+  if (!pending?.length) {
+    if (!incoming.consentPendingReview) return incoming;
+    const cleared = { ...incoming };
+    delete cleared.consentPendingReview;
+    return cleared;
+  }
+  return { ...incoming, consentPendingReview: pending };
+}
+
 /** replaceLeadsCompanies writes the submitted list through this. Staff auth stays on the server function. */
-export async function replaceLeadsCompaniesBook(companies: Company[], draftRevision?: number): Promise<LeadsBook> {
+export async function replaceLeadsCompaniesBook(
+  companies: Company[],
+  draftRevision?: number,
+  writer = "staff",
+): Promise<LeadsBook> {
   const loaded = await loadBook();
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
   const next: LeadsBook = {
@@ -363,14 +464,28 @@ export async function replaceLeadsCompaniesBook(companies: Company[], draftRevis
   };
   const submitted = new Set(companies.map((company) => company.id));
   const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
-  return (await saveBook(next, { removeIds })).book;
+  return (await saveBook(next, { removeIds, consentWriter: writer.trim() || "staff" })).book;
 }
 
 /** saveLeadsCompany, which persistCard calls, writes one desk card through this. Staff auth stays on the server function. */
-export async function saveLeadsCompanyBook(company: Company, draftRevision?: number): Promise<LeadsBook> {
+export async function saveLeadsCompanyBook(company: Company, draftRevision?: number, writer = "staff"): Promise<LeadsBook> {
   const loaded = await loadBook();
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
   const next = upsertCompany(loaded.book, company);
   if (draftRevision === DRAFT_REVISION) next.draftRevision = DRAFT_REVISION;
-  return (await saveBook(next)).book;
+  return (await saveBook(next, { consentWriter: writer.trim() || "staff" })).book;
+}
+
+/**
+ * importLeadsCompanies writes only when the book is empty.
+ * Legal fields still pass readConsentWrite. The stamp is server time and the staff writer.
+ * Client history, recordedAt, and writer are ignored, including a future time.
+ * A non-empty book is left as stored. This is staff-only.
+ */
+export async function importLeadsCompaniesBook(companies: Company[], writer = "staff"): Promise<LeadsBook> {
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") throw new Error("Redis is not configured");
+  if (loaded.book.companies.length > 0) return loaded.book;
+  const next: LeadsBook = { ...loaded.book, companies };
+  return (await saveBook(next, { restoreConsentStamps: true, consentWriter: writer.trim() || "staff" })).book;
 }
