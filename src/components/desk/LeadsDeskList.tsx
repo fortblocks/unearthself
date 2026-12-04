@@ -27,8 +27,12 @@ import type { Company } from "@/lib/lead-score";
 
 type Sort = { key: LeadSortKey; dir: "asc" | "desc" };
 
-/** Phone: checkbox · company · score, with the chip and place on line 2. From sm: the §4 tracks. */
-const GRID_BASE = "grid grid-cols-[44px_minmax(0,1fr)_64px] sm:grid-cols-[44px_minmax(200px,1fr)_120px_64px_96px]";
+/**
+ * Phone: checkbox · company · score, with the chip and place on line 2.
+ * sm to below xl: checkbox · company · chip (auto) · score. No fixed-width or spacer tracks, so the row fits the
+ * ~440 px of content at 768 (B1-01). From xl: the §4 tracks.
+ */
+const GRID_BASE = "grid grid-cols-[44px_minmax(0,1fr)_64px] sm:grid-cols-[44px_minmax(0,1fr)_auto_64px]";
 const GRID_XL = "xl:grid-cols-[44px_minmax(240px,1fr)_176px_160px_64px]";
 const GRID_XL_SIZE = "xl:grid-cols-[44px_minmax(240px,1fr)_176px_160px_96px_64px]";
 
@@ -92,7 +96,6 @@ export function DeskColumnHeader({
       <SortHeader label="Place" column="place" sort={sort} onSort={onSort} className="hidden xl:flex" />
       {sizeVisible ? <SortHeader label="Size" column="size" sort={sort} onSort={onSort} className="hidden xl:flex" /> : null}
       <SortHeader label="Score" column="score" sort={sort} onSort={onSort} align="right" />
-      <span className="hidden sm:block xl:hidden" aria-hidden="true" />
     </div>
   );
 }
@@ -336,8 +339,7 @@ function DeskRow({
         <span className="col-start-3 row-start-1 text-right text-sm tabular-nums text-coal sm:col-start-auto sm:row-start-auto">
           {formatCount(row.score)}
         </span>
-        <span className="hidden sm:block xl:hidden" aria-hidden="true" />
-      </div>
+        </div>
       {panel ? (
         <div id={panelId} className="desk-reveal">
           {panel}
