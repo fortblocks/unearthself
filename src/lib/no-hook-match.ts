@@ -2,9 +2,9 @@
  * Exact match for the shipped no-hook letter.
  * {company} and {first_name} must each pass the slot rule. A failing value is not pre-cleared.
  * {company_reason} is filled only when the active template still has it.
- * The comparison removes only the exact footer ensureUnsubscribeLink appends.
- * It does not cut at the retired sender line, collapse blank lines, or trim.
- * The filled template matches on its own. The same text plus that exact footer matches.
+ * The comparison removes an appended footer and the old close.
+ * It does not cut other suffixes, collapse blank lines inside the letter, or trim a trailing space.
+ * The filled template matches on its own. The same text plus a footer matches.
  * Any other suffix is left in place, so it does not match.
  */
 
@@ -16,7 +16,7 @@ import {
   noHookTemplate,
 } from "./coco-no-hook.ts";
 import type { Company } from "./lead-score.ts";
-import { unsubscribeBlock } from "./outreach-desk.ts";
+import { stripFooter } from "./strip-footer.ts";
 
 /** The send refusal and the desk sentence. */
 export const NO_HOOK_TEMPLATE_DRIFT = "no-hook template drift";
@@ -64,31 +64,15 @@ export function filledNoHookTemplate(company: Company): { subject: string; body:
   return { subject: NO_HOOK_SUBJECT, body };
 }
 
-/** The bytes ensureUnsubscribeLink appends after a letter. Nothing else is a footer. */
-function exactUnsubscribeFooter(link: string) {
-  return `\n\n${unsubscribeBlock(link)}`;
-}
-
-/**
- * Drops the footer only when the body ends with those exact bytes.
- * A missing or different footer is not removed. The remainder is not trimmed.
- */
-function withoutExactUnsubscribeFooter(body: string, link: string | null) {
-  if (!link) return body;
-  const footer = exactUnsubscribeFooter(link);
-  if (!body.endsWith(footer)) return body;
-  return body.slice(0, -footer.length);
-}
-
-/** True only when the subject and the letter body are the filled v2 template, character for character. */
+/** True only when the subject and the letter body are the filled template, character for character. */
 export function noHookTemplateMatches(
   company: Company,
   subject: string,
   body: string,
-  link: string | null,
+  _link: string | null,
 ): boolean {
   const expected = filledNoHookTemplate(company);
   if (!expected) return false;
   if (subject !== expected.subject) return false;
-  return withoutExactUnsubscribeFooter(body, link) === expected.body;
+  return stripFooter(body) === expected.body;
 }

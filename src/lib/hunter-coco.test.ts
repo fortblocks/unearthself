@@ -253,7 +253,6 @@ async function approveWording(input: { cardId: string; subject: string; body: st
     return { ok: false as const, error: "sender-identification" };
   }
   if (greetingNameCheck(input.body)) return { ok: false as const, error: "greeting-name" };
-  if (!input.body.includes("https://www.unearthself.xyz/u/")) return { ok: false as const, error: "unsubscribe" };
   const voice = humanizerCheck(input.subject, input.body, company ? letterVoiceReference(company) : undefined);
   if (!voice.pass) return { ok: false as const, error: "humanizer", reasons: voice.notes };
   const saved = await saveCocoDraftEdit({ cardId: input.cardId, touch: 1, subject: input.subject, body: input.body });
@@ -403,7 +402,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     };
     assert.equal(bare.drafts["1"].sources, undefined);
     assert.equal(bare.drafts["1"].body.includes(page), false);
-    assert.equal(bare.drafts["1"].body.includes(link), true);
+    assert.equal(bare.drafts["1"].body.includes(link), false);
 
     const cited = await post(letter(card.id, "drafted", {
       subject: "A short note",
@@ -420,7 +419,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       { url: `${page}/team` },
     ]);
     assert.equal(stored.drafts["1"].body.includes(page), false);
-    assert.equal(stored.drafts["1"].body.includes(link), true);
+    assert.equal(stored.drafts["1"].body.includes(link), false);
     assert.equal(stored.events.some((event) => "sources" in event), false);
     const joined = await readCocoCard(card.id);
     assert.deepEqual(joined?.sources, stored.drafts["1"].sources);
@@ -487,7 +486,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(afterEdit.drafts["1"].editedSubject, "Edited subject");
     assert.equal(afterEdit.drafts["1"].editedBody?.includes(page), false);
     assert.equal(afterEdit.drafts["1"].editedBody?.includes("https://northwind.example/p0"), false);
-    assert.equal(afterEdit.drafts["1"].editedBody?.includes(link), true);
+    assert.equal(afterEdit.drafts["1"].editedBody?.includes(link), false);
     assert.deepEqual(afterEdit.drafts["1"].sources, ten);
 
     const replaced = await post(letter(card.id, "drafted", {
@@ -591,20 +590,19 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       drafts: { "1": { body: string; unsubscribeAppended?: boolean } };
     };
-    assert.equal(stored.drafts["1"].body, `Already linked.\n\n${link}`);
-    assert.equal(stored.drafts["1"].body.split(link).length - 1, 1);
+    assert.equal(stored.drafts["1"].body, "Already linked.");
+    assert.equal(stored.drafts["1"].body.includes(link), false);
     assert.equal(stored.drafts["1"].unsubscribeAppended, undefined);
     const added = lines
       .map((line) => {
         try {
-          return JSON.parse(line) as { coco?: string; cardId?: string; appended?: boolean };
+          return JSON.parse(line) as { coco?: string };
         } catch {
           return null;
         }
       })
       .filter((item) => item?.coco === "draft-missing-unsubscribe");
-    assert.equal(added.length, 1);
-    assert.deepEqual(added[0], { coco: "draft-missing-unsubscribe", cardId: card.id, appended: true });
+    assert.equal(added.length, 0);
     assert.equal(lines.join("\n").includes(secret), false);
 
     const edited = await saveCocoDraftEdit({ cardId: card.id, touch: 1, subject: "Newer", body: "Edited letter" });
@@ -612,8 +610,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const afterEdit = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       drafts: { "1": { editedBody?: string; unsubscribeAppended?: boolean } };
     };
-    assert.equal(afterEdit.drafts["1"].editedBody, `Edited letter\n\n${unsubscribeBlock(link)}`);
-    assert.equal(afterEdit.drafts["1"].unsubscribeAppended, true);
+    assert.equal(afterEdit.drafts["1"].editedBody, "Edited letter");
+    assert.equal(afterEdit.drafts["1"].unsubscribeAppended, undefined);
     const again = await saveCocoDraftEdit({
       cardId: card.id,
       touch: 1,
@@ -624,13 +622,13 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     const kept = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       drafts: { "1": { editedBody?: string } };
     };
-    assert.equal(kept.drafts["1"].editedBody, `Edited letter\n\n${unsubscribeBlock(link)}`);
+    assert.equal(kept.drafts["1"].editedBody, "Edited letter");
 
     const view = await readCocoCard(card.id);
-    assert.equal(view?.body, `Edited letter\n\n${unsubscribeBlock(link)}`);
+    assert.equal(view?.body, "Edited letter");
     assert.equal(view?.canApproveWording, false);
     assert.equal((view?.humanizerNotes ?? []).some((note) => note.includes("120 to 180")), true);
-    assert.equal(view?.unsubscribeAppended, true);
+    assert.equal(view?.unsubscribeAppended, false);
     assert.equal(view?.wordingNote, "");
 
     await redis.hset(
@@ -651,19 +649,20 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     try {
       filled = await readCocoCard(card.id);
       const second = await readCocoCard(card.id);
-      assert.equal(second?.body, `Stored without a link.\n\n${unsubscribeBlock(link)}`);
+      assert.equal(second?.body, "Stored without a link.");
     } finally {
       console.info = original;
     }
-    assert.equal(filled?.body, `Stored without a link.\n\n${unsubscribeBlock(link)}`);
+    assert.equal(filled?.body, "Stored without a link.");
     assert.equal(filled?.canApproveWording, false);
-    assert.equal(filled?.unsubscribeAppended, true);
+    assert.equal(filled?.unsubscribeAppended, false);
     const fills = backfillLines.filter((line) => line.includes("draft-missing-unsubscribe"));
-    assert.equal(fills.length, 1);
+    assert.equal(fills.length, 0);
     const backed = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
       drafts: { "1": { body: string } };
     };
-    assert.equal(backed.drafts["1"].body.split(link).length - 1, 2);
+    assert.equal(backed.drafts["1"].body, "Stored without a link.");
+    assert.equal(backed.drafts["1"].body.includes(link), false);
 
     assert.equal(unsubscribeUrl(card.id, ""), null);
     delete process.env.HUNTER_WRITE_TOKEN;
@@ -1103,7 +1102,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(letter.body.includes("We're taking bookings for 2027 now."), true);
     assert.equal(/first window|that window|Spring 2027/i.test(letter.body), false);
     assert.equal(letter.body.includes("If you're curious, reply and I'll tell you more."), true);
-    assert.equal(letter.body.endsWith("Christopher\nFounding Partner"), true);
+    assert.equal(letter.body.endsWith("Kind regards,\nChristopher"), true);
+    assert.equal(letter.body.includes("Founding Partner"), false);
     assert.equal(draftMentionsTessAndI(letter.subject) || draftMentionsTessAndI(letter.body), false);
     assert.equal(letter.body.includes("\u2014"), false);
     assert.equal(draftRejectionCheck(letter.subject, letter.body, card.org), null);
@@ -1187,9 +1187,9 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(calls.length, 6);
     const ready = await readCocoCard("a");
     assert.equal(ready?.stage, "draft-ready");
-    assert.equal(ready?.body.includes("<a href="), true);
-    assert.equal(ready?.body.includes(">Unsubscribe here</a>"), true);
-    assert.match(ready?.body ?? "", /Unsubscribe here and we won't contact you again\.\nhttps:\/\/www\.unearthself\.xyz\/u\//);
+    assert.equal(ready?.body.includes("<a href="), false);
+    assert.equal(ready?.body.includes("Unsubscribe here"), false);
+    assert.equal(ready?.body.endsWith("Kind regards,\nChristopher"), true);
     const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.a ?? "{}") as {
       sendApproved?: unknown;
       touches?: number;
@@ -1803,8 +1803,8 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
-Christopher
-Founding Partner`,
+Kind regards,
+Christopher`,
     );
     assert.equal(letter.body.includes("Research card"), false);
     assert.equal(draftMentionsTessAndI(letter.body), false);
@@ -2320,8 +2320,8 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
-Christopher
-Founding Partner`;
+Kind regards,
+Christopher`;
   }
 
   test("the approved no-hook letter renders Hi, Hello, and the same body without a company reason", () => {
@@ -2436,18 +2436,18 @@ Founding Partner`;
     assert.equal(hooked.body.includes("The about page names a leadership offsite."), true);
     assert.equal(hooked.body.includes("I came across"), false);
     const footer = ensureUnsubscribeLink(hi.body, "https://www.unearthself.xyz/u/sample").body;
-    assert.equal(footer.startsWith(hi.body), true);
+    assert.equal(footer, hi.body);
     assert.deepEqual(outreachFooterPlainLines(), [
       "Christopher Mair",
       "Founding Partner",
-      "Phone: +1 403 823 0506",
-      "https://unearthself.xyz",
+      "+1 (403) 823 0506",
+      "unearthself.xyz",
       BADLANDS_BUSINESS_LINE,
       "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada",
       "This is a business solicitation from Unearth Self.",
       "Don't want these emails? Unsubscribe here and we won't contact you again.",
     ]);
-    for (const line of outreachFooterPlainLines()) assert.equal(footer.includes(line), true, line);
+    for (const line of outreachFooterPlainLines()) assert.equal(footer.includes(line), false, line);
     assert.equal(hi.body.includes(BADLANDS_BUSINESS_LINE), false);
     for (const [card, letter] of [
       [named, hi],

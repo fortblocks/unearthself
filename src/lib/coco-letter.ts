@@ -1,4 +1,4 @@
-import { NO_HOOK_SUBJECT, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
+import { LETTER_SIGN_OFF, NO_HOOK_SUBJECT, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
 import type { Company } from "./lead-score.ts";
 
@@ -256,8 +256,7 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
-Christopher
-Founding Partner`;
+${LETTER_SIGN_OFF}`;
   return { subject, body };
 }
 

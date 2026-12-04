@@ -1347,8 +1347,8 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const plainLines = [
       "Christopher Mair",
       "Founding Partner",
-      "Phone: +1 403 823 0506",
-      "https://unearthself.xyz",
+      "+1 (403) 823 0506",
+      "unearthself.xyz",
       business,
       address,
       solicitation,
@@ -1357,7 +1357,7 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const htmlLines = [
       "Christopher Mair",
       "Founding Partner",
-      "Phone: +1 403 823 0506",
+      '<a href="tel:+14038230506">+1 (403) 823 0506</a>',
       '<a href="https://unearthself.xyz">unearthself.xyz</a>',
       business,
       address,
@@ -1370,12 +1370,13 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(html.includes(sender), false);
     assert.equal(text.includes(business), true);
     assert.equal(html.includes(business), true);
-    assert.equal(text.split("\n")[2], "Phone: +1 403 823 0506");
-    assert.equal(text.split("\n")[3], "https://unearthself.xyz");
+    assert.equal(text.split("\n")[2], "+1 (403) 823 0506");
+    assert.equal(text.split("\n")[3], "unearthself.xyz");
     assert.equal(html.includes('href="https://unearthself.xyz"'), true);
     assert.equal(html.includes(">unearthself.xyz</a>"), true);
     assert.equal(html.includes("https://unearthself.xyz"), true);
-    assert.equal(text.includes("https://unearthself.xyz"), true);
+    assert.equal(text.includes("unearthself.xyz"), true);
+    assert.equal(text.includes("https://unearthself.xyz"), false);
     assert.equal(html.includes("Unearthself"), false);
     assert.equal(text.includes("Unearthself"), false);
     assert.equal(html.includes(`<a href="${link}">Unsubscribe here</a>`), true);
@@ -1392,8 +1393,8 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const choiceB = [
       "Christopher Mair",
       "Founding Partner",
-      "Phone: +1 403 823 0506",
-      "https://unearthself.xyz",
+      "+1 (403) 823 0506",
+      "unearthself.xyz",
       address,
       solicitation,
       notice,
@@ -1414,7 +1415,9 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(sample.text.includes("mailto:"), false);
     assert.equal(sample.html.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER), false);
     assert.equal(sample.text.includes("alex.rivera@northwind.example"), true);
-    assert.equal((html.match(/<a /g) ?? []).length, 2);
-    assert.equal((sample.html.match(/<a /g) ?? []).length, 2);
+    assert.equal((html.match(/<a /g) ?? []).length, 3);
+    assert.equal((sample.html.match(/<a /g) ?? []).length, 3);
+    assert.equal(html.includes('href="tel:+14038230506"'), true);
+    assert.equal(text.includes("tel:"), false);
   });
 });

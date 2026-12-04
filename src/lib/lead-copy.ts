@@ -1,4 +1,5 @@
 import type { Company } from "./lead-score.ts";
+import { stripFooter } from "./strip-footer.ts";
 
 function firstName(contact: string) {
   const raw = (contact ?? "").split("·")[0]?.trim() ?? "";
@@ -21,13 +22,7 @@ export function draftSellsCanyon(body: string) {
 
 /** The house-voice count ignores the legal opt-out footer. That block is not the letter. */
 export function letterForWordCount(text: string) {
-  return text
-    .replace(/\n*Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited\.[\s\S]*$/i, "")
-    .replace(/\n*Christopher Mair(?:<br>|\n)Founding Partner[\s\S]*$/, "")
-    .replace(/\n*Don't want these emails\?[\s\S]*$/i, "")
-    .replace(/\n*<a href="[^"]*">unsubscribe<\/a>[\s\S]*$/i, "")
-    .replace(/\n*unsubscribe:\s+\S[\s\S]*$/i, "")
-    .trim();
+  return stripFooter(text).trim();
 }
 
 export function draftProblems(body: string): string[] {
