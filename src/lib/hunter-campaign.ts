@@ -685,11 +685,13 @@ export function settleFiledRows(
   pending: readonly FilingRow[],
   presentDomains: ReadonlySet<string>,
   rejectedDomains: ReadonlySet<string>,
+  requeueTally?: { count: number },
 ): CampaignState {
   const pendingIds = new Set(pending.map((row) => row.orgId));
   const domainById = new Map(pending.map((row) => [row.orgId, normalizeDomain(row.domain)]));
   if (pendingIds.size === 0) return state;
   const seen = new Set(state.seenIds);
+  let requeued = 0;
   const queued = state.queued.map((row) => {
     if (!pendingIds.has(row.id)) return row;
     const domain = domainById.get(row.id) || normalizeDomain(row.domain);
@@ -703,8 +705,10 @@ export function settleFiledRows(
       return { ...row, status: "dropped" as const, inputs };
     }
     seen.delete(row.id);
+    requeued += 1;
     return row.status === "queued" ? row : { ...row, status: "queued" as const };
   });
+  if (requeueTally) requeueTally.count += requeued;
   return { ...state, seenIds: [...seen], queued };
 }
 
