@@ -37,7 +37,7 @@ const GRID_XL = "xl:grid-cols-[44px_minmax(240px,1fr)_176px_160px_64px]";
 const GRID_XL_SIZE = "xl:grid-cols-[44px_minmax(240px,1fr)_176px_160px_96px_64px]";
 
 export function deskGrid(sizeVisible: boolean) {
-  return `${GRID_BASE} ${sizeVisible ? GRID_XL_SIZE : GRID_XL}`;
+  return `${GRID_BASE} gap-x-3 ${sizeVisible ? GRID_XL_SIZE : GRID_XL}`;
 }
 
 export type DeskListRow = { id: string; company: Company; score: number };
@@ -92,7 +92,7 @@ export function DeskColumnHeader({
     <div className={`${deskGrid(sizeVisible)} sticky top-0 z-20 h-10 items-center border-b border-line bg-fossil px-4`} data-desk-columns="">
       <span className="flex items-center">{lead}</span>
       <SortHeader label="Company" column="company" sort={sort} onSort={onSort} />
-      <span className={`hidden sm:flex ${deskLabelClass}`}>Status</span>
+      <span className={`hidden sm:flex sm:justify-end xl:justify-start ${deskLabelClass}`}>Status</span>
       <SortHeader label="Place" column="place" sort={sort} onSort={onSort} className="hidden xl:flex" />
       {sizeVisible ? <SortHeader label="Size" column="size" sort={sort} onSort={onSort} className="hidden xl:flex" /> : null}
       <SortHeader label="Score" column="score" sort={sort} onSort={onSort} align="right" />
@@ -321,8 +321,9 @@ function DeskRow({
             <span className="hidden truncate text-xs text-muted sm:block xl:hidden">{place}</span>
           </span>
         </button>
-        <span className="col-start-2 row-start-2 flex min-w-0 items-center gap-2 pb-3 sm:col-start-auto sm:row-start-auto sm:pb-0">
-          <StatusChip kind={chip.kind} label={chip.label} title={chip.detail || undefined} />
+        <span className="col-start-2 row-start-2 flex min-w-0 items-center gap-2 pb-3 sm:col-start-auto sm:row-start-auto sm:justify-end sm:pb-0 xl:justify-start">
+          {/* min-w-max: the chip always shows its whole label (B1-02, §7.4). */}
+          <StatusChip kind={chip.kind} label={chip.label} title={chip.detail || undefined} className="min-w-max" />
           <span className="truncate text-xs text-muted sm:hidden">{place}</span>
         </span>
         <span className="hidden truncate text-sm text-shale xl:block" title={place}>
