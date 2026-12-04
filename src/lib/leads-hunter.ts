@@ -926,16 +926,28 @@ export function fileHunterCards(
       if (!isStoredJudgment(judgment)) {
         noteDrop("judgmentUnavailable");
         logFiling({ id: "", domain, reason: "judgmentUnavailable" });
-        console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "judgmentUnavailable" }));
+        try {
+          console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "judgmentUnavailable" }));
+        } catch {
+          // A broken log must not stop filing.
+        }
         continue;
       }
       if (!isClearBuyer(judgment)) {
         noteDrop("notBuyerJudged");
         logFiling({ id: "", domain, reason: "notBuyerJudged" });
-        console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "notBuyerJudged", reason: judgment.reason }));
+        try {
+          console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "notBuyerJudged", reason: judgment.reason }));
+        } catch {
+          // A broken log must not stop filing.
+        }
         continue;
       }
-      console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "buyer", confidence: judgment.confidence, reason: judgment.reason }));
+      try {
+        console.info(JSON.stringify({ hunter: "buyer-judgment", outcome: "buyer", confidence: judgment.confidence, reason: judgment.reason }));
+      } catch {
+        // A broken log must not stop filing.
+      }
     }
     if (index === -1) {
       const id = nextCompanyId(next);

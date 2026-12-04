@@ -632,6 +632,44 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     }
   });
 
+  test("a throwing console on the buyer-judgment logs still finishes filing", () => {
+    const original = console.info;
+    console.info = () => {
+      throw new Error("log down");
+    };
+    try {
+      const filed = fileHunterCards([], [
+        {
+          ...verifiedCard(),
+          domain: "judge.example",
+          buyerName: "Ada North",
+          buyerTitle: "Head of People",
+        },
+        {
+          ...verifiedCard(),
+          domain: "sales.example",
+          buyerName: "Ada North",
+          buyerTitle: "Head of People",
+          buyerJudgment: { buyer: false, confidence: "high", reason: "The role is sales.", model: "test" },
+        },
+        {
+          ...verifiedCard(),
+          domain: "buyer.example",
+          buyerName: "Ada North",
+          buyerTitle: "Head of People",
+          buyerJudgment: { buyer: true, confidence: "high", reason: "Owns the people budget.", model: "test" },
+        },
+      ], { today: TODAY });
+      assert.equal(filed.drops.judgmentUnavailable, 1);
+      assert.equal(filed.drops.notBuyerJudged, 1);
+      assert.equal(filed.filed, 1);
+      assert.equal(filed.filed + dropTotal(filed.drops), 3);
+      assert.equal(filed.companies.some((row) => row.domain === "buyer.example"), true);
+    } finally {
+      console.info = original;
+    }
+  });
+
   test("an Apollo response body with an email and a phone number stays out of the console", async () => {
     const email = "ada@secret.example";
     const phone = "+1-403-555-0199";
