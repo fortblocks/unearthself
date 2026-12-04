@@ -8,7 +8,9 @@
  * Auth is the halt. An opt-out or a hard bounce then writes the do-not-contact list
  * before any card match, optional-field check, or event cap, through appendDoNotContact
  * (the same write recordOptOut and /u/ use). The card is saved after that. Consent on the card is not written.
- * An opt-out or a hard bounce is applied to every card on that address. A company-wide stop is still only removeCompany on an opt-out.
+ * An address-level entry is keyed on the mail host. The send gate blocks that address on any company domain.
+ * A company-wide stop is still only removeCompany on an opt-out. It is keyed on each matched card's company domain, never on a free-mail host.
+ * An opt-out or a hard bounce is applied to every card on that address.
  * The same type and Gmail message id posted again changes nothing. A different type, or an opt-out that widens to the company, is stored.
  * A soft bounce is stored and marked soft. It does not write a permanent suppression.
  * An opt-out or hard bounce with no matching card is kept on the do-not-contact list and appended to the unmatched log.
@@ -272,18 +274,75 @@ export function applyReplyWatch(
   };
 }
 
-async function writeSuppression(email: string, companyWide: boolean, reason: "unsubscribe" | "dont-contact") {
-  const domain = normalizeDomain(email);
-  if (!domain) throw new Error("domain");
+/** Hosts that are not a company. A company-wide stop is never keyed on one of these. */
+const FREE_MAIL_DOMAINS = new Set([
+  "gmail.com",
+  "googlemail.com",
+  "outlook.com",
+  "hotmail.com",
+  "live.com",
+  "msn.com",
+  "yahoo.com",
+  "yahoo.co.uk",
+  "ymail.com",
+  "icloud.com",
+  "me.com",
+  "mac.com",
+  "aol.com",
+  "proton.me",
+  "protonmail.com",
+  "pm.me",
+  "gmx.com",
+  "gmx.net",
+  "mail.com",
+]);
+
+function isFreeMailDomain(domain: string) {
+  const host = normalizeDomain(domain);
+  if (!host) return false;
+  if (FREE_MAIL_DOMAINS.has(host)) return true;
+  const [brand, ...rest] = host.split(".");
+  if (!brand || rest.length === 0 || rest.length > 2) return false;
+  return brand === "yahoo" || brand === "hotmail" || brand === "outlook" || brand === "live";
+}
+
+/**
+ * Address-level writes the mail host plus the address. The send gate matches that address on any company domain.
+ * Company-wide writes an empty email on the mail host only when that host is a company domain,
+ * then the same empty-email entry on each matched card's company domain. A free-mail host is never company-wide.
+ */
+async function writeSuppression(
+  email: string,
+  companyWide: boolean,
+  reason: "unsubscribe" | "dont-contact",
+  cards: readonly Company[] = [],
+) {
+  const host = normalizeDomain(email);
+  if (!host) throw new Error("domain");
+  const today = edmontonToday();
+  const hostWide = companyWide && !isFreeMailDomain(host);
   await appendDoNotContact({
-    domain,
-    email: companyWide ? "" : email,
+    domain: host,
+    email: hostWide ? "" : email,
     reason,
-    today: edmontonToday(),
+    today,
     // Opt-out omits consent. appendDoNotContact copies it onto the list, as recordOptOut does, and does not write the card.
     // A hard bounce is the same list with no consent copy.
     ...(reason === "unsubscribe" ? {} : { consent: null }),
   });
+  if (!companyWide) return;
+  const seen = new Set<string>(hostWide ? [host] : []);
+  for (const card of cards) {
+    const domain = normalizeDomain(card.domain);
+    if (!domain || isFreeMailDomain(domain) || seen.has(domain)) continue;
+    seen.add(domain);
+    await appendDoNotContact({
+      domain,
+      email: "",
+      reason: "unsubscribe",
+      today,
+    });
+  }
 }
 
 async function logUnmatched(redis: LeadsRedis, event: WatchEvent, reason: string) {
@@ -428,6 +487,13 @@ export async function handleReplyWatcher(request: Request) {
     if (loaded.storage !== "redis") return finish(503, { error: "Unavailable", retryable: true });
     const selected = selectCards(loaded.book.companies, event);
     if (selected === null) return finish(409, { error: "ambiguous-recipient" });
+    if (event.type === "opt-out" && event.removeCompany && selected.length > 0) {
+      try {
+        await writeSuppression(event.email, true, "unsubscribe", selected);
+      } catch {
+        return finish(503, { error: "Unavailable", retryable: true });
+      }
+    }
     if (selected.length === 0) {
       if (suppresses(event.type, event.bounceKind)) {
         await logUnmatched(redis, event, "unmatched");

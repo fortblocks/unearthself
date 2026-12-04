@@ -681,4 +681,54 @@ describe("POST /api/hunter/reply-watcher", () => {
     assert.equal(qualifyingFailures(stored ?? person, record, dnc, today).includes("bounced-email"), false);
     assert.equal(qualifyingFailures(stored ?? person, record, dnc, today).includes("do-not-contact"), false);
   });
+
+  test("a company-wide opt-out from a free-mail address writes the company domain and blocks a sibling", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada", email: "ada@gmail.com" });
+    const sibling = company({ id: "bea", email: "bea@northwind.example", buyerName: "Bea North" });
+    const outsider = company({ id: "cy", domain: "other.example", email: "cy@gmail.com", org: "Other Example" });
+    await seed(redis, [person, sibling, outsider]);
+    const response = await post(
+      event({ type: "opt-out", email: "ada@gmail.com", messageId: "gmail-company-1", removeCompany: true }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dnc.some((entry) => entry.domain === "northwind.example" && entry.email === ""), true);
+    assert.equal(dnc.some((entry) => entry.domain === "gmail.com" && entry.email === ""), false);
+    assert.equal(dncBlocks(dnc, sibling.domain, sibling.email, today), true);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), true);
+    assert.equal(dncBlocks(dnc, "gmail.com", "other@gmail.com", today), false);
+    assert.equal(dncBlocks(dnc, outsider.domain, outsider.email, today), false);
+    const book = await loadBook();
+    assert.deepEqual(book.book.companies.find((row) => row.id === "bea"), sibling);
+    assert.equal(book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events[0]?.removeCompany, true);
+    assert.equal(book.book.companies.find((row) => row.id === "ada")?.consent?.country, "Canada");
+  });
+
+  test("an address-level stop on a free-mail address blocks only that address", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada", email: "ada@gmail.com" });
+    const sibling = company({ id: "bea", email: "bea@northwind.example", buyerName: "Bea North" });
+    const otherGmail = company({ id: "cy", domain: "other.example", email: "cy@gmail.com", org: "Other Example" });
+    await seed(redis, [person, sibling, otherGmail]);
+    const response = await post(
+      event({ type: "opt-out", email: "ada@gmail.com", messageId: "gmail-person-1" }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dnc.some((entry) => entry.domain === "gmail.com" && entry.email === "ada@gmail.com"), true);
+    assert.equal(dnc.some((entry) => entry.email === ""), false);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), true);
+    assert.equal(dncBlocks(dnc, sibling.domain, sibling.email, today), false);
+    assert.equal(dncBlocks(dnc, otherGmail.domain, otherGmail.email, today), false);
+    assert.equal(dncBlocks(dnc, "gmail.com", "other@gmail.com", today), false);
+    const book = await loadBook();
+    assert.deepEqual(book.book.companies.find((row) => row.id === "bea"), sibling);
+    assert.equal(book.book.companies.find((row) => row.id === "cy")?.replyWatch, undefined);
+    assert.equal(book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events.length, 1);
+  });
 });
