@@ -44,8 +44,10 @@ import {
   previewDeskOutreach,
   sendDeskOutreach,
   sendDeskOutreachAll,
-  type ChrisGmailDeskStatus,
 } from "@/lib/desk-gmail";
+import { GMAIL_STATUS_UNKNOWN, type DeskGmailStatus } from "@/lib/desk-gmail-status";
+import { canSendNow, isNetworkRefusal, isUnauthorizedError, runGuardedSend, sendNowView } from "@/lib/desk-view";
+import { LetterPreview } from "@/components/desk/LetterPreview";
 import {
   LeadBulkBar,
   LeadBulkCheckbox,
@@ -915,7 +917,10 @@ function CompanyPanel({
   const [emailSource, setEmailSource] = useState(company.emailSource);
   const [sourceUrl, setSourceUrl] = useState(company.sourceUrl);
   const [draftLate, setDraftLate] = useState(false);
-  const [gmail, setGmail] = useState<ChrisGmailDeskStatus | null>(null);
+  const [gmail, setGmail] = useState<DeskGmailStatus | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewStale, setPreviewStale] = useState(false);
+  const sendingRef = useRef(false);
   const [letterPreview, setLetterPreview] = useState<{
     to: string;
     from: string;
@@ -930,6 +935,7 @@ function CompanyPanel({
   const [clickedRefusal, setClickedRefusal] = useState("");
   const [sending, setSending] = useState(false);
   const [justSent, setJustSent] = useState<{ at: string; id: string } | null>(null);
+  const [gmailReload, setGmailReload] = useState(0);
   const onCocoRef = useRef(onCoco);
   onCocoRef.current = onCoco;
   const awaitingDraft = cocoAwaitingDraft(coco);
@@ -947,12 +953,14 @@ function CompanyPanel({
         if (!gone) setGmail(next);
       })
       .catch(() => {
-        if (!gone) setGmail({ state: "not-connected", label: "Not connected" });
+        // A failed load is "unknown", never "Not connected". Until the server stops swallowing its own read
+        // errors, this only fires on failures the client sees (network, a thrown session check).
+        if (!gone) setGmail(GMAIL_STATUS_UNKNOWN);
       });
     return () => {
       gone = true;
     };
-  }, [company.id]);
+  }, [company.id, gmailReload]);
 
   useEffect(() => {
     setBuyerName(company.buyerName);
@@ -1002,12 +1010,14 @@ function CompanyPanel({
 
   function changeSubject(value: string) {
     setSubject(value);
+    if (letterPreview) setPreviewStale(true);
     setLetterPreview(null);
     setClickedRefusal("");
   }
 
   function changeBody(value: string) {
     setBody(value);
+    if (letterPreview) setPreviewStale(true);
     setLetterPreview(null);
     setClickedRefusal("");
   }
@@ -1021,6 +1031,7 @@ function CompanyPanel({
 
   async function previewLetter() {
     setClickedRefusal("");
+    setPreviewFailed(false);
     let stampSubject = subject;
     let stampBody = body;
     const editable = coco.stage === "draft-ready" || Boolean(coco.draftFlag);
@@ -1040,12 +1051,22 @@ function CompanyPanel({
         setBody(next.body);
       }
     }
-    const result = await previewDeskOutreach({ data: { cardId: company.id } });
-    if (!result.ok) {
+    let result: Awaited<ReturnType<typeof previewDeskOutreach>>;
+    try {
+      result = await previewDeskOutreach({ data: { cardId: company.id } });
+    } catch {
       setLetterPreview(null);
-      toast.error(result.reason === "unauthorized" ? "Unauthorized" : "Could not preview this letter.");
+      setPreviewFailed(true);
       return;
     }
+    if (!result.ok) {
+      // The panel shows "Couldn't load the preview." with Try again (spec §7.6, FE-3). No toast.
+      setLetterPreview(null);
+      if (result.reason === "unauthorized") setClickedRefusal("unauthorized");
+      else setPreviewFailed(true);
+      return;
+    }
+    setPreviewStale(false);
     setLetterPreview({
       to: result.to,
       from: result.from,
@@ -1059,41 +1080,63 @@ function CompanyPanel({
     });
   }
 
-  async function sendLetter() {
-    if (!letterPreview) return;
-    setSending(true);
-    try {
-      const issued = await issueChrisGmailCsrf();
-      if (!issued.ok) {
-        setClickedRefusal(issued.error === "unauthorized" ? "Unauthorized" : "csrf");
-        return;
+  const previewFresh = letterPreview != null && letterPreview.stamp === `${subject}\n${body}`;
+  const gateReason = previewFresh && letterPreview ? letterPreview.sendRefusal : "";
+  const shownRules = previewFresh && letterPreview && gmail?.state === "connected" && gateReason ? letterPreview.sendRules : [];
+  /** Client-only (Back-end note a): not OUTREACH_SEND_ENABLED. Same enable condition as before. */
+  const canSend = canSendNow({ previewFresh, google: gmail?.state ?? null, gateReason, clickedRefusal, sending });
+  const sendView = sendNowView({
+    canSend,
+    sending,
+    google: gmail?.state ?? null,
+    previewFresh,
+    previewStale,
+    previewFailed,
+    gateReason,
+    clickedRefusal,
+    draftFlag: coco.draftFlag,
+  });
+
+  async function sendLetter(gate = canSend) {
+    // Guard first: a click, Enter or Space on a disabled Send now never asks for a CSRF token or sends.
+    await runGuardedSend({ canSend: gate, inFlight: sendingRef }, async () => {
+      if (!letterPreview) return;
+      setSending(true);
+      try {
+        const issued = await issueChrisGmailCsrf();
+        if (!issued.ok) {
+          setClickedRefusal(issued.error === "unauthorized" ? "unauthorized" : "csrf");
+          return;
+        }
+        const result = await sendDeskOutreach({
+          data: { cardId: company.id, contentHash: letterPreview.contentHash, csrfToken: issued.token },
+        });
+        if (!result.ok) {
+          setClickedRefusal(result.notice || result.reason);
+          if (result.reason === "reconnect") setGmail({ state: "not-connected", label: "Not connected" });
+          return;
+        }
+        setJustSent({ at: result.sentAt || new Date().toISOString(), id: result.id });
+        setLetterPreview(null);
+        setClickedRefusal("");
+        await refreshCoco();
+      } catch (error) {
+        setClickedRefusal(isUnauthorizedError(error) ? "unauthorized" : "unavailable");
+      } finally {
+        setSending(false);
       }
-      const result = await sendDeskOutreach({
-        data: { cardId: company.id, contentHash: letterPreview.contentHash, csrfToken: issued.token },
-      });
-      if (!result.ok) {
-        setClickedRefusal(result.notice || result.reason);
-        if (result.reason === "reconnect") setGmail({ state: "not-connected", label: "Not connected" });
-        return;
-      }
-      setJustSent({ at: result.sentAt || new Date().toISOString(), id: result.id });
-      setLetterPreview(null);
-      setClickedRefusal("");
-      await refreshCoco();
-    } catch {
-      setClickedRefusal("unavailable");
-    } finally {
-      setSending(false);
-    }
+    });
   }
 
-  const previewFresh = letterPreview != null && letterPreview.stamp === `${subject}\n${body}`;
-  const googleReason =
-    gmail == null ? "" : gmail.state === "not-configured" ? "Not configured" : gmail.state === "connected" ? "" : "Reconnect Google";
-  const gateReason = previewFresh && letterPreview ? letterPreview.sendRefusal : "";
-  const shownReason = googleReason || gateReason || clickedRefusal;
-  const shownRules = previewFresh && letterPreview && !googleReason && gateReason ? letterPreview.sendRules : [];
-  const sendEnabled = Boolean(previewFresh && gmail?.state === "connected" && !gateReason && !clickedRefusal && !sending);
+  /** "Try again" after a network refusal goes back through the same guarded sendLetter, under the same conditions. */
+  const canRetry =
+    isNetworkRefusal(clickedRefusal) &&
+    canSendNow({ previewFresh, google: gmail?.state ?? null, gateReason, clickedRefusal: "", sending });
+  function retrySend() {
+    if (!canRetry) return;
+    setClickedRefusal("");
+    void sendLetter(true);
+  }
 
   const since = company.lastTouch ? daysBetween(today, company.lastTouch) : null;
   const notes = researchNotes(company);
@@ -1280,7 +1323,6 @@ function CompanyPanel({
         </div>
       </form>
 
-      <p className="text-sm text-shale">Preview the letter, then use Send now.</p>
       <LeadCardActions
         cardId={company.id}
         coco={coco}
@@ -1396,12 +1438,17 @@ function CompanyPanel({
         }}
         draftWait={draftPanel ?? undefined}
         preview={previewFresh ? letterPreview : null}
-        sendEnabled={sendEnabled}
+        canSend={canSend}
+        sendView={sendView}
+        previewFailed={previewFailed}
+        googleMissing={gmail != null && gmail.state !== "connected"}
+        renderPreview={(shown) => <LetterPreview preview={shown} />}
         consent={consentDesk(company)}
-        sendReason={shownReason}
         sendRules={shownRules}
         onPreview={() => void previewLetter()}
         onSend={() => void sendLetter()}
+        onRetrySend={retrySend}
+        onRefreshGoogle={() => setGmailReload((n) => n + 1)}
         sentAt={justSent?.at ?? ""}
         gmailMessageId={justSent?.id ?? ""}
       />
