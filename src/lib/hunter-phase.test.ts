@@ -541,6 +541,9 @@ test("a host that does not convert to ASCII stays unknown and is not queried", a
   assert.equal(mxDohHost("bücher.de"), "xn--bcher-kva.de");
   assert.equal(mxDohHost("exa mple.com"), null);
   assert.equal(mxDohHost(""), null);
+  for (const host of ["a/b.com", "a?b.com", "a#b.com", "a\\b.com", "a%b.com", "a.com/x"]) {
+    assert.equal(mxDohHost(host), null);
+  }
   let calls = 0;
   const fetchImpl = async () => {
     calls += 1;
@@ -552,6 +555,8 @@ test("a host that does not convert to ASCII stays unknown and is not queried", a
   });
   assert.equal(calls, 0);
   assert.equal(await checkEmailMx("ada@exa mple.com", (host) => resolveMxOverDoh(host, fetchImpl)), "unknown");
+  assert.equal(await checkEmailMx("a@a/b.com", (host) => resolveMxOverDoh(host, fetchImpl)), "unknown");
+  assert.equal(storedEmailMx("unknown"), undefined);
   assert.equal(storedEmailMx(await checkEmailMx("ada@exa mple.com", (host) => resolveMxOverDoh(host, fetchImpl))), undefined);
   assert.equal(calls, 0);
   const urls: string[] = [];

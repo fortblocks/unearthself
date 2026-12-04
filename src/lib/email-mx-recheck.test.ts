@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import {
   EMAIL_MX_RECHECK_CONCURRENCY,
   FALSE_EMAIL_MX_RECHECK_LIMIT,
+  RecheckLimitError,
+  emailMxRecheckErrorResponse,
   falseMxLookupEmail,
   recheckCliLimit,
   recheckCliMode,
@@ -12,7 +15,7 @@ import {
   runFalseEmailMxRecheck,
   staffEmailMxRecheckMode,
 } from "./email-mx-recheck.ts";
-import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
+import { LEADS_KEY, acquireBookLock, emptyBook, releaseBookLock, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
 import { redisLockStore } from "./redis-fake.ts";
 
@@ -150,6 +153,8 @@ test("the one-off recheck dry run reads and the write sets true only for a found
     const written = await runFalseEmailMxRecheck({ mode: "write", lookup });
     assert.equal(written.mode, "write");
     assert.equal(written.wrote, true);
+    assert.equal(written.applied, 1);
+    assert.equal(written.skippedChanged, 0);
     assert.equal(written.counts.skipped, 1);
     assert.equal(JSON.stringify(companies), before);
     const saved = await store.redis.get<LeadsBook>(LEADS_KEY);
@@ -328,10 +333,16 @@ test("the recheck defaults to a dry run and nothing in the cron calls it", () =>
   assert.equal(recheckCliLimit([]), FALSE_EMAIL_MX_RECHECK_LIMIT);
   assert.equal(recheckCliLimit(["--limit", "10"]), 10);
   assert.equal(recheckCliLimit(["--write", "--limit=4"]), 4);
-  assert.equal(recheckCliLimit(["--limit", "1000"]), FALSE_EMAIL_MX_RECHECK_LIMIT);
-  assert.equal(recheckCliLimit(["--limit"]), FALSE_EMAIL_MX_RECHECK_LIMIT);
-  assert.equal(recheckLimit("nope"), FALSE_EMAIL_MX_RECHECK_LIMIT);
+  assert.equal(recheckLimit(null), FALSE_EMAIL_MX_RECHECK_LIMIT);
   assert.equal(recheckLimit(0), 0);
+  assert.throws(() => recheckCliLimit(["--limit", "1000"]), RecheckLimitError);
+  assert.throws(() => recheckCliLimit(["--limit"]), RecheckLimitError);
+  assert.throws(() => recheckCliLimit(["--limit="]), RecheckLimitError);
+  assert.throws(() => recheckLimit("nope"), RecheckLimitError);
+  assert.throws(() => recheckLimit("10.5", null), RecheckLimitError);
+  assert.deepEqual(emailMxRecheckErrorResponse(new RecheckLimitError()), { status: 400, error: "Invalid limit" });
+  assert.deepEqual(emailMxRecheckErrorResponse(new Error("Lead book is busy")), { status: 503, error: "Lead book is busy" });
+  assert.equal(emailMxRecheckErrorResponse(new Error("other")), null);
   assert.equal(staffEmailMxRecheckMode("GET", { mode: "write" }), "dry-run");
   assert.equal(staffEmailMxRecheckMode("POST", {}), "dry-run");
   assert.equal(staffEmailMxRecheckMode("POST", { mode: "dry-run" }), "dry-run");
@@ -348,8 +359,112 @@ test("the recheck defaults to a dry run and nothing in the cron calls it", () =>
   assert.match(route, /await requireStaffSession\(\)/);
   assert.match(route, /staffEmailMxRecheckMode/);
   assert.match(route, /searchParams\.get\("limit"\)/);
+  assert.match(route, /emailMxRecheckErrorResponse/);
+  assert.match(route, /status: mapped\.status/);
   assert.match(script, /recheckCliMode/);
   assert.match(script, /recheckCliLimit/);
+  assert.match(script, /process\.exit\(1\)/);
   assert.match(script, /--write/);
   assert.match(script, /--limit/);
+});
+
+test("an unknown or clean no leaves a mailbox that was set true during the one-off lookup", async () => {
+  const store = memoryRedis();
+  const companies = [
+    card({ id: "unknown", domain: "pathpoint.com", email: "ada@pathpoint.com", emailSource: "Apollo", buyerTitle: "Before" }),
+    card({ id: "nomail", domain: "nomail.test", email: "ada@nomail.test", emailSource: "Apollo", buyerName: "Before" }),
+  ];
+  useRedisClientForTests(store.redis);
+  await store.redis.set(LEADS_KEY, { ...emptyBook(), companies });
+  let edited = false;
+  try {
+    const written = await runFalseEmailMxRecheck({
+      mode: "write",
+      lookup: async (host) => {
+        if (!edited) {
+          edited = true;
+          const current = await store.redis.get<LeadsBook>(LEADS_KEY);
+          const next = (current?.companies ?? []).map((company) => {
+            if (company.id === "unknown") return { ...company, emailMx: true, buyerTitle: "Kept" };
+            if (company.id === "nomail") return { ...company, emailMx: true, buyerName: "Kept" };
+            return company;
+          });
+          await store.redis.set(LEADS_KEY, { ...emptyBook(), ...current, companies: next });
+        }
+        if (host === "nomail.test") return [];
+        const error = new Error("timed out");
+        (error as { code?: string }).code = "ETIMEOUT";
+        return Promise.reject(error);
+      },
+    });
+    assert.equal(written.wrote, false);
+    assert.equal(written.applied, 0);
+    assert.equal(written.skippedChanged, 2);
+    const saved = await store.redis.get<LeadsBook>(LEADS_KEY);
+    const stored = new Map((saved?.companies ?? []).map((company) => [company.id, company]));
+    assert.equal(stored.get("unknown")?.email, "ada@pathpoint.com");
+    assert.equal(stored.get("unknown")?.emailMx, true);
+    assert.equal(stored.get("unknown")?.buyerTitle, "Kept");
+    assert.equal(stored.get("nomail")?.email, "ada@nomail.test");
+    assert.equal(stored.get("nomail")?.emailMx, true);
+    assert.equal(stored.get("nomail")?.buyerName, "Kept");
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("a dry run leaves the seeded book byte-identical", async () => {
+  const store = memoryRedis();
+  const seeded = {
+    ...emptyBook(),
+    companies: [card({ id: "loopio", domain: "loopio.com", email: "ada@loopio.com", emailSource: "Apollo", buyerName: "Seeded" })],
+  };
+  useRedisClientForTests(store.redis);
+  await store.redis.set(LEADS_KEY, seeded);
+  const before = JSON.stringify(store.values.get(LEADS_KEY));
+  try {
+    const dry = await runFalseEmailMxRecheck({
+      lookup: async () => [{ exchange: "mail.loopio.com" }],
+    });
+    assert.equal(dry.mode, "dry-run");
+    assert.equal(dry.wrote, false);
+    assert.equal(dry.applied, 0);
+    assert.equal(dry.skippedChanged, 0);
+    assert.equal(dry.counts.falseNegatives, 1);
+    assert.equal(JSON.stringify(store.values.get(LEADS_KEY)), before);
+    assert.equal((store.values.get(LEADS_KEY) as LeadsBook).companies[0]?.emailMx, false);
+    assert.equal((store.values.get(LEADS_KEY) as LeadsBook).companies[0]?.buyerName, "Seeded");
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("an invalid limit is rejected and a busy book is reported as busy", async () => {
+  const cli = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "scripts/recheck-false-email-mx.ts", "--limit", "nope"],
+    { cwd: new URL("../..", import.meta.url).pathname, encoding: "utf8" },
+  );
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /Invalid limit/);
+
+  const store = memoryRedis();
+  useRedisClientForTests(store.redis);
+  await store.redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [card({ id: "loopio", domain: "loopio.com", email: "ada@loopio.com" })],
+  });
+  assert.equal(await acquireBookLock(store.redis, "held"), true);
+  try {
+    await assert.rejects(
+      () => runFalseEmailMxRecheck({
+        mode: "write",
+        lookup: async () => [{ exchange: "mail.loopio.com" }],
+      }),
+      (error: unknown) => error instanceof Error && error.message === "Lead book is busy",
+    );
+  } finally {
+    await releaseBookLock(store.redis, "held");
+    useRedisClientForTests(null);
+  }
 });

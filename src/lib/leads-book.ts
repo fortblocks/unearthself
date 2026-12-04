@@ -258,29 +258,55 @@ export type EmailMxPatch = {
   apply: (company: Company) => Company;
 };
 
+export type EmailMxPatchCounts = { applied: number; skippedChanged: number };
+
+function sameMailboxMark(current: Company, next: Company) {
+  return current.email === next.email
+    && current.emailSource === next.emailSource
+    && current.emailMx === next.emailMx
+    && Object.hasOwn(current, "emailMx") === Object.hasOwn(next, "emailMx");
+}
+
 /**
  * Patches the current book, not the snapshot from before the lookups.
  * A card is changed only when its email still matches and emailMx is still false.
  * Desk edits, a new email, and a manual true are left alone.
+ * A patch that does not change the mailbox is not a write.
  */
-export function applyEmailMxPatches(book: LeadsBook, patches: readonly EmailMxPatch[]): LeadsBook | null {
-  if (patches.length === 0) return null;
+export function applyEmailMxPatches(
+  book: LeadsBook,
+  patches: readonly EmailMxPatch[],
+): { book: LeadsBook | null; applied: number; skippedChanged: number } {
+  if (patches.length === 0) return { book: null, applied: 0, skippedChanged: 0 };
   const byId = new Map(patches.map((patch) => [patch.id, patch]));
-  let changed = false;
+  let applied = 0;
+  let skippedChanged = 0;
   const companies = book.companies.map((company) => {
     const patch = byId.get(company.id);
-    if (!patch || company.emailMx !== false || company.email !== patch.email) return company;
-    changed = true;
-    return patch.apply(company);
+    if (!patch) return company;
+    if (company.emailMx !== false || company.email !== patch.email) {
+      skippedChanged += 1;
+      return company;
+    }
+    const next = patch.apply(company);
+    if (sameMailboxMark(company, next)) return company;
+    applied += 1;
+    return next;
   });
-  return changed ? { ...book, companies } : null;
+  return { book: applied > 0 ? { ...book, companies } : null, applied, skippedChanged };
 }
 
 /** Lock, re-read, and apply mailbox patches. An empty list does not take the lock. */
-export async function commitEmailMxPatches(patches: readonly EmailMxPatch[]) {
-  if (patches.length === 0) return { wrote: false as const };
-  const result = await updateBookUnderLock((book) => applyEmailMxPatches(book, patches));
-  return { wrote: result?.wrote === true };
+export async function commitEmailMxPatches(patches: readonly EmailMxPatch[]): Promise<EmailMxPatchCounts & { wrote: boolean }> {
+  if (patches.length === 0) return { wrote: false, applied: 0, skippedChanged: 0 };
+  const counts: EmailMxPatchCounts = { applied: 0, skippedChanged: 0 };
+  const result = await updateBookUnderLock((book) => {
+    const applied = applyEmailMxPatches(book, patches);
+    counts.applied = applied.applied;
+    counts.skippedChanged = applied.skippedChanged;
+    return applied.book;
+  });
+  return { wrote: result?.wrote === true, applied: counts.applied, skippedChanged: counts.skippedChanged };
 }
 
 /**

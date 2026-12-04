@@ -17,6 +17,10 @@ export type FalseEmailMxCardRef = { id: string; domain: string };
 export type FalseEmailMxRecheckReport = {
   mode: FalseEmailMxRecheckMode;
   wrote: boolean;
+  /** Patches that changed a card still marked false for the looked-up email. */
+  applied: number;
+  /** Patches skipped because that card's email or emailMx changed before the write. */
+  skippedChanged: number;
   considered: number;
   processed: number;
   remaining: number;
@@ -47,11 +51,32 @@ export function falseMxLookupEmail(company: { email?: string; domain?: string })
   return domain ? `postmaster@${domain}` : "";
 }
 
-export function recheckLimit(value: unknown, fallback = FALSE_EMAIL_MX_RECHECK_LIMIT): number {
-  if (value == null || value === "") return fallback;
-  const parsed = typeof value === "number" ? value : Number(String(value));
-  if (!Number.isInteger(parsed) || parsed < 0) return fallback;
-  return Math.min(parsed, FALSE_EMAIL_MX_RECHECK_LIMIT);
+export class RecheckLimitError extends Error {
+  constructor() {
+    super("Invalid limit");
+    this.name = "RecheckLimitError";
+  }
+}
+
+/**
+ * A missing limit uses the default cap.
+ * A present limit must be an integer from 0 through the cap. Anything else throws.
+ */
+export function recheckLimit(value: unknown, fallback: number | null = FALSE_EMAIL_MX_RECHECK_LIMIT): number {
+  if (value == null || value === "") {
+    if (fallback == null) throw new RecheckLimitError();
+    return fallback;
+  }
+  const parsed = typeof value === "number" ? value : Number(String(value).trim());
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > FALSE_EMAIL_MX_RECHECK_LIMIT) throw new RecheckLimitError();
+  return parsed;
+}
+
+/** 400 for a bad limit, 503 when the book lock is held. Other errors stay unhandled. */
+export function emailMxRecheckErrorResponse(error: unknown): { status: 400 | 503; error: string } | null {
+  if (error instanceof RecheckLimitError) return { status: 400, error: "Invalid limit" };
+  if (error instanceof Error && error.message === "Lead book is busy") return { status: 503, error: "Lead book is busy" };
+  return null;
 }
 
 export function recheckCliMode(argv: readonly string[]): FalseEmailMxRecheckMode | "conflict" {
@@ -63,9 +88,9 @@ export function recheckCliMode(argv: readonly string[]): FalseEmailMxRecheckMode
 
 export function recheckCliLimit(argv: readonly string[]): number {
   const inline = argv.find((arg) => arg.startsWith("--limit="));
-  if (inline) return recheckLimit(inline.slice("--limit=".length));
+  if (inline) return recheckLimit(inline.slice("--limit=".length), null);
   const index = argv.indexOf("--limit");
-  if (index >= 0) return recheckLimit(argv[index + 1]);
+  if (index >= 0) return recheckLimit(argv[index + 1], null);
   return FALSE_EMAIL_MX_RECHECK_LIMIT;
 }
 
@@ -84,6 +109,8 @@ function emptyReport(mode: FalseEmailMxRecheckMode): FalseEmailMxRecheckReport {
   return {
     mode,
     wrote: false,
+    applied: 0,
+    skippedChanged: 0,
     considered: 0,
     processed: 0,
     remaining: 0,
@@ -146,7 +173,12 @@ export async function recheckFalseEmailMx<T extends Company>(
     limit?: number;
     concurrency?: number;
   },
-): Promise<{ companies: T[]; report: FalseEmailMxRecheckReport; confirmed: ConfirmedMailbox[] }> {
+): Promise<{
+  companies: T[];
+  report: FalseEmailMxRecheckReport;
+  confirmed: ConfirmedMailbox[];
+  outcomes: { id: string; email: string; status: MxStatus }[];
+}> {
   const mode = input.mode ?? "dry-run";
   const limit = recheckLimit(input.limit);
   const concurrency = input.concurrency ?? EMAIL_MX_RECHECK_CONCURRENCY;
@@ -170,9 +202,11 @@ export async function recheckFalseEmailMx<T extends Company>(
   const possibles: FalseEmailMxCardRef[] = [];
   const trueNegatives: FalseEmailMxCardRef[] = [];
   const confirmed: ConfirmedMailbox[] = [];
+  const outcomes: { id: string; email: string; status: MxStatus }[] = [];
   jobs.forEach((job, index) => {
     const status = statuses[index] ?? "unknown";
     const ref = cardRef(job.company);
+    outcomes.push({ id: job.company.id, email: job.email, status });
     if (status === "yes") {
       falseNegatives.push(ref);
       confirmed.push({ id: job.company.id, email: job.email });
@@ -184,9 +218,12 @@ export async function recheckFalseEmailMx<T extends Company>(
   });
   return {
     companies: [...companies],
+    outcomes,
     report: {
       mode,
       wrote: false,
+      applied: 0,
+      skippedChanged: 0,
       considered: jobs.length + remainingCards.length + skipped.length,
       processed: jobs.length,
       remaining: remainingCards.length,
@@ -225,13 +262,21 @@ export async function runFalseEmailMxRecheck(input: {
   if (loaded.storage !== "redis") return emptyReport(mode);
   const lookup = input.lookup ?? ((host: string) => resolveMxOverDoh(host, mxLookupFetch()));
   const checked = await recheckFalseEmailMx(loaded.book.companies, { mode, lookup, limit: input.limit });
-  if (mode !== "write" || checked.confirmed.length === 0) return checked.report;
+  if (mode !== "write" || checked.outcomes.length === 0) return checked.report;
   const committed = await commitEmailMxPatches(
-    checked.confirmed.map((row) => ({
+    checked.outcomes.map((row) => ({
       id: row.id,
       email: row.email,
-      apply: (company: Company) => ({ ...company, emailMx: true }),
+      // Yes records a mailbox. Unknown and a clean no do not, and the lock skips a card that is no longer false.
+      apply: row.status === "yes"
+        ? (company: Company) => ({ ...company, emailMx: true })
+        : (company: Company) => ({ ...company, emailMx: false }),
     })),
   );
-  return { ...checked.report, wrote: committed.wrote };
+  return {
+    ...checked.report,
+    wrote: committed.wrote,
+    applied: committed.applied,
+    skippedChanged: committed.skippedChanged,
+  };
 }

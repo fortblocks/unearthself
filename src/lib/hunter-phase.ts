@@ -962,11 +962,17 @@ export function readDohMx(body: unknown): DohMxRead {
   return { status: "no" };
 }
 
-/** Punycode host for a DoH query. An empty or failed conversion is not a domain. */
+/** A dotted hostname. domainToASCII truncates at / ? # \ and that leftover must not be queried. */
+const MX_HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Punycode host for a DoH query. An empty conversion, a truncated host, or a bad shape is not a domain. */
 export function mxDohHost(host: string): string | null {
+  const trimmed = host.trim();
+  if (!trimmed || /[/?#\\%\s\u0000-\u001f]/.test(trimmed)) return null;
   try {
-    const ascii = domainToASCII(host.trim());
-    return ascii ? ascii : null;
+    const ascii = domainToASCII(trimmed);
+    if (!ascii || !MX_HOSTNAME.test(ascii)) return null;
+    return ascii;
   } catch {
     return null;
   }

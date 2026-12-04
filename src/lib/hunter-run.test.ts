@@ -993,6 +993,50 @@ test("the cron recheck keeps a desk edit, a new email, and a manual true made du
   }
 });
 
+test("a cron lookup that is unknown or a clean no leaves a mailbox set true during the lookup", async () => {
+  const redis = memoryRedis();
+  install(redis);
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [
+      heldCard("C-unknown", "pathpoint.com"),
+      heldCard("C-none", "nomail.test"),
+    ],
+  });
+  let edited = false;
+  useMxLookupForTests(async (host) => {
+    if (!edited) {
+      edited = true;
+      const current = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+      const next = (current?.companies ?? []).map((company) => {
+        if (company.id === "C-unknown") return { ...company, emailMx: true, buyerTitle: "Kept" };
+        if (company.id === "C-none") return { ...company, emailMx: true, buyerName: "Kept" };
+        return company;
+      });
+      await redis.set(LEADS_KEY, { ...emptyBook(), companies: next });
+    }
+    if (host === "nomail.test") return [];
+    return timeoutLookup();
+  });
+  try {
+    const result = await recheckStoredEmailMx();
+    assert.equal(result.checked, 2);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const stored = new Map((book?.companies ?? []).map((company) => [company.id, company]));
+    const unknown = stored.get("C-unknown");
+    assert.equal(unknown?.email, "ada@pathpoint.com");
+    assert.equal(unknown?.emailMx, true);
+    assert.equal(unknown?.buyerTitle, "Kept");
+    const none = stored.get("C-none");
+    assert.equal(none?.email, "ada@nomail.test");
+    assert.equal(none?.emailSource, "Apollo");
+    assert.equal(none?.emailMx, true);
+    assert.equal(none?.buyerName, "Kept");
+  } finally {
+    await restore(globalThis.fetch, {});
+  }
+});
+
 async function enrichHeld(input: {
   company: Company;
   lookup: ((host: string) => Promise<{ exchange?: string }[]>) | null;

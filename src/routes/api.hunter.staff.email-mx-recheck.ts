@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { recheckLimit, runFalseEmailMxRecheck, staffEmailMxRecheckMode } from "@/lib/email-mx-recheck";
+import { emailMxRecheckErrorResponse, recheckLimit, runFalseEmailMxRecheck, staffEmailMxRecheckMode } from "@/lib/email-mx-recheck";
 import { requireStaffSession } from "@/lib/staff-session";
 
 const NO_STORE = { "cache-control": "no-store" };
@@ -9,6 +9,8 @@ const MAX_BODY_BYTES = 2048;
  * Staff-only mailbox recheck. GET is a dry run and writes nothing.
  * POST writes only when the JSON body is { "mode": "write" }.
  * ?limit= caps the cards looked up. The default cap is 64.
+ * A limit that is not an integer from 0 through 64 is 400.
+ * A busy lead book is 503.
  * The Hunter cron does not call this route.
  */
 async function handle(request: Request) {
@@ -37,11 +39,17 @@ async function handle(request: Request) {
       }
     }
   }
-  const report = await runFalseEmailMxRecheck({
-    mode: staffEmailMxRecheckMode(request.method, body),
-    limit: recheckLimit(new URL(request.url).searchParams.get("limit")),
-  });
-  return Response.json(report, { headers: NO_STORE });
+  try {
+    const report = await runFalseEmailMxRecheck({
+      mode: staffEmailMxRecheckMode(request.method, body),
+      limit: recheckLimit(new URL(request.url).searchParams.get("limit")),
+    });
+    return Response.json(report, { headers: NO_STORE });
+  } catch (error) {
+    const mapped = emailMxRecheckErrorResponse(error);
+    if (mapped) return Response.json({ error: mapped.error }, { status: mapped.status, headers: NO_STORE });
+    throw error;
+  }
 }
 
 export const Route = createFileRoute("/api/hunter/staff/email-mx-recheck")({
