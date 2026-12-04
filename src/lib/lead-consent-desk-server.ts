@@ -12,7 +12,12 @@
 import { companyCountry } from "../data/hunter-profile.ts";
 import type { SaveLeadConsentResult } from "./leads-api.ts";
 import { readConsentWrite } from "./lead-consent.ts";
-import { CONSENT_NOT_SAVED, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
+import {
+  CONSENT_NOT_SAVED,
+  CONSENT_UNKNOWN_CARD,
+  resolveConsentConflictRecord,
+  writeStampedCardConsent,
+} from "./lead-consent-write.ts";
 import { getRedisClient } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
 import { requireStaffSession } from "./staff-session.ts";
@@ -86,4 +91,22 @@ function consentBody(company: Pick<Company, "place" | "city">, value: unknown): 
   }
   row.country = companyCountry({ place: company.place, city: company.city });
   return row;
+}
+
+/** Staff only. Archer is refused inside resolveConsentConflictRecord. A blank reason is refused. */
+export async function resolveLeadConsentConflict(input: {
+  cardId: string;
+  conflictId: string;
+  resolution: string;
+  reason: string;
+}) {
+  let writer = "";
+  try {
+    const session = await requireStaffSession();
+    writer = session.email?.trim() || "staff";
+  } catch {
+    return { ok: false as const, error: "Unauthorized" };
+  }
+  if (writer === "archer") return { ok: false as const, error: "Only staff can resolve a consent conflict." };
+  return resolveConsentConflictRecord({ ...input, writer });
 }

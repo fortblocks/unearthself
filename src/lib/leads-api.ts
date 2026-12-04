@@ -94,3 +94,15 @@ export const saveLeadConsent = createServerFn({ method: "POST" })
     const { saveLeadConsentRecord } = await import("@/lib/lead-consent-desk-server");
     return saveLeadConsentRecord(data);
   });
+
+export const resolveLeadConsentConflict = createServerFn({ method: "POST" })
+  .validator((data: { cardId?: unknown; conflictId?: unknown; resolution?: unknown; reason?: unknown }) => ({
+    cardId: typeof data?.cardId === "string" ? data.cardId : "",
+    conflictId: typeof data?.conflictId === "string" ? data.conflictId : "",
+    resolution: typeof data?.resolution === "string" ? data.resolution : "",
+    reason: typeof data?.reason === "string" ? data.reason : "",
+  }))
+  .handler(async ({ data }) => {
+    const { resolveLeadConsentConflict: resolve } = await import("@/lib/lead-consent-desk-server");
+    return resolve(data);
+  });

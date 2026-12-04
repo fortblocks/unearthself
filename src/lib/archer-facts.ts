@@ -310,6 +310,19 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
               }),
             }
           : undefined,
+        conflict: preview.ok
+          ? {
+              findingOptedOut: false,
+              humanOptedOut: optedOut,
+              narrows: consentFindingNarrows({
+                cardFlags: company.cardFlags,
+                noUnsolicitedNotice: company.casl?.noUnsolicitedNotice,
+                priorEmailSource: priorSource,
+                finding: preview.consent,
+                optedOut,
+              }),
+            }
+          : undefined,
       });
       if (!written.ok) {
         if ("field" in written) return finish(400, { error: "invalid", field: written.field });

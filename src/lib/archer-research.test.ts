@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { SignJWT } from "jose";
+import { saveLeadConsentRecord } from "./lead-consent-desk-server.ts";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
 import { canonicalUsState } from "./lead-consent.ts";
@@ -19,9 +22,11 @@ import {
   PREDRAFT_LOOKBACK_DAYS,
 } from "./coco-predraft.ts";
 import { handleHunterRead } from "./hunter-read.ts";
+import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED, type OutreachRecord, type WakeFetch } from "./hunter-outreach.ts";
 import { LEADS_KEY, emptyBook, useNoRedisForTests, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
+import { STAFF_EMAIL } from "./staff.ts";
 import { evalBookScript, redisLockStore } from "./redis-fake.ts";
 
 const TODAY = "2026-12-01";
@@ -193,6 +198,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     ARCHER_WAKE_ENV.header,
     ARCHER_FACT_RETURN.tokenEnv,
     "HUNTER_READ_TOKEN",
+    "STAFF_SESSION_SECRET",
   ];
 
   beforeEach(() => {
@@ -911,6 +917,197 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(pending?.checkedOn, "2026-12-04");
     assert.equal(pending?.recordedAt, "2026-12-04T18:00:00.000Z");
     assert.equal(pending?.narrows, true);
+    assert.equal(stored?.consentConflicts?.length, 1);
+    assert.equal(stored?.consentConflicts?.[0]?.narrows, true);
+    assert.equal(stored?.consentConflicts?.[0]?.events.length, 0);
+    assert.equal(stored?.consentConflicts?.[0]?.findingId, pending?.id);
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.emailSource, "https://other.example/team");
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.noUnsolicitedStatement, "no");
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.optOut, false);
+    assert.equal(stored?.consentConflicts?.[0]?.human?.emailSource, "https://northwind.example/team");
+    assert.equal(stored?.consentConflicts?.[0]?.human?.noUnsolicitedStatement, "yes");
+    assert.equal(stored?.consentConfirmations, undefined);
+  });
+
+  test("a do-not-contact flag is the human opt-out, not Archer's finding", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    const staff = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    await seed(redis, [
+      company({ id: "dnc-card", domain: "dnc-card.example", email: "ada@dnc-card.example", filedOn: TODAY, consent: staff }),
+    ]);
+    await redis.hset(
+      HUNTER_DNC_KEY,
+      "dnc-card.example|ada@dnc-card.example",
+      JSON.stringify({
+        domain: "dnc-card.example",
+        email: "ada@dnc-card.example",
+        reason: "unsubscribe",
+        addedOn: "2026-12-01",
+        until: "never",
+      }),
+    );
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "dnc-card",
+          consent: {
+            country: "Canada",
+            emailSource: "https://northwind.example/team",
+            checkedOn: "2026-12-04",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+          quote: "The page still lists the address.",
+        }),
+      }),
+    );
+    assert.equal(response.status, 409);
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "dnc-card");
+    assert.deepEqual(stored?.consent, staff);
+    assert.deepEqual(stored?.consentConflicts?.[0]?.fields, ["optOut"]);
+    assert.equal(stored?.consentConflicts?.[0]?.human?.optOut, true);
+    assert.equal(stored?.consentConflicts?.[0]?.finding?.optOut, false);
+  });
+
+  test("an identical Archer finding is a confirmation and does not open a conflict", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    const staff = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    await seed(redis, [company({ id: "same", filedOn: TODAY, consent: staff })]);
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "same",
+          consent: {
+            country: "Canada",
+            emailSource: "https://northwind.example/team",
+            checkedOn: "2026-12-03",
+            noUnsolicitedStatement: "yes",
+            roleFit: "A different sentence that is not a conflict field.",
+          },
+        }),
+      }),
+    );
+    assert.equal(response.status, 409);
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "same");
+    assert.deepEqual(stored?.consent, staff);
+    assert.equal(stored?.consentConflicts, undefined);
+    assert.equal(stored?.consentConfirmations?.length, 1);
+    assert.equal(stored?.consentPendingReview?.length, 1);
+  });
+
+  test("a concurrent Archer finding and staff save keep both records", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    process.env.STAFF_SESSION_SECRET = "s".repeat(32);
+    const redis = use(memoryRedis());
+    const staff = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+      history: [
+        {
+          country: "Canada" as const,
+          emailSource: "https://northwind.example/team",
+          checkedOn: "2026-11-01",
+          noUnsolicitedStatement: "yes" as const,
+          roleFit: "Earlier note.",
+          recordedAt: "2026-11-02T15:00:00.000Z",
+          writer: "desk@unearthself.xyz",
+        },
+      ],
+    };
+    const seeded = company({ id: "race", filedOn: TODAY, consent: staff });
+    seeded.consentPendingReview = [
+      {
+        id: "already",
+        sourceUrl: "https://northwind.example/old",
+        quote: "Earlier finding.",
+        checkedOn: "2026-11-30",
+        recordedAt: "2026-11-30T18:00:00.000Z",
+        writer: "archer",
+        narrows: false,
+      },
+    ];
+    await seed(redis, [seeded]);
+    const cookie = await new SignJWT({ email: STAFF_EMAIL, role: "staff" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt()
+      .setExpirationTime("7d")
+      .sign(new TextEncoder().encode("s".repeat(32)));
+    await import("@tanstack/react-start/server");
+    const storage = (globalThis as { [key: symbol]: AsyncLocalStorage<{ request: Request; requestUrl: URL }> | undefined })[
+      Symbol.for("tanstack-start:event-storage")
+    ];
+    assert.ok(storage);
+    const request = new Request("https://www.unearthself.xyz/admin/leads", {
+      method: "POST",
+      headers: { cookie: `us_desk=${cookie}` },
+    });
+    const [response, saved] = await Promise.all([
+      handleArcherFacts(
+        new Request("https://www.unearthself.xyz/api/hunter/archer", {
+          method: "POST",
+          headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            cardId: "race",
+            consent: {
+              country: "Canada",
+              emailSource: "https://other.example/team",
+              checkedOn: "2026-12-03",
+              noUnsolicitedStatement: "yes",
+              roleFit: "People Lead books team offsites.",
+            },
+          }),
+        }),
+      ),
+      storage.run({ request, requestUrl: new URL(request.url) }, () =>
+        saveLeadConsentRecord({
+          cardId: "race",
+          consent: {
+            country: "Canada",
+            emailSource: "https://northwind.example/team",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+            recordedAt: "2026-12-02T15:00:00.000Z",
+          },
+        }),
+      ),
+    ]);
+    assert.equal(response.status, 409);
+    assert.equal(saved.ok, true);
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "race");
+    assert.equal(stored?.consent?.writer, "desk@unearthself.xyz");
+    assert.ok((stored?.consent?.history?.length ?? 0) >= 1);
+    assert.ok((stored?.consentPendingReview?.length ?? 0) >= 1);
+    assert.equal(stored?.consentPendingReview?.some((item) => item.id === "already"), true);
+    assert.ok((stored?.consentConflicts?.length ?? 0) <= 1);
+    delete process.env.STAFF_SESSION_SECRET;
   });
 
   test("an Archer checkedOn of today's UTC date uses the Edmonton date that evening", async () => {
