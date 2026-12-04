@@ -298,11 +298,28 @@ export function LeadBulkBar({
               createElement(
                 "li",
                 { key: item.id, className: "text-sm text-coal", "data-bulk-left-out-id": item.id },
-                createElement("p", null, item.org),
+                createElement("p", { className: "font-medium" }, item.org),
                 ...item.fields.map((field, index) => createElement("p", { key: `${item.id}-${index}` }, field)),
               ),
             ),
           );
+    const sendList = createElement(
+      "ul",
+      {
+        key: "send",
+        className: "grid gap-2",
+        ...(consent.k > 0 ? { "data-bulk-will-send": "true" } : {}),
+      },
+      confirmItems.map((item) =>
+        createElement(
+          "li",
+          { key: item.id, className: "text-sm text-coal" },
+          createElement("p", null, `To ${item.to}`),
+          createElement("p", null, item.email),
+          createElement("p", null, `Subject ${item.subject}`),
+        ),
+      ),
+    );
     nodes.push(
       createElement(
         "div",
@@ -339,20 +356,22 @@ export function LeadBulkBar({
                 bulkConfirmCount(confirmItems.length),
               ),
               createElement("p", { key: "consent", className: "text-sm text-coal" }, consent.line),
-              leftOutList,
-              createElement(
-                "ul",
-                { key: "send", className: "grid gap-2" },
-                confirmItems.map((item) =>
-                  createElement(
-                    "li",
-                    { key: item.id, className: "text-sm text-coal" },
-                    createElement("p", null, `To ${item.to}`),
-                    createElement("p", null, item.email),
-                    createElement("p", null, `Subject ${item.subject}`),
-                  ),
-                ),
-              ),
+              ...(consent.k > 0
+                ? [
+                    createElement(
+                      "p",
+                      { key: "will-head", className: "text-sm font-semibold text-coal" },
+                      `Will send (${consent.n - consent.k})`,
+                    ),
+                    sendList,
+                    createElement(
+                      "p",
+                      { key: "left-head", className: "text-sm font-semibold text-coal" },
+                      `Left out (${consent.k})`,
+                    ),
+                    leftOutList,
+                  ]
+                : [sendList]),
               createElement(
                 "div",
                 { key: "actions", className: "flex flex-wrap gap-2" },

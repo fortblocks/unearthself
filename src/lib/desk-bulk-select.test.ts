@@ -157,6 +157,8 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(ready, /data-bulk-count="2"/);
   assert.equal(BULK_CONSENT_LINE, "Every card has a complete consent record.");
   assert.equal(ready.includes(BULK_CONSENT_LINE), true);
+  assert.equal(ready.includes("Will send ("), false);
+  assert.equal(ready.includes("Left out ("), false);
   assert.equal(ready.includes("consent sheet"), false);
   assert.match(ready, /To Ada North &lt;ada@northwind\.example&gt;/);
   assert.match(ready, /ada@northwind\.example/);
@@ -325,6 +327,11 @@ test("Send All leaves out cards whose consent record is incomplete", () => {
   );
   assert.match(partial, /data-bulk-consent="partial"/);
   assert.equal(partial.includes("2 of 4 left out for missing consent."), true);
+  assert.equal(partial.indexOf("Will send (2)") > -1, true);
+  assert.equal(partial.indexOf("Will send (2)") < partial.indexOf("Left out (2)"), true);
+  assert.equal(partial.indexOf("Will send (2)") < partial.indexOf("Gap Co"), true);
+  assert.match(partial, /data-bulk-will-send="true"/);
+  assert.match(partial, /font-medium[^>]*>Gap Co/);
   assert.match(partial, /data-bulk-left-out-id="gap"/);
   assert.match(partial, /data-bulk-left-out-id="berlin"/);
   assert.equal(partial.includes("Gap Co"), true);
@@ -360,6 +367,9 @@ test("Send All leaves out cards whose consent record is incomplete", () => {
   assert.equal(blocked.includes('id="lead-send-cancel"'), false);
   assert.equal(blocked.includes(BULK_CONFIRM_TITLE), false);
   assert.equal(blocked.includes(BULK_CONSENT_LINE), false);
+  assert.equal(blocked.includes("Will send ("), false);
+  assert.equal(blocked.includes("Left out ("), false);
+  assert.match(blocked, /font-medium[^>]*>Gap Co/);
 
   const refused = renderToStaticMarkup(
     createElement(LeadBulkCheckbox, {
