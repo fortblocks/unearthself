@@ -80,6 +80,7 @@ import { Route as ApiCronLeadsScoutRouteImport } from './routes/api.cron.leads-s
 import { Route as ApiHunterArcherRouteImport } from './routes/api.hunter.archer'
 import { Route as ApiHunterOutreachRouteImport } from './routes/api.hunter.outreach'
 import { Route as ApiHunterReadRouteImport } from './routes/api.hunter.read'
+import { Route as ApiHunterReplyWatcherRouteImport } from './routes/api.hunter.reply-watcher'
 import { Route as ApiHunterSegmentRouteImport } from './routes/api.hunter.segment'
 import { Route as QuestAdminIndexRouteImport } from './routes/quest.admin.index'
 import { Route as QuestAdminAfterRouteImport } from './routes/quest.admin.after'
@@ -448,6 +449,11 @@ const ApiHunterReadRoute = ApiHunterReadRouteImport.update({
   path: '/api/hunter/read',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHunterReplyWatcherRoute = ApiHunterReplyWatcherRouteImport.update({
+  id: '/api/hunter/reply-watcher',
+  path: '/api/hunter/reply-watcher',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiHunterSegmentRoute = ApiHunterSegmentRouteImport.update({
   id: '/api/hunter/segment',
   path: '/api/hunter/segment',
@@ -580,6 +586,7 @@ export interface FileRoutesByFullPath {
   '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
+  '/api/hunter/reply-watcher': typeof ApiHunterReplyWatcherRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
@@ -658,6 +665,7 @@ export interface FileRoutesByTo {
   '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
+  '/api/hunter/reply-watcher': typeof ApiHunterReplyWatcherRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
@@ -744,6 +752,7 @@ export interface FileRoutesById {
   '/api/hunter/archer': typeof ApiHunterArcherRoute
   '/api/hunter/outreach': typeof ApiHunterOutreachRoute
   '/api/hunter/read': typeof ApiHunterReadRoute
+  '/api/hunter/reply-watcher': typeof ApiHunterReplyWatcherRoute
   '/api/hunter/segment': typeof ApiHunterSegmentRoute
   '/quest/admin/after': typeof QuestAdminAfterRoute
   '/quest/admin/broadcast': typeof QuestAdminBroadcastRoute
@@ -831,6 +840,7 @@ export interface FileRouteTypes {
     | '/api/hunter/archer'
     | '/api/hunter/outreach'
     | '/api/hunter/read'
+    | '/api/hunter/reply-watcher'
     | '/api/hunter/segment'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
@@ -909,6 +919,7 @@ export interface FileRouteTypes {
     | '/api/hunter/archer'
     | '/api/hunter/outreach'
     | '/api/hunter/read'
+    | '/api/hunter/reply-watcher'
     | '/api/hunter/segment'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
@@ -994,6 +1005,7 @@ export interface FileRouteTypes {
     | '/api/hunter/archer'
     | '/api/hunter/outreach'
     | '/api/hunter/read'
+    | '/api/hunter/reply-watcher'
     | '/api/hunter/segment'
     | '/quest/admin/after'
     | '/quest/admin/broadcast'
@@ -1048,6 +1060,7 @@ export interface RootRouteChildren {
   ApiHunterArcherRoute: typeof ApiHunterArcherRoute
   ApiHunterOutreachRoute: typeof ApiHunterOutreachRoute
   ApiHunterReadRoute: typeof ApiHunterReadRoute
+  ApiHunterReplyWatcherRoute: typeof ApiHunterReplyWatcherRoute
   ApiHunterSegmentRoute: typeof ApiHunterSegmentRoute
   ApiHunterStaffTestCardRoute: typeof ApiHunterStaffTestCardRoute
   ApiOauthGoogleCallbackRoute: typeof ApiOauthGoogleCallbackRoute
@@ -1553,6 +1566,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHunterReadRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/hunter/reply-watcher': {
+      id: '/api/hunter/reply-watcher'
+      path: '/api/hunter/reply-watcher'
+      fullPath: '/api/hunter/reply-watcher'
+      preLoaderRoute: typeof ApiHunterReplyWatcherRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/hunter/segment': {
       id: '/api/hunter/segment'
       path: '/api/hunter/segment'
@@ -1822,6 +1842,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHunterArcherRoute: ApiHunterArcherRoute,
   ApiHunterOutreachRoute: ApiHunterOutreachRoute,
   ApiHunterReadRoute: ApiHunterReadRoute,
+  ApiHunterReplyWatcherRoute: ApiHunterReplyWatcherRoute,
   ApiHunterSegmentRoute: ApiHunterSegmentRoute,
   ApiHunterStaffTestCardRoute: ApiHunterStaffTestCardRoute,
   ApiOauthGoogleCallbackRoute: ApiOauthGoogleCallbackRoute,

@@ -217,6 +217,33 @@ export type Company = {
   };
   fieldSources?: FieldSources;
   hook?: CardHook;
+  /**
+   * Reply Watcher log for this person.
+   * The same message id can be stored again when the type differs, or when an opt-out widens from this person to the company.
+   * Earlier events are left as stored. The route does not change consent, review, archive, drafts, segment, or cocoDraft.
+   */
+  replyWatch?: {
+    events: ReplyWatchEvent[];
+  };
+};
+
+/** One inbox event on a card. recordedAt is set by the server when the event is first stored. */
+export type ReplyWatchEvent = {
+  type: "reply" | "opt-out" | "bounce";
+  at: string;
+  messageId: string;
+  recordedAt?: string;
+  /** The caller's time string when it was missing, not ISO, or not the stored instant. */
+  rawAt?: string;
+  /** Set only when this opt-out asked to stop the whole company. */
+  removeCompany?: boolean;
+  mailbox?: string;
+  threadId?: string;
+  /** The phrase quoted from the message, or "human read". */
+  evidence?: string;
+  bounceKind?: "hard" | "soft";
+  bounceCode?: string;
+  writer?: string;
 };
 
 export type FieldSource = {

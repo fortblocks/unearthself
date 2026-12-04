@@ -707,7 +707,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     await storeGrant(redis, new Date(GRANTED).toISOString());
     const [blocked, open] = await readyCards(redis, [
       { id: "gate-blocked", org: "Blocked Gate" },
-      { id: "gate-open", org: "Open Gate" },
+      { id: "gate-open", org: "Open Gate", email: "bea@gate-open.example" },
     ]);
     assert.ok(blocked && open);
     const entry = makeDncEntry({
