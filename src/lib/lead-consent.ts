@@ -13,10 +13,11 @@
  *
  * A do-not-contact hit is still refused as do-not-contact. This check runs beside that one.
  * checkedOn is an ISO 8601 calendar date, YYYY-MM-DD. A timestamp is not a date.
+ * On a Canadian card, checkedOn after today in Edmonton is refused.
  */
 
 import { companyCountry, type PhaseOneCountry } from "../data/hunter-profile.ts";
-import type { LeadConsent } from "./lead-score.ts";
+import { edmontonToday, type LeadConsent } from "./lead-score.ts";
 
 export const CONSENT_UNKNOWN_COUNTRY = "The card's country is unknown.";
 export const CONSENT_OUTSIDE_COUNTRY = "This card is outside Canada and the United States.";
@@ -316,6 +317,7 @@ function readCanadaConsent(row: Record<string, unknown>): ConsentWrite {
   if (!emailSource) return { ok: false, field: "emailSource" };
   const checkedOn = isoDate(row.checkedOn);
   if (!checkedOn) return { ok: false, field: "checkedOn" };
+  if (checkedOn > edmontonToday()) return { ok: false, field: "checkedOn" };
   const noUnsolicitedStatement = yesNo(row.noUnsolicitedStatement);
   if (!noUnsolicitedStatement) return { ok: false, field: "noUnsolicitedStatement" };
   const roleFit = roleFitLine(row.roleFit);
@@ -336,7 +338,8 @@ function readUnitedStatesConsent(row: Record<string, unknown>): ConsentWrite {
 
 /**
  * Archer consent body. The country must be the card's country.
- * A Canadian emailSource is the literal "Apollo" or an https page. checkedOn must be a real YYYY-MM-DD.
+ * A Canadian emailSource is the literal "Apollo" or an https page.
+ * checkedOn must be a real YYYY-MM-DD, and not after today in Edmonton.
  * An unknown country, or any other country, is rejected.
  */
 export function readConsentWrite(company: ConsentCard, value: unknown): ConsentWrite {

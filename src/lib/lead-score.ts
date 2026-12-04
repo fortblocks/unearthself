@@ -63,6 +63,7 @@ export type ConsentYesNo = "yes" | "no";
 /**
  * One earlier consent record kept on the card.
  * Legal fields stay as they are. This is not a per-field writer or time.
+ * History is append-only and unbounded. No path caps or trims it.
  */
 export type ConsentHistoryEntry = {
   country: "Canada" | "United States";
@@ -83,7 +84,8 @@ export type ConsentHistoryEntry = {
  * checkedOn is the ISO date the source was checked.
  * noUnsolicitedStatement is yes only when the source shows no "no unsolicited email" statement.
  * roleFit is one line on why the role fits.
- * recordedAt, writer, and history are set by a staff save. Archer's records omit them.
+ * recordedAt and writer are set by a stamped consent write (staff or Archer).
+ * history is append-only and unbounded. No path caps or trims it.
  */
 export type CanadaConsent = {
   country: "Canada";
@@ -97,7 +99,7 @@ export type CanadaConsent = {
   recordedAt?: string;
   /** Signed-in staff identity. "staff" when that session has no email. */
   writer?: string;
-  /** Prior records, oldest first. Absent until a later save replaces one. */
+  /** Prior records, oldest first. Append-only and unbounded. No path caps or trims this list. */
   history?: ConsentHistoryEntry[];
 };
 
@@ -109,7 +111,7 @@ export type UnitedStatesConsent = {
   recordedAt?: string;
   /** Signed-in staff identity. "staff" when that session has no email. */
   writer?: string;
-  /** Prior records, oldest first. Absent until a later save replaces one. */
+  /** Prior records, oldest first. Append-only and unbounded. No path caps or trims this list. */
   history?: ConsentHistoryEntry[];
 };
 
@@ -225,7 +227,8 @@ export type Company = {
    * Canada holds the email source (Apollo, or an https page), the date checked, the unsolicited-statement answer, and the role line.
    * A record that still has publishedEmailUrl is read as that email source.
    * The United States holds the state. The shape follows the card's country.
-   * A staff save may also set recordedAt, writer, and history. Those are not per-field stamps.
+   * A stamped save may also set recordedAt, writer, and history. Those are not per-field stamps.
+   * history is append-only and unbounded. No path caps or trims it.
    */
   consent?: LeadConsent;
   emailMx?: boolean;

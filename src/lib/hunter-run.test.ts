@@ -896,7 +896,7 @@ test("a run clock that is already out leaves a stored false mailbox for the next
   }
 });
 
-test("the MX recheck keeps a stored consent record missing from its snapshot and still accepts an incoming one", async () => {
+test("the MX recheck keeps a consent record stored while it was checking and does not take one from its snapshot", async () => {
   const redis = memoryRedis();
   const previousFetch = globalThis.fetch;
   const storedConsent = {
@@ -934,7 +934,7 @@ test("the MX recheck keeps a stored consent record missing from its snapshot and
     const replacedBook = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     const replaced = replacedBook?.companies.find((company) => company.id === "C-held");
     assert.equal(replaced?.emailMx, true);
-    assert.deepEqual(replaced?.consent, incomingConsent);
+    assert.deepEqual(replaced?.consent, storedConsent);
   } finally {
     await restore(previousFetch, {});
   }

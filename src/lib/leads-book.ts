@@ -5,7 +5,7 @@
  * Secrets stay in the environment. Nothing here is a credential.
  */
 
-import { edmontonToday, type Company } from "./lead-score.ts";
+import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
 import {
   DRAFT_REVISION,
   LEADS_KEY,
@@ -172,8 +172,10 @@ function wait(ms: number) {
  * Union by card id. Cards only in `current` stay (a concurrent writer added them).
  * Cards in `removeIds` or already tombstoned stay out, even if `desired` still has them.
  * An archive stamp on `current` stays unless this write is allowed to release it.
- * A consent record on `current` stays when the incoming card has none.
- * An incoming card that carries a consent record still replaces the stored one.
+ * Consent on an existing card stays, including when the incoming consent is missing,
+ * older, or a shorter history. This merge never replaces consent wholesale and never
+ * shortens history. Only writeStampedCardConsent may change a stored consent.
+ * A new card drops client-supplied history, recordedAt, and writer.
  */
 export function mergeSavedCompanies(
   current: readonly Company[],
@@ -199,7 +201,7 @@ export function mergeSavedCompanies(
   };
   for (const company of desired) {
     if (currentById.has(company.id)) continue;
-    push(company);
+    push(consentWithoutClientStamp(company));
   }
   for (const company of current) {
     const incoming = desiredById.get(company.id);
@@ -209,8 +211,7 @@ export function mergeSavedCompanies(
     }
     const storedStamp = archiveStamp(company);
     const incomingStamp = archiveStamp(incoming);
-    const next =
-      incoming.consent == null && company.consent != null ? { ...incoming, consent: company.consent } : incoming;
+    const next = consentFromStored(incoming, company);
     if (storedStamp && !incomingStamp && !release.has(company.id)) {
       push({ ...next, review: company.review, archivedOn: company.archivedOn });
       continue;
@@ -359,16 +360,38 @@ export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): 
   }
 }
 
+/** Drops history, recordedAt, and writer. A client cannot forge a stamp or a history. */
+export function consentWithoutClientStamp(company: Company): Company {
+  if (!company.consent) return company;
+  const next: LeadConsent = { ...company.consent };
+  delete next.history;
+  delete next.recordedAt;
+  delete next.writer;
+  return { ...company, consent: next };
+}
+
+/** An existing card keeps the consent already stored. Incoming consent is not applied. */
+function consentFromStored(incoming: Company, stored: Company): Company {
+  if (stored.consent == null) {
+    if (incoming.consent == null) return incoming;
+    const cleared = { ...incoming };
+    delete cleared.consent;
+    return cleared;
+  }
+  return { ...incoming, consent: stored.consent };
+}
+
 /** replaceLeadsCompanies writes the submitted list through this. Staff auth stays on the server function. */
 export async function replaceLeadsCompaniesBook(companies: Company[], draftRevision?: number): Promise<LeadsBook> {
   const loaded = await loadBook();
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
+  const submittedCompanies = companies.map(consentWithoutClientStamp);
   const next: LeadsBook = {
     ...loaded.book,
-    companies,
+    companies: submittedCompanies,
     draftRevision: draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
   };
-  const submitted = new Set(companies.map((company) => company.id));
+  const submitted = new Set(submittedCompanies.map((company) => company.id));
   const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
   return (await saveBook(next, { removeIds })).book;
 }
@@ -377,7 +400,20 @@ export async function replaceLeadsCompaniesBook(companies: Company[], draftRevis
 export async function saveLeadsCompanyBook(company: Company, draftRevision?: number): Promise<LeadsBook> {
   const loaded = await loadBook();
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
-  const next = upsertCompany(loaded.book, company);
+  const next = upsertCompany(loaded.book, consentWithoutClientStamp(company));
   if (draftRevision === DRAFT_REVISION) next.draftRevision = DRAFT_REVISION;
   return (await saveBook(next)).book;
+}
+
+/**
+ * importLeadsCompanies writes only when the book is empty.
+ * Client history, recordedAt, and writer are ignored. An existing book is left as stored.
+ */
+export async function importLeadsCompaniesBook(companies: Company[]): Promise<LeadsBook> {
+  const loaded = await loadBook();
+  if (loaded.storage !== "redis") throw new Error("Redis is not configured");
+  if (loaded.book.companies.length > 0) return loaded.book;
+  const next: LeadsBook = { ...loaded.book, companies: companies.map(consentWithoutClientStamp) };
+  await saveBook(next);
+  return next;
 }

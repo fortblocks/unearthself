@@ -50,6 +50,7 @@ import {
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
 import { readConsentWrite } from "./lead-consent.ts";
+import { CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
 import type { CardHook, Company, DatedSignal, PackMeta, SignalKind } from "./lead-score.ts";
@@ -280,10 +281,17 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
       if (row.noFact != null || row.hook != null || row.signals != null || row.facts != null) {
         return finish(400, { error: "invalid", field: "consent" });
       }
-      const written = readConsentWrite(company, row.consent);
-      if (!written.ok) return finish(400, { error: "invalid", field: written.field });
-      const next = { ...company, consent: written.consent };
-      await saveBook({ ...loaded.book, companies: loaded.book.companies.map((item) => (item.id === cardId ? next : item)) });
+      const written = await writeStampedCardConsent({
+        cardId,
+        writer: "archer",
+        expectedRecordedAt: null,
+        consentFor: (stored) => readConsentWrite(stored, row.consent),
+      });
+      if (!written.ok) {
+        if ("field" in written) return finish(400, { error: "invalid", field: written.field });
+        if ("error" in written && written.error === CONSENT_UNKNOWN_CARD) return finish(404, { error: "unknown-card" });
+        return finish(503, { error: "Unavailable", retryable: true });
+      }
       return finish(200, { ok: true, cardId, consent: written.consent });
     }
     if (row.noFact === true) {

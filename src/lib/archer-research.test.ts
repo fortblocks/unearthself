@@ -769,6 +769,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     await rejected("consent-ca", { ...canada, publishedEmailUrl: "https://northwind.example/legacy" }, "publishedEmailUrl");
     await rejected("consent-ca", { ...canada, checkedOn: "2026-11-31" }, "checkedOn");
     await rejected("consent-ca", { ...canada, checkedOn: "2026-12-01T00:00:00Z" }, "checkedOn");
+    await rejected("consent-ca", { ...canada, checkedOn: "2099-01-01" }, "checkedOn");
     await rejected("consent-ca", { ...canada, noUnsolicitedStatement: true }, "noUnsolicitedStatement");
     await rejected("consent-ca", { ...canada, roleFit: "no" }, "roleFit");
     await rejected("consent-ca", { ...canada, roleFit: "People Lead\nbooks offsites." }, "roleFit");
@@ -791,31 +792,65 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(savedNo.consent?.noUnsolicitedStatement, "no");
     const posted = await post("consent-ca", { ...canada, noUnsolicitedStatement: " Yes " }, ARCHER_TOKEN);
     assert.equal(posted.status, 200);
-    const saved = (await posted.json()) as { ok?: boolean; consent?: typeof canada };
+    const saved = (await posted.json()) as {
+      ok?: boolean;
+      consent?: typeof canada & {
+        writer?: string;
+        recordedAt?: string;
+        history?: Array<{ noUnsolicitedStatement?: string; writer?: string }>;
+      };
+    };
     assert.equal(saved.ok, true);
-    assert.deepEqual(saved.consent, canada);
+    assert.equal(saved.consent?.writer, "archer");
+    assert.match(saved.consent?.recordedAt ?? "", /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(saved.consent?.history?.length, 1);
+    assert.equal(saved.consent?.history?.[0]?.noUnsolicitedStatement, "no");
+    assert.equal(saved.consent?.history?.[0]?.writer, "archer");
+    const { writer: _writer, recordedAt: _recordedAt, history: _history, ...savedLegal } = saved.consent ?? {};
+    assert.deepEqual(savedLegal, canada);
     const us = await post("consent-us", { country: "United States", state: "co" }, ARCHER_TOKEN);
     assert.equal(us.status, 200);
-    const usBody = (await us.json()) as { consent?: { country?: string; state?: string } };
-    assert.deepEqual(usBody.consent, { country: "United States", state: "Colorado" });
+    const usBody = (await us.json()) as {
+      consent?: { country?: string; state?: string; writer?: string; recordedAt?: string; history?: unknown };
+    };
+    assert.equal(usBody.consent?.writer, "archer");
+    assert.match(usBody.consent?.recordedAt ?? "", /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(usBody.consent?.history, undefined);
+    assert.deepEqual(
+      { country: usBody.consent?.country, state: usBody.consent?.state },
+      { country: "United States", state: "Colorado" },
+    );
     assert.deepEqual(calls, []);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     const storedCa = book?.companies.find((item) => item.id === "consent-ca");
     const storedUs = book?.companies.find((item) => item.id === "consent-us");
     const storedTest = book?.companies.find((item) => item.id === "consent-test");
-    assert.deepEqual(storedCa?.consent, canada);
+    assert.equal(storedCa?.consent?.writer, "archer");
+    assert.equal(storedCa?.consent?.history?.length, 1);
+    assert.equal(storedCa?.consent?.history?.[0]?.noUnsolicitedStatement, "no");
     assert.equal(storedCa?.cocoDraft, undefined);
     assert.equal(storedCa?.hook, undefined);
-    assert.deepEqual(storedUs?.consent, { country: "United States", state: "Colorado" });
+    assert.equal(storedUs?.consent?.writer, "archer");
+    assert.equal(storedUs?.consent?.history, undefined);
+    assert.equal(storedUs?.consent?.country === "United States" ? storedUs.consent.state : "", "Colorado");
     assert.equal(storedTest?.consent, undefined);
     assert.equal(JSON.stringify(saved).includes(ARCHER_TOKEN), false);
     const apolloPosted = await post("consent-ca", { ...apollo, emailSource: " Apollo " }, ARCHER_TOKEN);
     assert.equal(apolloPosted.status, 200);
-    const apolloSaved = (await apolloPosted.json()) as { ok?: boolean; consent?: typeof apollo };
+    const apolloSaved = (await apolloPosted.json()) as {
+      ok?: boolean;
+      consent?: typeof apollo & { writer?: string; history?: Array<{ emailSource?: string; noUnsolicitedStatement?: string }> };
+    };
     assert.equal(apolloSaved.ok, true);
-    assert.deepEqual(apolloSaved.consent, apollo);
+    assert.equal(apolloSaved.consent?.writer, "archer");
+    assert.equal(apolloSaved.consent?.emailSource, "Apollo");
+    assert.equal(apolloSaved.consent?.history?.length, 2);
+    assert.equal(apolloSaved.consent?.history?.[0]?.noUnsolicitedStatement, "no");
+    assert.equal(apolloSaved.consent?.history?.[1]?.emailSource, "https://northwind.example/team");
     const afterApollo = await redis.get<{ companies: Company[] }>(LEADS_KEY);
-    assert.deepEqual(afterApollo?.companies.find((item) => item.id === "consent-ca")?.consent, apollo);
+    const storedApollo = afterApollo?.companies.find((item) => item.id === "consent-ca")?.consent;
+    assert.equal(storedApollo?.history?.length, 2);
+    assert.equal(storedApollo?.country === "Canada" ? storedApollo.emailSource : "", "Apollo");
     assert.deepEqual(calls, []);
   });
 });

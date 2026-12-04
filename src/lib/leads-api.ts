@@ -11,6 +11,7 @@ import type { Company } from "@/lib/lead-score";
 export type SaveLeadConsentResult =
   | { ok: true; book: LeadsBook }
   | { ok: false; field: string }
+  | { ok: false; reason: "changed, reload" }
   | { ok: false; error: string };
 
 export type LeadsLoad =
@@ -43,14 +44,9 @@ export const importLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[] }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
-    const { loadBook, saveBook } = await import("@/lib/leads-book");
+    const { importLeadsCompaniesBook } = await import("@/lib/leads-book");
     await requireStaffSession();
-    const loaded = await loadBook();
-    if (loaded.storage !== "redis") throw new Error("Redis is not configured");
-    if (loaded.book.companies.length > 0) return loaded.book;
-    const next: LeadsBook = { ...loaded.book, companies: data.companies };
-    await saveBook(next);
-    return next;
+    return importLeadsCompaniesBook(data.companies);
   });
 
 export const setLeadsMorningCount = createServerFn({ method: "POST" })

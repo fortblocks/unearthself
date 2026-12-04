@@ -3,27 +3,24 @@
  * Loaded only inside the desk server function. The drawer is a separate change.
  *
  * Validation is readConsentWrite. Country is the card's country, from place and city.
- * recordedAt and writer are set here. A previous record is appended on history.
+ * The client's recordedAt is the version they last saw, not the stored stamp.
+ * recordedAt and writer are set inside the book lock from the server clock and the staff session.
+ * History is built from the card re-read under that lock. It is append-only and unbounded.
  * That is the whole record, not a per-field writer or time. Field split stays CO-1.
  */
 
 import { companyCountry } from "../data/hunter-profile.ts";
 import type { SaveLeadConsentResult } from "./leads-api.ts";
 import { readConsentWrite } from "./lead-consent.ts";
-import { loadBook, saveBook, upsertCompany } from "./leads-book.ts";
-import {
-  edmontonToday,
-  type Company,
-  type ConsentHistoryEntry,
-  type LeadConsent,
-} from "./lead-score.ts";
+import { CONSENT_NOT_SAVED, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
+import { getRedisClient } from "./leads-book.ts";
+import type { Company } from "./lead-score.ts";
 import { requireStaffSession } from "./staff-session.ts";
 
 export type { SaveLeadConsentResult };
 
 const UNAUTHORIZED = "Unauthorized";
 const NO_REDIS = "Redis is not configured. The consent record was not saved.";
-const UNKNOWN_CARD = "Unknown card.";
 const SAVE_FAILED = "Could not save the consent record.";
 
 /** The client cannot set these. A round-trip of a stored record must not fail on them. */
@@ -44,25 +41,35 @@ export async function saveLeadConsentRecord(input: {
   }
 
   try {
-    const loaded = await loadBook();
-    if (loaded.storage !== "redis") return { ok: false, error: NO_REDIS };
+    const redis = await getRedisClient();
+    if (!redis) return { ok: false, error: NO_REDIS };
     const cardId = input.cardId.trim();
-    const company = loaded.book.companies.find((item) => item.id === cardId);
-    if (!company) return { ok: false, error: UNKNOWN_CARD };
-
-    const written = readConsentWrite(company, consentBody(company, input.consent));
-    if (!written.ok) return { ok: false, field: written.field };
-    // readConsentWrite accepts any real YYYY-MM-DD. A desk save also refuses a date after today in Edmonton.
-    if (written.consent.country === "Canada" && written.consent.checkedOn > edmontonToday()) {
-      return { ok: false, field: "checkedOn" };
+    const expectedRecordedAt = seenRecordedAt(input.consent);
+    const saved = await writeStampedCardConsent({
+      cardId,
+      writer,
+      expectedRecordedAt,
+      consentFor: (company) => readConsentWrite(company, consentBody(company, input.consent)),
+    });
+    if (!saved.ok) {
+      if ("field" in saved) return { ok: false, field: saved.field };
+      if ("reason" in saved) return { ok: false, reason: saved.reason };
+      if (saved.error === CONSENT_UNKNOWN_CARD || saved.error === CONSENT_NOT_SAVED) {
+        return { ok: false, error: saved.error };
+      }
+      return { ok: false, error: SAVE_FAILED };
     }
-
-    const consent = stampConsent(written.consent, company.consent, new Date().toISOString(), writer);
-    const saved = await saveBook(upsertCompany(loaded.book, { ...company, consent }));
     return { ok: true, book: saved.book };
   } catch {
     return { ok: false, error: SAVE_FAILED };
   }
+}
+
+/** The recordedAt the desk last saw. Empty means the card had no stamped record. */
+function seenRecordedAt(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const recordedAt = (value as { recordedAt?: unknown }).recordedAt;
+  return typeof recordedAt === "string" ? recordedAt : "";
 }
 
 function consentBody(company: Pick<Company, "place" | "city">, value: unknown): unknown {
@@ -74,46 +81,4 @@ function consentBody(company: Pick<Company, "place" | "city">, value: unknown): 
   }
   row.country = companyCountry({ place: company.place, city: company.city });
   return row;
-}
-
-function priorEntries(consent: LeadConsent | undefined): ConsentHistoryEntry[] {
-  const history = consent?.history;
-  if (!Array.isArray(history)) return [];
-  return history.filter((entry): entry is ConsentHistoryEntry => {
-    if (!entry || typeof entry !== "object") return false;
-    return entry.country === "Canada" || entry.country === "United States";
-  });
-}
-
-function historySnapshot(consent: LeadConsent): ConsentHistoryEntry {
-  if (consent.country === "Canada") {
-    const entry: ConsentHistoryEntry = {
-      country: "Canada",
-      checkedOn: consent.checkedOn,
-      noUnsolicitedStatement: consent.noUnsolicitedStatement,
-      roleFit: consent.roleFit,
-    };
-    if (consent.emailSource) entry.emailSource = consent.emailSource;
-    if (consent.publishedEmailUrl) entry.publishedEmailUrl = consent.publishedEmailUrl;
-    if (consent.recordedAt) entry.recordedAt = consent.recordedAt;
-    if (consent.writer) entry.writer = consent.writer;
-    return entry;
-  }
-  const entry: ConsentHistoryEntry = { country: "United States", state: consent.state };
-  if (consent.recordedAt) entry.recordedAt = consent.recordedAt;
-  if (consent.writer) entry.writer = consent.writer;
-  return entry;
-}
-
-function stampConsent(next: LeadConsent, previous: LeadConsent | undefined, recordedAt: string, writer: string): LeadConsent {
-  const history = priorEntries(previous);
-  if (previous) history.push(historySnapshot(previous));
-  if (next.country === "Canada") {
-    const canada: LeadConsent = { ...next, recordedAt, writer };
-    if (history.length > 0) canada.history = history;
-    return canada;
-  }
-  const united: LeadConsent = { ...next, recordedAt, writer };
-  if (history.length > 0) united.history = history;
-  return united;
 }
