@@ -8,7 +8,7 @@
 import { HUNTER_DAILY_CARD_TARGET, countryHoldReason } from "../data/hunter-profile.ts";
 import { countApolloUnverified } from "./apollo-unverified.ts";
 import { archerWebhookConfigured, wakeArcherResearch } from "./archer-wake.ts";
-import { cocoLetter, isSourcedFact, letterSpecifics, NEEDS_RESEARCH_REASON, noHookLetter, noHookLetterReference } from "./coco-letter.ts";
+import { cocoLetter, isSourcedFact, letterVoiceReference, NEEDS_RESEARCH_REASON, noHookLetter, noHookLetterReference } from "./coco-letter.ts";
 import { noHookSlotFilled } from "./coco-no-hook.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { isContactReady } from "./hunter-cap.ts";
@@ -200,7 +200,7 @@ function uniqueById(companies: readonly Company[]) {
 
 function voiceCheckedLetter(company: Company, letter: { subject: string; body: string } | null) {
   if (!letter) return null;
-  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
+  if (!humanizerCheck(letter.subject, letter.body, letterVoiceReference(company)).pass) return null;
   return letter;
 }
 

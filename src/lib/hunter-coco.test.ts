@@ -1098,7 +1098,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(chosen.length, 1);
     assert.equal(letter.body.includes(COCO_INTRO), true);
     assert.equal(letter.subject, cocoLetterSubject("Northwind Example"));
-    assert.equal(letter.body.includes("The about page names a leadership offsite."), true);
+    assert.equal(letter.body.includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     assert.equal(letter.body.includes("Research card"), false);
     assert.equal(letter.body.includes("Hunter"), false);
     assert.equal(letter.body.includes("Play, Adaptability, Connection and Experience"), true);
@@ -1113,7 +1113,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
     assert.equal(draftRejectionCheck(letter.subject, letter.body, card.org), null);
     assert.equal(draftLeaksInternal(letter.body, card.org), false);
     assert.equal(humanizerCheck(letter.subject, letter.body).pass, false);
-    assert.equal(humanizerCheck(letter.subject, letter.body, letterSpecifics(card)).pass, true);
+    assert.equal(humanizerCheck(letter.subject, letter.body, letterVoiceReference(card)).pass, true);
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     const stored = `${letter.body}\n\n${unsubscribeBlock(link)}`;
@@ -1343,7 +1343,7 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
       }),
     );
     assert.ok(fromSignal);
-    assert.equal(fromSignal.body.includes("The news post says the leadership team booked a retreat"), true);
+    assert.equal(fromSignal.body.includes("I saw on Northwind Example's news page that the leadership team booked a retreat. It's why I'm writing."), true);
     assert.equal(fromSignal.body.includes("Research card"), false);
   });
 
@@ -1535,7 +1535,7 @@ Christopher`;
       drafts?: { "1"?: { body?: string; humanizerPass?: boolean } };
     };
     assert.equal(stored.drafts?.["1"]?.humanizerPass, true);
-    assert.equal((stored.drafts?.["1"]?.body ?? "").includes(hook.replace(/\.$/, "")), true);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     assert.equal(book?.companies[0]?.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(card), false);
@@ -1714,7 +1714,7 @@ Christopher`;
       assert.ok(letter, why);
       assert.equal(draftLeaksInternal(letter.body, "Hunter Engineering"), false, why);
       assert.equal(letter.body.includes("Research card"), false, why);
-      assert.equal(letter.body.includes(hook.text), true, why);
+      assert.equal(letter.body.includes("I saw on Hunter Engineering's about page that you run a leadership offsite. It's why I'm writing."), true, why);
       assert.equal(/Nightly ingest|Public pages show|from Hunter/.test(letter.body), false, why);
     }
     assert.equal(hunterCardWhy(["Distributed or high-performing team"]).includes("Research card"), false);
@@ -1799,11 +1799,11 @@ Christopher`;
 
 I'm Christopher, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
-I saw that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.
+I saw on GAM Tech's about page that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer. It's why I'm writing.
 
 Your team would be out in the coulees, among the hoodoos, instead of sitting in a meeting room. It's a much easier place to have a proper conversation.
 
-The days follow PACE, a retreat concept we built around Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. It makes for good team building, and for knowing yourself a little better. The evenings end at Basecamp, our retreat centre in downtown Drumheller.
+The days follow PACE, a retreat concept we built around Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. PACE makes for good team building, and for knowing yourself a little better. The evenings end at Basecamp, our retreat centre in downtown Drumheller.
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
@@ -1820,7 +1820,7 @@ Christopher
     const link = unsubscribeUrl(card.id);
     assert.ok(link);
     const stored = `${letter.body}\n\n${unsubscribeBlock(link)}`;
-    const voice = humanizerCheck(letter.subject, stored, letterSpecifics(card));
+    const voice = humanizerCheck(letter.subject, stored, letterVoiceReference(card));
     assert.deepEqual(voice.notes, []);
     assert.equal(voice.pass, true);
     assert.deepEqual(draftProblems(stored), []);
@@ -1842,7 +1842,8 @@ Christopher
     const draft = cocoLetter(sourced);
     assert.ok(draft);
     assert.equal(draft.body.includes(`${fact}.`), true);
-    assert.equal(draft.body.includes("staff welfare"), true);
+    assert.equal(draft.body.includes("That tells me"), false);
+    assert.equal(draft.body.includes("It makes"), false);
     assert.equal(draft.body.split("why I'm writing").length - 1, 1);
     assert.equal(draft.body.includes("Mars"), false);
     assert.equal(humanizerCheck(draft.subject, draft.body, letterSpecifics(sourced)).pass, true);
@@ -1867,6 +1868,94 @@ Christopher
     );
   });
 
+  test("a hooked paragraph names the page and does not use the old bridge", () => {
+    const sources = [
+      {
+        org: "Example Co",
+        url: "https://example.co/about",
+        kind: "offsite",
+        text: "The about page names a leadership offsite.",
+        paragraph: "I saw on Example Co's about page that you run a leadership offsite. It's why I'm writing.",
+      },
+      {
+        org: "Example Co",
+        url: "https://example.co/news",
+        kind: "news",
+        text: "The news post says the leadership team booked a retreat.",
+        paragraph: "I saw on Example Co's news page that the leadership team booked a retreat. It's why I'm writing.",
+      },
+      {
+        org: "Example Co",
+        url: "https://example.co/careers",
+        kind: "hiring",
+        text: "The careers page names three open roles.",
+        paragraph: "I saw on Example Co's careers page that you have three open roles. It's why I'm writing.",
+      },
+      {
+        org: "Example Co",
+        url: "https://example.co/blog/team",
+        kind: "note",
+        text: "The blog post says the team spent a week together.",
+        paragraph: "I saw on Example Co's blog that the team spent a week together. It's why I'm writing.",
+      },
+      {
+        org: "Northwind",
+        url: "https://northwind.example/",
+        kind: "office",
+        text: "Opened a second office in Calgary.",
+        paragraph: "I saw on Northwind's website that you opened a second office in Calgary. It's why I'm writing.",
+      },
+    ];
+    for (const source of sources) {
+      const card = company({
+        id: source.url,
+        org: source.org,
+        buyerName: "Ada North",
+        why: "A public page.",
+        hook: { text: source.text, sourceUrl: source.url, sourceDate: "2026-11-01", kind: source.kind },
+        signals: [],
+      });
+      const letter = cocoLetter(card);
+      assert.ok(letter, source.url);
+      assert.equal(letter.body.includes(COCO_INTRO), true, source.url);
+      assert.equal(letter.body.includes(source.paragraph), true, source.url);
+      assert.equal(letter.body.includes("That tells me"), false, source.url);
+      assert.equal(letter.body.includes("It matters to us too"), false, source.url);
+      assert.equal(letter.body.includes("It makes"), false, source.url);
+      assert.equal(
+        letter.body.includes("PACE makes for good team building, and for knowing yourself a little better."),
+        true,
+        source.url,
+      );
+      const words = wordCount(letterForWordCount(letter.body));
+      assert.ok(words >= 120 && words <= 180, `${source.url} is ${words} words`);
+      assert.equal(humanizerCheck(letter.subject, letter.body, letterVoiceReference(card)).pass, true, source.url);
+      assert.equal(NO_HOOK_TEMPLATE.includes(source.paragraph), false);
+    }
+    const signal = cocoLetter(
+      company({
+        id: "signal-careers",
+        org: "Example Co",
+        buyerName: "",
+        hook: undefined,
+        signals: [
+          {
+            id: "jobs",
+            kind: "hiring",
+            date: "2026-11-01",
+            sourceUrl: "https://example.co/jobs",
+            note: "The careers page names a people lead.",
+          },
+        ],
+      }),
+    );
+    assert.ok(signal);
+    assert.equal(
+      signal.body.includes("I saw on Example Co's careers page that you have a people lead. It's why I'm writing."),
+      true,
+    );
+  });
+
   test("a first window, Spring 2027, or the banned bridge cannot be approved", () => {
     const hook = "I saw that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.";
     const card = company({
@@ -1878,7 +1967,7 @@ Christopher
     });
     const letter = cocoLetter(card);
     assert.ok(letter);
-    const specifics = letterSpecifics(card);
+    const specifics = letterVoiceReference(card);
     const optional = letter.body.replace("We're taking bookings for 2027 now. ", "");
     assert.equal(humanizerCheck(letter.subject, optional, specifics).pass, true);
     const spring = humanizerCheck(
@@ -2013,10 +2102,10 @@ Christopher
     const letter = cocoLetter(card);
     assert.ok(letter);
     assert.equal(isSourcedFact(card), true);
-    assert.equal(letter.body.includes(hook.text), true);
-    assert.equal(letter.body.includes(snippet), true);
-    assert.equal(letter.body.includes("software"), true);
-    assert.equal(letter.body.includes("Edmonton, Alberta"), true);
+    assert.equal(letter.body.includes("I saw on GAM Tech's about page that you have a week away for the whole team. It's why I'm writing."), true);
+    assert.equal(letter.body.includes(snippet), false);
+    assert.equal(letter.body.includes("That tells me"), false);
+    assert.equal(letter.body.includes("Edmonton, Alberta"), false);
     assert.equal(letter.body.includes(planted), false);
     assert.equal(letter.body.includes("Mars"), false);
     assert.equal(letter.body.includes("penguin"), false);
@@ -2024,7 +2113,7 @@ Christopher
     assert.equal(letter.body.includes("Hunter"), false);
     assert.equal(letter.body.includes("Coco"), false);
     assert.equal(letter.body.includes("\u2014"), false);
-    assert.equal(humanizerCheck(letter.subject, letter.body, letterSpecifics(card)).pass, true);
+    assert.equal(humanizerCheck(letter.subject, letter.body, letterVoiceReference(card)).pass, true);
     assert.equal(draftRejectionCheck(letter.subject, letter.body, card.org), null);
     const banned = [
       "That's what made me think your team might enjoy what we do",
@@ -2141,8 +2230,8 @@ Christopher
     assert.equal(cardHasNothingSourced(sourced), false);
     const approved = approvableLetter(sourced);
     assert.ok(approved);
-    assert.equal(approved.body.includes(hook.text.replace(/\.$/, "")), true);
-    assert.equal(approved.body.includes(description), true);
+    assert.equal(approved.body.includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
+    assert.equal(approved.body.includes(description), false);
     const letterSource = readFileSync(new URL("./coco-letter.ts", import.meta.url), "utf8");
     const predraftSource = readFileSync(new URL("./coco-predraft.ts", import.meta.url), "utf8");
     const cleanupSource = readFileSync(new URL("./hunter-outreach.ts", import.meta.url), "utf8");
@@ -2226,7 +2315,7 @@ Christopher
     const keptRecord = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.sourced ?? "{}") as {
       drafts?: { "1"?: { body?: string } };
     };
-    assert.equal((keptRecord.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
+    assert.equal((keptRecord.drafts?.["1"]?.body ?? "").includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
     assert.equal(after?.companies.find((item) => item.id === "C-1204")?.cocoDraft, "pending");
     assert.equal(after?.companies.find((item) => item.id === "sourced")?.cocoDraft, "checked");
@@ -2441,7 +2530,7 @@ Christopher
     assert.ok(hooked);
     assert.equal(hooked.subject, cocoLetterSubject("Northwind Example"));
     assert.equal(hooked.body.includes(COCO_INTRO), true);
-    assert.equal(hooked.body.includes("The about page names a leadership offsite."), true);
+    assert.equal(hooked.body.includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     assert.equal(hooked.body.includes("I came across"), false);
     const footer = ensureUnsubscribeLink(hi.body, "https://www.unearthself.xyz/u/sample").body;
     assert.equal(footer.startsWith(hi.body), true);
@@ -2562,7 +2651,7 @@ Christopher
     assert.ok(hooked);
     assert.equal(hooked.subject, "A different room for the GAM Tech team");
     assert.equal(hooked.body.includes(COCO_INTRO), true);
-    assert.equal(hooked.body.includes("The about page names a leadership offsite."), true);
+    assert.equal(hooked.body.includes("I saw on GAM Tech's about page that you run a leadership offsite. It's why I'm writing."), true);
     assert.equal(hooked.body.includes("I came across"), false);
     const poisoned = hooked.body.replace(
       "It's a much easier place to have a proper conversation.",
@@ -2912,7 +3001,7 @@ Christopher
     const replaced = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["no-hook-draft"] ?? "{}") as {
       drafts?: { "1"?: { body?: string; noHook?: boolean; humanizerPass?: boolean } };
     };
-    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
+    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(COCO_INTRO), true);
     assert.equal((replaced.drafts?.["1"]?.body ?? "").includes("Org slot:"), false);
     assert.equal(replaced.drafts?.["1"]?.noHook, undefined);
@@ -2994,7 +3083,7 @@ Christopher
     assert.equal(isSourcedFact(card), true);
     const reference = letterVoiceReference(card);
     const hookText = "hookText" in reference ? reference.hookText : "";
-    assert.equal(hookText, "The about page names a leadership offsite");
+    assert.equal(hookText, "I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing.");
     const draft = cocoLetter(card);
     assert.ok(draft);
     assert.equal(draft.body.includes(hookText), true);
@@ -3091,7 +3180,7 @@ Christopher
     assert.equal(approved.ok, true);
     assert.equal(isSourcedFact(hooked), true);
     const hookedReference = letterVoiceReference(hooked);
-    assert.equal("hookText" in hookedReference ? hookedReference.hookText : "", "The about page names a leadership offsite");
+    assert.equal("hookText" in hookedReference ? hookedReference.hookText : "", "I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing.");
   });
 
   test("an unflagged no-hook draft passes, a replaced one passes, and a hookless letter fails", async () => {
@@ -3178,12 +3267,12 @@ Christopher
     };
     assert.equal(replaced.drafts?.["1"]?.noHook, undefined);
     assert.equal(replaced.drafts?.["1"]?.humanizerPass, true);
-    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes(hook.text.replace(/\.$/, "")), true);
+    assert.equal((replaced.drafts?.["1"]?.body ?? "").includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     const view = await readCocoCard(quiet.id);
     assert.equal(view?.humanizerPass, true);
     assert.equal(view?.canApproveWording, false);
 
-    const hookText = "The about page names a leadership offsite";
+    const hookText = "I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing.";
     assert.equal(hookedLetter.body.includes(hookText), true);
     const stripped = hookedLetter.body.replace(hookText, "Teams do their best work when they can talk.");
     assert.equal(stripped.includes(hookText), false);

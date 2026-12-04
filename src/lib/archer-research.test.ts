@@ -386,7 +386,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(hookedCard.facts?.some((fact) => fact.snippet === HOOK), true);
     assert.equal(readRecord(redis, "hooked")?.draftSkipped, undefined);
     assert.equal(readRecord(redis, "hooked")?.drafts?.["1"]?.humanizerPass, true);
-    assert.equal((readRecord(redis, "hooked")?.drafts?.["1"]?.body ?? "").includes(HOOK.replace(/\.$/, "")), true);
+    assert.equal((readRecord(redis, "hooked")?.drafts?.["1"]?.body ?? "").includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     assert.equal(hookedCard.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(hookedCard), true);
     assert.equal(leadOnDefaultView({ ...hookedCard, cocoDraft: "checked" }), true);
@@ -684,7 +684,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(readRecord(redis, "quiet")?.draftSkipped, undefined);
     assert.equal(readRecord(redis, "quiet")?.drafts?.["1"]?.noHook, undefined);
     assert.equal(readRecord(redis, "quiet")?.sendApproved, undefined);
-    assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes(HOOK.replace(/\.$/, "")), true);
+    assert.equal((readRecord(redis, "quiet")?.drafts?.["1"]?.body ?? "").includes("I saw on Northwind Example's about page that you run a leadership offsite. It's why I'm writing."), true);
     assert.equal(stored.cocoDraft, "checked");
     assert.equal(leadOnDefaultView(stored), true);
   });
