@@ -339,15 +339,19 @@ function keepConsent(prior: DncEntry | undefined, next: DncEntry): DncEntry {
   return { ...next, consent: prior.consent };
 }
 
+/**
+ * An address-level entry blocks that address on any company domain.
+ * A domain-wide entry (no email) blocks only its own domain.
+ */
 export function dncBlocks(entries: DncEntry[], domain: string, email: string, today: string) {
   const host = normalizeDomain(domain);
   const address = email.trim().toLowerCase();
   return entries.some((entry) => {
     if (!dncNeverExpires(entry.reason) && entry.until !== "never" && entry.until < today) return false;
-    const sameDomain = entry.domain === host;
-    if (!sameDomain) return false;
-    if (!entry.email) return true;
-    return entry.email === address;
+    const listed = (entry.email ?? "").trim().toLowerCase();
+    if (listed && address && listed === address) return true;
+    if (entry.domain !== host) return false;
+    return !listed;
   });
 }
 

@@ -544,6 +544,26 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(mail.sent.length, 0);
   });
 
+  test("an address-level do-not-contact entry refuses the send when the mail host is not the company domain", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "dnc-gmail", domain: "northwind.example", email: "ada@gmail.com" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const entry = makeDncEntry({
+      domain: "gmail.com",
+      email: card.email,
+      reason: "unsubscribe",
+      today: edmontonToday(),
+    });
+    assert.notEqual(entry.domain, card.domain);
+    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
+    const mail = sender();
+    const result = await sendReady(redis, card, mail);
+    assert.equal(result.result.reason, "do-not-contact");
+    assert.equal(mail.sent.length, 0);
+  });
+
   test("opted out at person scope and at company scope is refused in live mode", async () => {
     setHumanSendModeForTests("live");
     const personRedis = memoryRedis();

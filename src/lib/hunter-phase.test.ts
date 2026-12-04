@@ -308,6 +308,10 @@ test("dedupe, do-not-contact, and a book reset stay apart", () => {
   const unsub = makeDncEntry({ domain: "stop.example", email: "a@stop.example", reason: "unsubscribe", today: "2026-11-19" });
   assert.equal(unsub.until, "never");
   assert.equal(dncBlocks([unsub], "stop.example", "a@stop.example", "2099-01-01"), true);
+  const gmail = makeDncEntry({ domain: "gmail.com", email: "ada@gmail.com", reason: "unsubscribe", today: "2026-11-19" });
+  assert.equal(dncBlocks([gmail], "northwind.example", "ada@gmail.com", "2099-01-01"), true);
+  assert.equal(dncBlocks([gmail], "northwind.example", "bea@northwind.example", "2099-01-01"), false);
+  assert.equal(dncBlocks([gmail], "gmail.com", "other@gmail.com", "2099-01-01"), false);
   const asked = makeDncEntry({ domain: "stop.example", reason: "dont-contact", today: "2026-11-19" });
   assert.equal(dncBlocks([asked], "stop.example", "", "2099-01-01"), true);
   assert.equal(dncBlocks([entry], "other.example", "", "2026-11-19"), false);
