@@ -495,7 +495,8 @@ function canonicalPlainFooter(link: string | null) {
 
 function cutKnownFooterPrefix(text: string, link: string | null) {
   const footer = canonicalPlainFooter(link);
-  for (let length = Math.min(footer.length, text.length); length >= 1; length -= 1) {
+  const longest = Math.min(footer.length, text.length);
+  for (let length = longest; length >= PREFIX_MIN; length -= 1) {
     const prefix = footer.slice(0, length);
     if (!text.endsWith(prefix)) continue;
     const at = text.length - prefix.length;

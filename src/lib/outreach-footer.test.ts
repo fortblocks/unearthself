@@ -485,6 +485,11 @@ test("a truncated notice, a double-spaced footer, and a mid-line phone cut come 
     const prefix = footer.slice(0, length);
     const plain = `${prose}\n\n${prefix}`;
     const glued = `${prose}${prefix}`;
+    if (length < 12) {
+      assert.equal(shownLetter(plain, LINK), plain, `footer ${length}`);
+      assert.equal(shownLetter(glued, LINK), glued, `glued footer ${length}`);
+      continue;
+    }
     assert.equal(shownLetter(plain, LINK), prose, `footer ${length}`);
     assert.equal(letterBodyForSend(plain, LINK), prose, `footer ${length}`);
     assert.equal(letterForStore(plain, LINK), prose, `footer ${length}`);
@@ -505,6 +510,21 @@ test("a truncated notice, a double-spaced footer, and a mid-line phone cut come 
   assert.equal(shownLetter(sameLine, LINK), sameLine);
   assert.equal(letterBodyForSend(sameLine, LINK), sameLine);
   assert.equal(letterForStore(sameLine, LINK), sameLine);
+});
+
+test("a sign-off is not a one-character footer prefix", () => {
+  const bodies = [
+    `Kind regards,\n\nChris`,
+    `Hello there.\n\nChris`,
+    `Christopher`,
+    `Hello there.\n\nChristopher`,
+    `Ch`,
+    `Hello there.\n\nCh`,
+    `C`,
+    `Hello there.\n\nC`,
+    `Kind regards,\nChris\n\nC`,
+  ];
+  for (const body of bodies) expectLetter(body, body);
 });
 
 test("a seeded letter never loses a non-footer line", () => {
