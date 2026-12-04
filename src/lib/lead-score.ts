@@ -118,6 +118,20 @@ export type UnitedStatesConsent = {
 /** The consent record. Which fields it holds follows the card's country. */
 export type LeadConsent = CanadaConsent | UnitedStatesConsent;
 
+/**
+ * One Archer finding that was not applied because a human record is already on the card.
+ * The list on the card is append-only and unbounded.
+ */
+export type ConsentPendingReview = {
+  id: string;
+  sourceUrl: string;
+  quote: string;
+  checkedOn: string;
+  recordedAt: string;
+  writer: "archer";
+  narrows: boolean;
+};
+
 export type Company = {
   id: string;
   org: string;
@@ -231,6 +245,11 @@ export type Company = {
    * history is append-only and unbounded. No path caps or trims it.
    */
   consent?: LeadConsent;
+  /**
+   * Archer findings kept beside a human consent record. Append-only and unbounded.
+   * This is not consent and it is not consent history. It does not govern Send.
+   */
+  consentPendingReview?: ConsentPendingReview[];
   emailMx?: boolean;
   contactLastSeenOn?: string;
   facts?: { sourceUrl: string; fetchedOn: string; snippet: string }[];

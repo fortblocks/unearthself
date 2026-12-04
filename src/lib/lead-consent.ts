@@ -303,6 +303,44 @@ export function consentSendRefusal(company: ConsentCard): string {
   return "";
 }
 
+/** Sending stays off until the conflict gate in CO-15 replaces this hold. This is a code constant. It does not read the environment. */
+export const CONSENT_SENDING_HELD = true;
+export const CONSENT_SENDING_HELD_REASON = "consent sending held pending CO-15";
+export const CONSENT_SENDING_HELD_LABEL = "Consent saved, sending held.";
+
+let consentSendingHeldForTests: boolean | null = null;
+
+/** Tests that still exercise a real send set this to false. Production leaves it unset, so the hold stays on. */
+export function useConsentSendingHeldForTests(held: boolean | null) {
+  consentSendingHeldForTests = held;
+}
+
+export function consentSendingHeld() {
+  return consentSendingHeldForTests ?? CONSENT_SENDING_HELD;
+}
+
+/**
+ * Whether an Archer finding narrows what staff already recorded.
+ * A no-unsolicited statement, an address that is no longer the published https source, or an opt-out.
+ * This flag is stored on the pending entry. It does not govern Send.
+ */
+export function consentFindingNarrows(input: {
+  cardFlags?: readonly string[];
+  noUnsolicitedNotice?: boolean;
+  priorEmailSource?: string;
+  finding: LeadConsent;
+  optedOut?: boolean;
+}): boolean {
+  const statement =
+    (input.finding.country === "Canada" && input.finding.noUnsolicitedStatement === "no") ||
+    input.noUnsolicitedNotice === false ||
+    (input.cardFlags ?? []).includes("No unsolicited email");
+  const prior = input.priorEmailSource ?? "";
+  const next = input.finding.country === "Canada" ? canadaEmailSource(input.finding) : "";
+  const unpublished = prior.startsWith("https://") && next !== prior;
+  return statement || unpublished || input.optedOut === true;
+}
+
 function unexpectedKey(row: Record<string, unknown>, allowed: Set<string>): string {
   for (const key of Object.keys(row)) {
     if (!allowed.has(key)) return key;

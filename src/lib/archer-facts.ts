@@ -49,11 +49,12 @@ import {
   type WakeFetch,
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
-import { readConsentWrite } from "./lead-consent.ts";
-import { CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
+import { checkedOnInEdmonton, consentClockDate } from "./lead-consent-clock.ts";
+import { canadaEmailSource, consentFindingNarrows, readConsentWrite } from "./lead-consent.ts";
+import { CONSENT_STAFF_RECORD, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
-import type { CardHook, Company, DatedSignal, PackMeta, SignalKind } from "./lead-score.ts";
+import { edmontonToday, type CardHook, type Company, type DatedSignal, type PackMeta, type SignalKind } from "./lead-score.ts";
 
 export const ARCHER_WRITE_TOKEN_ENV = "ARCHER_WRITE_TOKEN";
 
@@ -281,14 +282,40 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
       if (row.noFact != null || row.hook != null || row.signals != null || row.facts != null) {
         return finish(400, { error: "invalid", field: "consent" });
       }
+      const adjusted = adjustArcherCheckedOn(row.consent);
+      const preview = readConsentWrite(company, adjusted);
+      const optedOut = preview.ok ? await optedOutOf(redis, company) : false;
+      const priorSource =
+        company.consent?.country === "Canada" ? canadaEmailSource(company.consent) : (company.emailSource ?? "");
       const written = await writeStampedCardConsent({
         cardId,
         writer: "archer",
         expectedRecordedAt: null,
-        consentFor: (stored) => readConsentWrite(stored, row.consent),
+        consentFor: (stored) => readConsentWrite(stored, adjustArcherCheckedOn(row.consent)),
+        pendingReview: preview.ok
+          ? {
+              sourceUrl:
+                preview.consent.country === "Canada" && canadaEmailSource(preview.consent).startsWith("https://")
+                  ? canadaEmailSource(preview.consent)
+                  : company.sourceUrl,
+              quote: preview.consent.country === "Canada" ? preview.consent.roleFit : "",
+              checkedOn:
+                preview.consent.country === "Canada" ? preview.consent.checkedOn : edmontonToday(consentClockDate()),
+              narrows: consentFindingNarrows({
+                cardFlags: company.cardFlags,
+                noUnsolicitedNotice: company.casl?.noUnsolicitedNotice,
+                priorEmailSource: priorSource,
+                finding: preview.consent,
+                optedOut,
+              }),
+            }
+          : undefined,
       });
       if (!written.ok) {
         if ("field" in written) return finish(400, { error: "invalid", field: written.field });
+        if ("reason" in written && written.reason === CONSENT_STAFF_RECORD) {
+          return finish(409, { ok: false, reason: written.reason });
+        }
         if ("error" in written && written.error === CONSENT_UNKNOWN_CARD) return finish(404, { error: "unknown-card" });
         return finish(503, { error: "Unavailable", retryable: true });
       }
@@ -355,5 +382,31 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
     return finish(200, { ok: true, cardId, sourced: true, coco });
   } catch {
     return finish(503, { error: "Unavailable", retryable: true });
+  }
+}
+
+/** Archer checkedOn is converted to the Edmonton calendar date before readConsentWrite. The future-date rule is unchanged. */
+function adjustArcherCheckedOn(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const row = { ...(value as Record<string, unknown>) };
+  if ("checkedOn" in row) row.checkedOn = checkedOnInEdmonton(row.checkedOn);
+  return row;
+}
+
+async function optedOutOf(redis: NonNullable<Awaited<ReturnType<typeof getRedisClient>>>, company: Company) {
+  try {
+    const { loadDoNotContact } = await import("./leads-hunter.ts");
+    const { dncBlocks } = await import("./hunter-phase.ts");
+    const entries = await loadDoNotContact(redis as never);
+    return dncBlocks(entries, company.domain, company.email, edmontonToday(consentClockDate()));
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        consent: "pending-opt-out-unread",
+        cardId: company.id,
+        error: error instanceof Error ? error.message : "unread",
+      }),
+    );
+    return false;
   }
 }

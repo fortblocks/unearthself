@@ -809,7 +809,7 @@ function CompanyRow({
         >
         <span
           className={`size-2.5 shrink-0 rounded-full ${sendable ? "bg-ember" : "bg-line"}`}
-          aria-label={sendable ? "Ready" : "Not ready"}
+          aria-label={sendable ? "On the list" : "Not on the list"}
         />
         <span className="min-w-0 flex-1 font-semibold">
           {company.org}
@@ -1280,7 +1280,7 @@ function CompanyPanel({
         </div>
       </form>
 
-      <p className="text-sm text-shale">Preview the letter, then use Send now.</p>
+      <p className="text-sm text-shale">Consent saved, sending held.</p>
       <LeadCardActions
         cardId={company.id}
         coco={coco}

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
 import { canonicalUsState } from "./lead-consent.ts";
+import { useConsentClockForTests } from "./lead-consent-clock.ts";
 import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
 import { leadOnDefaultView } from "./coco-draft.ts";
 import { composedFact, isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
@@ -19,9 +20,9 @@ import {
 } from "./coco-predraft.ts";
 import { handleHunterRead } from "./hunter-read.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED, type OutreachRecord, type WakeFetch } from "./hunter-outreach.ts";
-import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
+import { LEADS_KEY, emptyBook, useNoRedisForTests, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
-import { redisLockStore } from "./redis-fake.ts";
+import { evalBookScript, redisLockStore } from "./redis-fake.ts";
 
 const TODAY = "2026-12-01";
 const WRITE = "w".repeat(32);
@@ -68,6 +69,8 @@ function company(partial: Partial<Company> & { id: string }): Company {
     place: "place" in partial ? partial.place : "Calgary, Alberta, Canada",
     cocoDraft: partial.cocoDraft,
     cardFlags: partial.cardFlags,
+    consent: partial.consent,
+    casl: partial.casl,
     signals: partial.signals,
     facts: partial.facts,
     profileHits: partial.profileHits,
@@ -112,8 +115,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval(_script: string, keys: string[] = [], args: string[] = []) {
-      return lock.release(keys, args);
+    async eval(script: string, keys: string[] = [], args: string[] = []) {
+      return evalBookScript(script, keys, args, lock);
     },
     async hset(key: string, field: string | Record<string, string>, value?: string) {
       const hash = hashes.get(key) ?? {};
@@ -202,6 +205,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
 
   afterEach(() => {
     useRedisClientForTests(null);
+    useNoRedisForTests(false);
+    useConsentClockForTests(null);
     for (const [key, value] of Object.entries(previous)) {
       if (value == null) delete process.env[key];
       else process.env[key] = value;
@@ -714,7 +719,8 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const unknownCard = company({ id: "consent-unknown", filedOn: TODAY, place: "", city: "Elsewhere" });
     const berlin = company({ id: "consent-berlin", filedOn: TODAY, place: "Berlin, Germany", city: "Elsewhere" });
     const testCard = { ...company({ id: "consent-test", filedOn: TODAY }), isTestCard: true as const };
-    await seed(redis, [canadaCard, usCard, unknownCard, berlin, testCard]);
+    const timeCard = company({ id: "consent-time", filedOn: TODAY });
+    await seed(redis, [canadaCard, usCard, unknownCard, berlin, testCard, timeCard]);
     const canada = {
       country: "Canada",
       emailSource: "https://northwind.example/team",
@@ -768,7 +774,10 @@ describe("archer predraft", { concurrency: 1 }, () => {
     );
     await rejected("consent-ca", { ...canada, publishedEmailUrl: "https://northwind.example/legacy" }, "publishedEmailUrl");
     await rejected("consent-ca", { ...canada, checkedOn: "2026-11-31" }, "checkedOn");
-    await rejected("consent-ca", { ...canada, checkedOn: "2026-12-01T00:00:00Z" }, "checkedOn");
+    const stampedTime = await post("consent-time", { ...canada, checkedOn: "2026-12-01T00:00:00Z" }, ARCHER_TOKEN);
+    assert.equal(stampedTime.status, 200);
+    const stampedBody = (await stampedTime.json()) as { consent?: { checkedOn?: string } };
+    assert.equal(stampedBody.consent?.checkedOn, "2026-11-30");
     await rejected("consent-ca", { ...canada, checkedOn: "2099-01-01" }, "checkedOn");
     await rejected("consent-ca", { ...canada, noUnsolicitedStatement: true }, "noUnsolicitedStatement");
     await rejected("consent-ca", { ...canada, roleFit: "no" }, "roleFit");
@@ -852,5 +861,116 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(storedApollo?.history?.length, 2);
     assert.equal(storedApollo?.country === "Canada" ? storedApollo.emailSource : "", "Apollo");
     assert.deepEqual(calls, []);
+  });
+
+  test("Archer over a staff record is refused, keeps the gate record, and appends a pending entry", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    const staff = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    await seed(redis, [company({ id: "staffed", filedOn: TODAY, consent: staff })]);
+    useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "staffed",
+          consent: {
+            country: "Canada",
+            emailSource: "https://other.example/team",
+            checkedOn: "2026-12-04",
+            noUnsolicitedStatement: "no",
+            roleFit: "The page now says no unsolicited email.",
+          },
+        }),
+      }),
+    );
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { ok: false, reason: "staff record present" });
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "staffed");
+    assert.deepEqual(stored?.consent, staff);
+    assert.equal(stored?.consentPendingReview?.length, 1);
+    const pending = stored?.consentPendingReview?.[0];
+    assert.equal(pending?.writer, "archer");
+    assert.equal(pending?.sourceUrl, "https://other.example/team");
+    assert.equal(pending?.quote, "The page now says no unsolicited email.");
+    assert.equal(pending?.checkedOn, "2026-12-04");
+    assert.equal(pending?.recordedAt, "2026-12-04T18:00:00.000Z");
+    assert.equal(pending?.narrows, true);
+  });
+
+  test("an Archer checkedOn of today's UTC date uses the Edmonton date that evening", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    await seed(redis, [company({ id: "evening", filedOn: TODAY })]);
+    useConsentClockForTests(() => "2026-12-05T03:00:00.000Z");
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "evening",
+          consent: {
+            country: "Canada",
+            emailSource: "Apollo",
+            checkedOn: "2026-12-05",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+        }),
+      }),
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { consent?: { checkedOn?: string; writer?: string } };
+    assert.equal(body.consent?.checkedOn, "2026-12-04");
+    assert.equal(body.consent?.writer, "archer");
+    const future = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "evening",
+          consent: {
+            country: "Canada",
+            emailSource: "Apollo",
+            checkedOn: "2099-01-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+        }),
+      }),
+    );
+    assert.equal(future.status, 400);
+  });
+
+  test("Archer consent returns 503 when Redis is unavailable", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    useRedisClientForTests(null);
+    useNoRedisForTests(true);
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "missing",
+          consent: {
+            country: "Canada",
+            emailSource: "Apollo",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+        }),
+      }),
+    );
+    assert.equal(response.status, 503);
   });
 });

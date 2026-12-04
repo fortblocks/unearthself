@@ -67,8 +67,8 @@ export const replaceLeadsCompanies = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
     const { replaceLeadsCompaniesBook } = await import("@/lib/leads-book");
-    await requireStaffSession();
-    return replaceLeadsCompaniesBook(data.companies, data.draftRevision);
+    const session = await requireStaffSession();
+    return replaceLeadsCompaniesBook(data.companies, data.draftRevision, session.email);
   });
 
 export const saveLeadsCompany = createServerFn({ method: "POST" })
@@ -76,8 +76,8 @@ export const saveLeadsCompany = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
     const { saveLeadsCompanyBook } = await import("@/lib/leads-book");
-    await requireStaffSession();
-    return saveLeadsCompanyBook(data.company, data.draftRevision);
+    const session = await requireStaffSession();
+    return saveLeadsCompanyBook(data.company, data.draftRevision, session.email);
   });
 
 /**

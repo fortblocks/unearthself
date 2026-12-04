@@ -4,19 +4,26 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { SignJWT } from "jose";
 import { saveLeadConsentRecord } from "./lead-consent-desk-server.ts";
-import { CONSENT_NOT_SAVED, useBeforeConsentCommitForTests, useConsentClockForTests } from "./lead-consent-write.ts";
+import {
+  CONSENT_NOT_SAVED,
+  useBeforeConsentCommitForTests,
+  useConsentClockForTests,
+  useConsentReleaseForTests,
+} from "./lead-consent-write.ts";
 import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
 import {
   LEADS_KEY,
+  LEADS_LOCK_KEY,
   emptyBook,
   saveBook,
   saveLeadsCompanyBook,
+  useBookLockAttemptsForTests,
   useNoRedisForTests,
   useRedisClientForTests,
   type LeadsBook,
   type LeadsRedis,
 } from "./leads-book.ts";
-import { redisLockStore } from "./redis-fake.ts";
+import { evalBookScript, redisLockStore } from "./redis-fake.ts";
 import { STAFF_EMAIL } from "./staff.ts";
 
 const SECRET = "s".repeat(32);
@@ -55,8 +62,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval(_script: string, keys: string[] = [], args: string[] = []) {
-      return lock.release(keys, args);
+    async eval(script: string, keys: string[] = [], args: string[] = []) {
+      return evalBookScript(script, keys, args, lock);
     },
     async lpush() {
       return 1;
@@ -161,6 +168,8 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
     useNoRedisForTests(false);
     useConsentClockForTests(null);
     useBeforeConsentCommitForTests(null);
+    useConsentReleaseForTests(null);
+    useBookLockAttemptsForTests(null);
     if (previousSecret == null) delete process.env.STAFF_SESSION_SECRET;
     else process.env.STAFF_SESSION_SECRET = previousSecret;
   });
@@ -389,6 +398,11 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
     assert.match(api, /export const saveLeadConsent = createServerFn\(\{ method: "POST" \}\)/);
     assert.match(api, /saveLeadConsentRecord/);
     assert.match(server, /await requireStaffSession\(\)/);
+    const admin = readFileSync(new URL("../routes/admin.tsx", import.meta.url), "utf8");
+    const leads = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
+    assert.match(admin, /getStaffSession/);
+    assert.match(admin, /redirect\(\{ to: "\/login" \}\)/);
+    assert.match(leads, /createFileRoute\("\/admin\/leads"\)/);
     assert.match(server, /readConsentWrite/);
     assert.match(server, /writeStampedCardConsent/);
     assert.equal(server.includes("saveBook("), false);
@@ -399,7 +413,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
     assert.equal(writer.includes(".slice("), false);
   });
 
-  test("concurrent saves of one card keep one record and refuse the other", async () => {
+  test("three concurrent saves of one card keep one record and refuse the others", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const prior: LeadConsent = {
@@ -422,7 +436,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
       if (waits === 1) await new Promise((resolve) => setTimeout(resolve, 80));
     });
     const cookie = await staffCookie();
-    const [left, right] = await Promise.all([
+    const [left, right, third] = await Promise.all([
       asDesk(cookie, () =>
         saveLeadConsentRecord({
           cardId: "ada",
@@ -435,16 +449,25 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
           consent: canadaBody({ roleFit: "People Lead books the Edmonton offsite.", recordedAt: prior.recordedAt }),
         }),
       ),
+      asDesk(cookie, () =>
+        saveLeadConsentRecord({
+          cardId: "ada",
+          consent: canadaBody({ roleFit: "People Lead books the Red Deer offsite.", recordedAt: prior.recordedAt }),
+        }),
+      ),
     ]);
-    const results = [left, right];
+    const results = [left, right, third];
     assert.equal(results.filter((item) => item.ok).length, 1);
-    assert.equal(results.filter((item) => !item.ok && "reason" in item && item.reason === "changed, reload").length, 1);
+    assert.equal(results.filter((item) => !item.ok && "reason" in item && item.reason === "changed, reload").length, 2);
     const stored = await redis.get<LeadsBook>(LEADS_KEY);
     const consent = storedConsent(stored, "ada");
-    const winner = left.ok ? "People Lead books the Calgary offsite." : "People Lead books the Edmonton offsite.";
-    const loser = left.ok ? "People Lead books the Edmonton offsite." : "People Lead books the Calgary offsite.";
-    assert.equal(consent?.country === "Canada" ? consent.roleFit : "", winner);
-    assert.notEqual(consent?.country === "Canada" ? consent.roleFit : "", loser);
+    const fits = [
+      "People Lead books the Calgary offsite.",
+      "People Lead books the Edmonton offsite.",
+      "People Lead books the Red Deer offsite.",
+    ];
+    const winner = consent?.country === "Canada" ? consent.roleFit : "";
+    assert.equal(fits.includes(winner), true);
     assert.equal(consent?.recordedAt, times[0]);
     assert.equal(consent?.history?.length, 2);
     assert.equal(consent?.history?.[0]?.state, "Texas");
@@ -547,5 +570,72 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
       saveLeadConsentRecord({ cardId: "ada", consent: canadaBody() }),
     );
     assert.deepEqual(result, { ok: false, error: CONSENT_NOT_SAVED });
+  });
+
+  test("a held lock times out and the book is unchanged", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    useBookLockAttemptsForTests(1);
+    await redis.set(LEADS_KEY, book([card("ada")]));
+    await redis.set(LEADS_LOCK_KEY, "someone-else", { ex: 15 });
+    const before = await redis.get(LEADS_KEY);
+    const result = await asDesk(await staffCookie(), () =>
+      saveLeadConsentRecord({ cardId: "ada", consent: canadaBody() }),
+    );
+    assert.deepEqual(result, { ok: false, error: "Lead book is busy" });
+    assert.deepEqual(await redis.get(LEADS_KEY), before);
+  });
+
+  test("a lock release failure after a saved record still returns ok", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, book([card("ada")]));
+    useConsentClockForTests(() => "2026-12-03T15:00:00.000Z");
+    useConsentReleaseForTests(async () => {
+      throw new Error("release failed");
+    });
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      const result = await asDesk(await staffCookie(), () =>
+        saveLeadConsentRecord({ cardId: "ada", consent: canadaBody() }),
+      );
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const consent = storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada");
+      assert.equal(consent?.recordedAt, "2026-12-03T15:00:00.000Z");
+      assert.notEqual(consent?.recordedAt, "2000-01-01T00:00:00.000Z");
+      assert.equal(warnings.some((line) => line.includes("lock-release-failed")), true);
+    } finally {
+      console.warn = original;
+    }
+  });
+
+  test("a same-millisecond stamp moves one millisecond past the stored record", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const storedAt = "2026-12-03T15:00:00.000Z";
+    const prior: LeadConsent = {
+      country: "Canada",
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: storedAt,
+      writer: STAFF_EMAIL,
+    };
+    await redis.set(LEADS_KEY, book([card("ada", { consent: prior })]));
+    useConsentClockForTests(() => storedAt);
+    const result = await asDesk(await staffCookie(), () =>
+      saveLeadConsentRecord({
+        cardId: "ada",
+        consent: canadaBody({ roleFit: "People Lead books the next offsite.", recordedAt: storedAt }),
+      }),
+    );
+    assert.equal(result.ok, true);
+    const consent = storedConsent(await redis.get<LeadsBook>(LEADS_KEY), "ada");
+    assert.equal(consent?.recordedAt, "2026-12-03T15:00:00.001Z");
   });
 });

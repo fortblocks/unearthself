@@ -30,7 +30,7 @@ const stages: CocoJoin[] = [
   emptyCoco({
     stage: "draft-ready",
     stageLabel: "Draft ready",
-    status: "Preview the letter, then use Send now.",
+    status: "Consent saved, sending held.",
     touch: 1,
     subject: "A note",
     body: "Hello from Drumheller.",
@@ -38,7 +38,7 @@ const stages: CocoJoin[] = [
   emptyCoco({
     stage: "draft-ready",
     stageLabel: "Draft ready",
-    status: "Preview the letter, then use Send now.",
+    status: "Consent saved, sending held.",
     touch: 1,
     subject: "A note",
     body: "Hello from Drumheller.",

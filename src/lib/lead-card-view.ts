@@ -15,7 +15,7 @@ import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { sentDeskLine } from "./chris-gmail-desk.ts";
 import { wordCount } from "./lead-copy.ts";
-import type { ConsentDesk } from "./lead-consent.ts";
+import { CONSENT_SENDING_HELD_LABEL, type ConsentDesk } from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { hasUsableEmail } from "./usable-email.ts";
@@ -49,9 +49,8 @@ const kickerClass = "text-xs font-semibold tracking-widest text-[#7A5B2B] upperc
 export const CONSENT_MISSING_LINE_CLASS = "mt-1 text-sm text-red-600";
 const consentLineClass = "mt-1 text-sm text-coal";
 
-const SEND_LINE = "Preview the letter, then use Send now.";
-const APPROVED_LINE =
-  "This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now.";
+const SEND_LINE = CONSENT_SENDING_HELD_LABEL;
+const APPROVED_LINE = `This email has not been sent from chris@badlandsbootcamp.com. ${CONSENT_SENDING_HELD_LABEL}`;
 
 /** The named contact's published email. Blank and whitespace count as none. */
 export function hasPublishedEmail(company: { email?: string | null }) {
@@ -223,6 +222,7 @@ function consentPanel(consent?: ConsentDesk) {
       "data-consent-country": consent.country,
     },
     createElement("p", { className: kickerClass }, "Consent"),
+    createElement("p", { className: consentLineClass, "data-consent-held": "true" }, CONSENT_SENDING_HELD_LABEL),
     ...consent.lines.map((line) =>
       createElement(
         "p",

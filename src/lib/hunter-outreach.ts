@@ -1942,7 +1942,7 @@ function latestGmailSend(record: OutreachRecord | null) {
 function statusFor(stage: CocoStage, record: OutreachRecord | null) {
   if (stage === "queued") return "Queued for Coco.";
   if (stage === "drafting") return "Coco is writing the draft.";
-  if (stage === "draft-ready") return "Preview the letter, then use Send now.";
+  if (stage === "draft-ready") return "Consent saved, sending held.";
   if (stage === "sent") return `Sent, ${record?.touches ?? 0} of 3.`;
   return "";
 }

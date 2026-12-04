@@ -4,15 +4,16 @@
  */
 
 import { createElement, type ReactNode } from "react";
+import { CONSENT_SENDING_HELD_LABEL, consentSendingHeld } from "./lead-consent.ts";
 
 export const BULK_UNCHECKED = "Coco has not checked this letter.";
 export const BULK_NO_LETTER = "No letter on this card.";
 export const BULK_ALREADY_SENT = "Already sent for this touch.";
 export const BULK_SELECT_ALL = "Select all";
-export const BULK_CONFIRM_TITLE = "Send these emails";
+export const BULK_CONFIRM_TITLE = "Sending held";
 export const BULK_CONFIRM_BUTTON = "Send these";
 export const BULK_CANCEL_BUTTON = "Cancel";
-export const BULK_CONSENT_LINE = "Every card has a complete consent record.";
+export const BULK_CONSENT_LINE = CONSENT_SENDING_HELD_LABEL;
 
 export type BulkSelection = "none" | "some" | "all";
 
@@ -159,6 +160,7 @@ export function LeadBulkBar({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const held = consentSendingHeld();
   const sendDisabled = !googleConnected || selectedCount === 0 || sending;
   const title = !googleConnected ? "Reconnect Google" : selectedCount === 0 ? "Select a letter to send" : undefined;
   const nodes: ReactNode[] = [
@@ -233,8 +235,8 @@ export function LeadBulkBar({
             {
               id: "lead-send-these",
               type: "button",
-              className: sending ? buttonDisabledClass : buttonClass,
-              disabled: sending || confirmItems.length === 0,
+              className: sending || held ? buttonDisabledClass : buttonClass,
+              disabled: sending || confirmItems.length === 0 || held,
               onClick: onConfirm,
             },
             BULK_CONFIRM_BUTTON,

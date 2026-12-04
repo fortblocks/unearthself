@@ -2,35 +2,60 @@
  * The only write that may change a card's consent.
  * It holds the book lock, re-reads that card, and patches consent on that card alone.
  * History is append-only and unbounded. This file does not cap or trim it.
+ * The lock token is checked again in the same Redis call that writes the book.
+ * The lock TTL is 15 seconds. A holder that pauses longer than that loses the lock, and the write does not land.
+ * There is no second fence beyond that token.
  */
 
+import { consentNowIso, nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import {
   LEADS_KEY,
+  LEADS_LOCK_KEY,
   acquireBookLock,
   getRedisClient,
   parseBook,
   releaseBookLock,
   type LeadsBook,
+  type LeadsRedis,
 } from "./leads-book.ts";
-import type { Company, ConsentHistoryEntry, LeadConsent } from "./lead-score.ts";
+import type { Company, ConsentHistoryEntry, ConsentPendingReview, LeadConsent } from "./lead-score.ts";
+
+export { useConsentClockForTests };
 
 export const CONSENT_CHANGED = "changed, reload" as const;
+export const CONSENT_STAFF_RECORD = "staff record present" as const;
 export const CONSENT_UNKNOWN_CARD = "Unknown card.";
 export const CONSENT_NOT_SAVED = "The consent record was not saved.";
+
+/**
+ * Sets the book only when KEYS[1] is still this lock token.
+ * The marker consent-fence is how the test Redis tells this script from the lock release.
+ */
+export const CONSENT_FENCE_SCRIPT = `
+-- consent-fence
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  redis.call("set", KEYS[2], ARGV[2])
+  return 1
+end
+return 0
+`;
+
+export type PendingReviewDraft = {
+  sourceUrl: string;
+  quote: string;
+  checkedOn: string;
+  narrows: boolean;
+};
 
 export type StampedConsentResult =
   | { ok: true; book: LeadsBook; consent: LeadConsent }
   | { ok: false; field: string }
   | { ok: false; reason: typeof CONSENT_CHANGED }
+  | { ok: false; reason: typeof CONSENT_STAFF_RECORD }
   | { ok: false; error: string };
 
-let consentNow: () => string = () => new Date().toISOString();
 let beforeConsentCommit: (() => Promise<void>) | null = null;
-
-/** Tests inject the clock used for recordedAt. Production uses the real clock. */
-export function useConsentClockForTests(clock: (() => string) | null) {
-  consentNow = clock ?? (() => new Date().toISOString());
-}
+let consentRelease: ((redis: LeadsRedis, token: string) => Promise<void>) | null = null;
 
 /**
  * Tests hold the book lock after the stored card is read and before the write.
@@ -40,56 +65,155 @@ export function useBeforeConsentCommitForTests(hook: (() => Promise<void>) | nul
   beforeConsentCommit = hook;
 }
 
+/** Tests make lock release throw after a write that already landed. Production never sets this. */
+export function useConsentReleaseForTests(hook: ((redis: LeadsRedis, token: string) => Promise<void>) | null) {
+  consentRelease = hook;
+}
+
 export async function writeStampedCardConsent(input: {
   cardId: string;
   writer: string;
   /**
    * recordedAt the caller last read.
    * "" means they saw no stamped record.
-   * null skips compare-and-set. Archer uses null and appends to the stored record.
+   * null skips compare-and-set. Archer uses null.
+   * Archer does not replace a record whose writer is not "archer".
    */
   expectedRecordedAt: string | null;
   consentFor: (company: Company) => { ok: true; consent: LeadConsent } | { ok: false; field: string };
+  /** Archer supplies this when the stored record belongs to a person. It is not written into consent. */
+  pendingReview?: PendingReviewDraft;
 }): Promise<StampedConsentResult> {
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "Redis is not configured" };
   const cardId = input.cardId.trim();
   const token = crypto.randomUUID();
   if (!(await acquireBookLock(redis, token))) return { ok: false, error: "Lead book is busy" };
+  let result: StampedConsentResult = { ok: false, error: CONSENT_NOT_SAVED };
   try {
     // Re-read under the lock. History is built from this card, not from a snapshot taken before the lock.
     const current = parseBook(await redis.get<unknown>(LEADS_KEY));
     const company = current.companies.find((item) => item.id === cardId);
-    if (!company) return { ok: false, error: CONSENT_UNKNOWN_CARD };
+    if (!company) {
+      result = { ok: false, error: CONSENT_UNKNOWN_CARD };
+      return result;
+    }
 
     const written = input.consentFor(company);
-    if (!written.ok) return { ok: false, field: written.field };
+    if (!written.ok) {
+      result = { ok: false, field: written.field };
+      return result;
+    }
+
+    if (input.writer === "archer" && staffConsentPresent(company.consent)) {
+      result = await keepStaffRecord(redis, token, current, company, written.consent, input.pendingReview);
+      return result;
+    }
 
     // Compare-and-set. A desk tab holding an older consent cannot overwrite a newer one.
     const storedVersion = company.consent?.recordedAt ?? "";
     if (input.expectedRecordedAt !== null && input.expectedRecordedAt !== storedVersion) {
-      return { ok: false, reason: CONSENT_CHANGED };
+      result = { ok: false, reason: CONSENT_CHANGED };
+      return result;
     }
 
     if (beforeConsentCommit) await beforeConsentCommit();
 
-    const recordedAt = consentNow();
+    const recordedAt = nextRecordedAt(company.consent?.recordedAt, consentNowIso());
     const consent = stampConsent(written.consent, company.consent, recordedAt, input.writer);
     // Patch this card's consent on the book just read. Do not write a snapshot from before the lock.
     const companies = current.companies.map((item) => (item.id === cardId ? { ...item, consent } : item));
     const next: LeadsBook = { ...current, companies };
-    await redis.set(LEADS_KEY, next);
+    if (!(await commitBook(redis, token, next))) {
+      result = { ok: false, error: "Lead book is busy" };
+      return result;
+    }
 
     // The card must still be there, and the stored recordedAt must be the one just written.
     const stored = parseBook(await redis.get<unknown>(LEADS_KEY));
     const saved = stored.companies.find((item) => item.id === cardId);
     if (!saved?.consent || saved.consent.recordedAt !== recordedAt) {
-      return { ok: false, error: CONSENT_NOT_SAVED };
+      result = { ok: false, error: CONSENT_NOT_SAVED };
+      return result;
     }
-    return { ok: true, book: stored, consent: saved.consent };
+    result = { ok: true, book: stored, consent: saved.consent };
+    return result;
   } finally {
-    await releaseBookLock(redis, token);
+    try {
+      if (consentRelease) await consentRelease(redis, token);
+      else await releaseBookLock(redis, token);
+    } catch (error) {
+      // The write already finished. A failed release must not turn a saved record into a failure.
+      console.warn(
+        JSON.stringify({
+          consent: "lock-release-failed",
+          cardId,
+          error: error instanceof Error ? error.message : "release failed",
+        }),
+      );
+    }
   }
+}
+
+function staffConsentPresent(consent: LeadConsent | undefined) {
+  return Boolean(consent) && consent?.writer !== "archer";
+}
+
+/**
+ * Leaves the gate record and its history untouched.
+ * Appends one pending-review entry. That list is append-only and unbounded, and it is not consent history.
+ */
+async function keepStaffRecord(
+  redis: LeadsRedis,
+  token: string,
+  current: LeadsBook,
+  company: Company,
+  finding: LeadConsent,
+  draft: PendingReviewDraft | undefined,
+): Promise<StampedConsentResult> {
+  const gate = company.consent;
+  const recordedAt = nextRecordedAt(undefined, consentNowIso());
+  const entry: ConsentPendingReview = {
+    id: crypto.randomUUID(),
+    sourceUrl: draft?.sourceUrl ?? "",
+    quote: draft?.quote ?? "",
+    checkedOn: draft?.checkedOn || (finding.country === "Canada" ? finding.checkedOn : ""),
+    recordedAt,
+    writer: "archer",
+    narrows: draft?.narrows === true,
+  };
+  // Copy the stored list and append. Never drop or rewrite an earlier pending entry.
+  const pending = [...(company.consentPendingReview ?? []), entry];
+  const companies = current.companies.map((item) =>
+    item.id === company.id ? { ...item, consent: gate, consentPendingReview: pending } : item,
+  );
+  console.warn(
+    JSON.stringify({
+      consent: CONSENT_STAFF_RECORD,
+      cardId: company.id,
+      writer: gate?.writer ?? "",
+    }),
+  );
+  if (!(await commitBook(redis, token, { ...current, companies }))) {
+    return { ok: false, error: "Lead book is busy" };
+  }
+  const stored = parseBook(await redis.get<unknown>(LEADS_KEY));
+  const saved = stored.companies.find((item) => item.id === company.id);
+  const last = saved?.consentPendingReview?.at(-1);
+  if (!saved || !sameConsent(saved.consent, gate) || last?.recordedAt !== recordedAt || last.writer !== "archer") {
+    return { ok: false, error: CONSENT_NOT_SAVED };
+  }
+  return { ok: false, reason: CONSENT_STAFF_RECORD };
+}
+
+function sameConsent(stored: LeadConsent | undefined, gate: LeadConsent | undefined) {
+  return JSON.stringify(stored ?? null) === JSON.stringify(gate ?? null);
+}
+
+async function commitBook(redis: LeadsRedis, token: string, book: LeadsBook) {
+  if (typeof redis.eval !== "function") return false;
+  const wrote = await redis.eval(CONSENT_FENCE_SCRIPT, [LEADS_LOCK_KEY, LEADS_KEY], [token, JSON.stringify(book)]);
+  return Number(wrote) === 1;
 }
 
 function priorEntries(consent: LeadConsent | undefined): ConsentHistoryEntry[] {

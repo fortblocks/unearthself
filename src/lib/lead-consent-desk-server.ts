@@ -53,8 +53,13 @@ export async function saveLeadConsentRecord(input: {
     });
     if (!saved.ok) {
       if ("field" in saved) return { ok: false, field: saved.field };
-      if ("reason" in saved) return { ok: false, reason: saved.reason };
-      if (saved.error === CONSENT_UNKNOWN_CARD || saved.error === CONSENT_NOT_SAVED) {
+      if ("reason" in saved && saved.reason === "changed, reload") return { ok: false, reason: saved.reason };
+      if ("reason" in saved) return { ok: false, error: saved.reason };
+      if (
+        saved.error === CONSENT_UNKNOWN_CARD ||
+        saved.error === CONSENT_NOT_SAVED ||
+        saved.error === "Lead book is busy"
+      ) {
         return { ok: false, error: saved.error };
       }
       return { ok: false, error: SAVE_FAILED };

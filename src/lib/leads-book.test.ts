@@ -354,7 +354,7 @@ test("a stale save keeps a stored consent record on an archived card and does no
   }
 });
 
-test("import drops client consent stamps and does not replace a book that already has history", async () => {
+test("import into an empty book keeps a validated stamp and does not replace a book that already has history", async () => {
   const redis = memoryRedis();
   useRedisClientForTests(redis as unknown as LeadsRedis);
   const forged = {
@@ -363,13 +363,14 @@ test("import drops client consent stamps and does not replace a book that alread
     writer: "client",
     history: [{ country: "United States" as const, state: "Ohio" }],
   };
+  const placed = { place: "Calgary, Alberta, Canada", city: "Calgary" as const };
   try {
-    const imported = await importLeadsCompaniesBook([card("ada", "ada.example", { consent: forged })]);
+    const imported = await importLeadsCompaniesBook([card("ada", "ada.example", { ...placed, consent: forged })]);
     const stored = imported.companies.find((company) => company.id === "ada")?.consent;
     assert.equal(stored?.country, "Canada");
-    assert.equal(stored && "recordedAt" in stored ? stored.recordedAt : undefined, undefined);
-    assert.equal(stored && "writer" in stored ? stored.writer : undefined, undefined);
-    assert.equal(stored?.history, undefined);
+    assert.equal(stored && "recordedAt" in stored ? stored.recordedAt : undefined, "1999-01-01T00:00:00.000Z");
+    assert.equal(stored && "writer" in stored ? stored.writer : undefined, "client");
+    assert.equal(stored?.history?.length, 1);
     const kept = stampedCanada();
     await redis.set(LEADS_KEY, book([card("ada", "ada.example", { consent: kept })]));
     const again = await importLeadsCompaniesBook([card("ada", "ada.example", { consent: forged, buyerTitle: "Replaced" })]);
@@ -381,17 +382,26 @@ test("import drops client consent stamps and does not replace a book that alread
   }
 });
 
-test("a new card saved from the desk drops a client consent stamp", async () => {
+test("a new card saved from the desk validates consent and stamps the server clock", async () => {
   const redis = memoryRedis();
   useRedisClientForTests(redis as unknown as LeadsRedis);
   const forged = staleIncoming();
   try {
-    await saveLeadsCompanyBook(card("ada", "ada.example", { consent: forged }));
+    await saveLeadsCompanyBook(
+      card("ada", "ada.example", {
+        place: "Denver, Colorado, United States",
+        city: "Elsewhere",
+        consent: forged,
+      }),
+      undefined,
+      "desk@unearthself.xyz",
+    );
     const stored = await storedCard(redis, "ada");
     assert.equal(stored?.consent?.country, "United States");
     assert.equal(stored?.consent && "state" in stored.consent ? stored.consent.state : "", "Colorado");
-    assert.equal(stored?.consent?.recordedAt, undefined);
-    assert.equal(stored?.consent?.writer, undefined);
+    assert.equal(typeof stored?.consent?.recordedAt, "string");
+    assert.notEqual(stored?.consent?.recordedAt, forged.recordedAt);
+    assert.equal(stored?.consent?.writer, "desk@unearthself.xyz");
     assert.equal(stored?.consent?.history, undefined);
   } finally {
     useRedisClientForTests(null);

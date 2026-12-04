@@ -30,7 +30,7 @@ import {
   withOutreachFooter,
 } from "./hunter-outreach.ts";
 import { dncField, makeDncEntry, reserveCounter, resetMayTouch } from "./hunter-phase.ts";
-import { consentSendRefusal } from "./lead-consent.ts";
+import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { HUMAN_SEND_FROM, buildOutreachRfc822, outreachMessageId } from "./outreach-rfc822.ts";
@@ -286,10 +286,12 @@ describe("human outreach send", { concurrency: 1 }, () => {
     process.env.HUNTER_WRITE_TOKEN = WRITE;
     process.env.VERCEL_GIT_COMMIT_SHA = "abc123deadbeef";
     setHumanSendModeForTests("live");
+    useConsentSendingHeldForTests(false);
   });
 
   afterEach(() => {
     setHumanSendModeForTests(null);
+    useConsentSendingHeldForTests(null);
     useRedisClientForTests(null);
     for (const [key, value] of Object.entries(previous)) {
       if (value == null) delete process.env[key];
@@ -1385,5 +1387,33 @@ describe("human outreach send", { concurrency: 1 }, () => {
       letter.body.replace("Hi Ada,", "Hi <b>Ada</b>,"),
     );
     assert.equal(mail.sent.length, 6);
+  });
+
+  test("send now and send current refuse while the consent hold is on and sending is enabled", async () => {
+    assert.equal(OUTREACH_SEND_ENABLED, true);
+    assert.equal(CONSENT_SENDING_HELD, true);
+    useConsentSendingHeldForTests(null);
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "held-send" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const now = await sendReady(redis, card, mail);
+    assert.equal(now.result.ok, false);
+    assert.equal(now.result.reason, CONSENT_SENDING_HELD_REASON);
+    const current = await sendOutreachCurrent({ cardId: card.id, touch: 1, sender: mail, actor: "chris@unearthself.xyz" });
+    assert.equal(current.ok, false);
+    assert.equal(current.reason, CONSENT_SENDING_HELD_REASON);
+    assert.equal(mail.sent.length, 0);
+    await redis.set(HUMAN_SEND_HALT_KEY, "1");
+    const halted = await sendReady(redis, card, mail);
+    assert.equal(halted.result.reason, "halt");
+    await redis.del(HUMAN_SEND_HALT_KEY);
+    const entry = makeDncEntry({ domain: card.domain, reason: "dont-contact", today: edmontonToday() });
+    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
+    const listed = await sendReady(redis, card, mail);
+    assert.equal(listed.result.reason, "do-not-contact");
+    assert.equal(mail.sent.length, 0);
   });
 });
