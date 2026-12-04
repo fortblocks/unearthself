@@ -4,7 +4,7 @@
  * Matching trims space, tab, and NBSP from each line, then folds entities.
  * A cut starts at a marker this code emits and walks back over the signature lines above it.
  * A URL, hostname, phone line, or address line is part of the footer only after that marker,
- * or as a trailing run of two or more exact phone, host, and address lines.
+ * or as the full phone, host, address run when a blank line sits above it and the line above that does not end in ":".
  * A marker inside a sentence stays, unless it is glued on with no space, or the notice carries "Unsubscribe here".
  * A stored close is swapped by normalizeSignOff, after trailing whitespace on that close is ignored.
  * "Christopher\nFounding Partner" (with or without a leading "Kind regards,")
@@ -269,6 +269,27 @@ function runAbove(lines: string[], before: number) {
   return { start, count, hasName };
 }
 
+function isContactLine(text: string) {
+  return isPhoneLine(text) || isSiteLine(text) || text === ADDRESS_LINE;
+}
+
+/** A phone, host, or address line that follows a ":" lead-in, or that sits on the letter with no blank line, stays. */
+function contactLinesBelongToLetter(lines: string[], index: number) {
+  let top = index;
+  while (top > 0 && isContactLine(trimEdges(lines[top - 1] ?? "").text)) top -= 1;
+  let look = top - 1;
+  let sawBlank = false;
+  while (look >= 0 && trimEdges(lines[look] ?? "").text === "") {
+    sawBlank = true;
+    look -= 1;
+  }
+  if (look < 0) return false;
+  const above = trimEdges(lines[look] ?? "").text;
+  if (isNameOrTitle(above)) return false;
+  if (above.endsWith(":")) return true;
+  return !sawBlank;
+}
+
 function extendBack(lines: string[], lineIndex: number, col: number) {
   if (col > 0) {
     const before = (lines[lineIndex] ?? "").slice(0, col).trim();
@@ -286,13 +307,14 @@ function extendBack(lines: string[], lineIndex: number, col: number) {
     const previous = trimEdges(lines[index - 1] ?? "").text;
     if (previous === "") {
       const run = runAbove(lines, index - 2);
-      if (run && (run.count >= 2 || run.hasName)) {
+      if (run && (run.count >= 2 || run.hasName) && (run.hasName || !contactLinesBelongToLetter(lines, run.start))) {
         index = run.start;
         continue;
       }
       break;
     }
     if (!isSignatureLine(previous)) break;
+    if (isContactLine(previous) && contactLinesBelongToLetter(lines, index - 1)) break;
     index -= 1;
   }
   return { line: index, col: 0 };
@@ -310,22 +332,25 @@ function lineStarts(text: string) {
   return starts;
 }
 
-/** A trailing run of exact phone, host, and address lines, with no legal marker. A single line stays. */
+/**
+ * A markerless remnant, and only the full phone / host / address run.
+ * A blank line must sit directly above it, and the nearest line above that must not end in ":".
+ */
 function remnantCut(lines: string[], starts: number[]) {
   let index = lines.length - 1;
   while (index >= 0 && trimEdges(lines[index] ?? "").text === "") index -= 1;
-  let count = 0;
-  let start = index;
-  while (index >= 0) {
-    const text = trimEdges(lines[index] ?? "").text;
-    if (!text) break;
-    if (!(isPhoneLine(text) || isSiteLine(text) || text === ADDRESS_LINE)) break;
-    count += 1;
-    start = index;
-    index -= 1;
-  }
-  if (count < 2) return -1;
-  return starts[start] ?? -1;
+  const phoneAt = index - 2;
+  if (phoneAt < 0) return -1;
+  const phone = trimEdges(lines[phoneAt] ?? "").text;
+  const host = trimEdges(lines[phoneAt + 1] ?? "").text;
+  const address = trimEdges(lines[phoneAt + 2] ?? "").text;
+  if (!isPhoneLine(phone) || !isSiteLine(host) || address !== ADDRESS_LINE) return -1;
+  if (trimEdges(lines[phoneAt - 1] ?? "").text !== "") return -1;
+  let look = phoneAt - 2;
+  while (look >= 0 && trimEdges(lines[look] ?? "").text === "") look -= 1;
+  if (look < 0) return -1;
+  if (trimEdges(lines[look] ?? "").text.endsWith(":")) return -1;
+  return starts[phoneAt] ?? -1;
 }
 
 function footerCutFolded(text: string, link: string | null) {

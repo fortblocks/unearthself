@@ -354,15 +354,50 @@ test("a close with trailing whitespace or a padded separator still swaps", () =>
   assert.equal(shownLetter(`${KEPT} `, LINK), `${KEPT} `);
 });
 
-test("folded amp and apostrophe entities come off, and a trailing phone-host-address remnant comes off", () => {
+test("folded amp and apostrophe entities come off", () => {
   const amped = `Hi Ada,\n\nNorthwind &amp; Co.\n\nKind regards,\nChris`;
   expectLetter(
     `${amped}\n\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon&rsquo;t want these emails? Unsubscribe here and we won&#8217;t contact you again.\n${LINK}`,
     amped,
   );
   assert.equal(letterForStore(amped, LINK), amped);
-  expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`, KEPT);
+  const twoLines = `${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz`;
+  assert.equal(letterForStore(twoLines, LINK), twoLines);
+  assert.equal(shownLetter(twoLines, LINK), twoLines);
+  assert.equal(letterBodyForSend(twoLines, LINK), twoLines);
   assert.equal(letterForStore(`${KEPT}\n\n+1 (403) 823 0506`, LINK), `${KEPT}\n\n+1 (403) 823 0506`);
+});
+
+test("a letter that ends on its own phone, host, or address keeps those lines", () => {
+  const endings = [
+    `P.S. You can find us here:\n${ADDRESS}\nunearthself.xyz`,
+    `Call me any time:\n+1 (403) 823 0506\nunearthself.xyz`,
+    `P.S. Visit or call:\n+1 403 823 0506\n${ADDRESS}`,
+  ];
+  for (const ending of endings) {
+    for (const stored of [`${KEPT}\n\n${ending}`, `${KEPT}\r\n\r\n${ending.replaceAll("\n", "\r\n")}`]) {
+      const body = stored.replace(/\r\n/g, "\n");
+      assert.equal(shownLetter(stored, LINK), body);
+      assert.equal(letterBodyForSend(stored, LINK), body);
+      assert.equal(letterForStore(stored, LINK), body);
+    }
+  }
+});
+
+test("a markerless phone, host, and address run comes off when a blank line sits above it", () => {
+  expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`, KEPT);
+  const afterColon = `${KEPT}\n\nCall me any time:\n\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`;
+  assert.equal(shownLetter(afterColon, LINK), afterColon);
+  assert.equal(letterBodyForSend(afterColon, LINK), afterColon);
+  assert.equal(letterForStore(afterColon, LINK), afterColon);
+});
+
+test("a letter's own phone and host stay when they sit above a real footer", () => {
+  const legal = `${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`;
+  const afterColon = `${KEPT}\n\nCall me any time:\n+1 (403) 823 0506\nunearthself.xyz\n\n${legal}`;
+  expectLetter(afterColon, `${KEPT}\n\nCall me any time:\n+1 (403) 823 0506\nunearthself.xyz`);
+  const againstTheBody = `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz\n${legal}`;
+  expectLetter(againstTheBody, `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz`);
 });
 
 test("the corporate follow-up closes with Kind regards, Chris", () => {
