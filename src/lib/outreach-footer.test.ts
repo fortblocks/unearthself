@@ -361,10 +361,6 @@ test("folded amp and apostrophe entities come off", () => {
     amped,
   );
   assert.equal(letterForStore(amped, LINK), amped);
-  const twoLines = `${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz`;
-  assert.equal(letterForStore(twoLines, LINK), twoLines);
-  assert.equal(shownLetter(twoLines, LINK), twoLines);
-  assert.equal(letterBodyForSend(twoLines, LINK), twoLines);
   assert.equal(letterForStore(`${KEPT}\n\n+1 (403) 823 0506`, LINK), `${KEPT}\n\n+1 (403) 823 0506`);
 });
 
@@ -384,7 +380,7 @@ test("a letter that ends on its own phone, host, or address keeps those lines", 
   }
 });
 
-test("a markerless phone, host, and address run comes off when a blank line sits above it", () => {
+test("w1CutExactThreeLineRemnant cuts phone, host, address after a blank line and no colon", () => {
   expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`, KEPT);
   const afterColon = `${KEPT}\n\nCall me any time:\n\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`;
   assert.equal(shownLetter(afterColon, LINK), afterColon);
@@ -392,12 +388,75 @@ test("a markerless phone, host, and address run comes off when a blank line sits
   assert.equal(letterForStore(afterColon, LINK), afterColon);
 });
 
-test("a letter's own phone and host stay when they sit above a real footer", () => {
+test("a footer slice after a blank line or a single newline comes off once, and a colon lead-in stays", () => {
+  expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz`, KEPT);
+  expectLetter(`${KEPT}\n+1 (403) 823 0506\nunearthself.xyz`, KEPT);
+  expectLetter(`${KEPT}\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz`, KEPT);
+  expectLetter(`${KEPT}\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`, KEPT);
   const legal = `${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`;
   const afterColon = `${KEPT}\n\nCall me any time:\n+1 (403) 823 0506\nunearthself.xyz\n\n${legal}`;
   expectLetter(afterColon, `${KEPT}\n\nCall me any time:\n+1 (403) 823 0506\nunearthself.xyz`);
-  const againstTheBody = `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz\n${legal}`;
-  expectLetter(againstTheBody, `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz`);
+});
+
+test("a marker inside a sentence stays, including quotes, dashes, marks, emoji, and digits", () => {
+  const sentences = [
+    `If you ever wonder "Don't want these emails?" just tell me.`,
+    `(Don't want these emails? Tell me.)`,
+    `Welcome Dr.Christopher Mair, Founding Partner`,
+    `If you ever wonder \u201cDon't want these emails?\u201d just tell me.`,
+    `Wait\u2014Don't want these emails? just tell me.`,
+    `*Don't want these emails? just tell me.`,
+    `[Don't want these emails? just tell me.`,
+    `👋Don't want these emails? just tell me.`,
+    `Room 4Don't want these emails? just tell me.`,
+  ];
+  for (const sentence of sentences) {
+    assert.equal(shownLetter(sentence, LINK), sentence);
+    assert.equal(letterBodyForSend(sentence, LINK), sentence);
+    assert.equal(letterForStore(sentence, LINK), sentence);
+  }
+  const html = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: "example-card",
+      coco: emptyCoco({
+        stage: "draft-ready",
+        stageLabel: "Draft ready",
+        touch: 1,
+        subject: "A note",
+        body: sentences[0],
+        unsubscribeUrl: LINK,
+      }),
+      subject: "A note",
+      body: sentences[0],
+    }),
+  );
+  const textarea = html.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/);
+  assert.equal(textarea?.[1]?.includes("just tell me.") ?? false, true);
+});
+
+test("a non-footer line is never lost", () => {
+  const lines = [
+    `If you ever wonder "Don't want these emails?" just tell me.`,
+    `(Don't want these emails? Tell me.)`,
+    `Welcome Dr.Christopher Mair, Founding Partner`,
+    `The hoodoos are the point.`,
+    `Room 4Don't want these emails? just tell me.`,
+  ];
+  const footers = [
+    `+1 (403) 823 0506\nunearthself.xyz`,
+    `Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    `+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`,
+  ];
+  for (const line of lines) {
+    assert.equal(shownLetter(line, LINK), line);
+    for (const footer of footers) {
+      for (const stored of [`${line}\n\n${footer}`, `${line}\n${footer}`]) {
+        assert.equal(shownLetter(stored, LINK).includes(line), true, line);
+        assert.equal(letterBodyForSend(stored, LINK).includes(line), true, line);
+        assert.equal(letterForStore(stored, LINK).includes(line), true, line);
+      }
+    }
+  }
 });
 
 test("the corporate follow-up closes with Kind regards, Chris", () => {

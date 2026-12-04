@@ -4,8 +4,9 @@
  * Matching trims space, tab, and NBSP from each line, then folds entities.
  * A cut starts at a marker this code emits and walks back over the signature lines above it.
  * A URL, hostname, phone line, or address line is part of the footer only after that marker,
- * or as the full phone, host, address run when a blank line sits above it and the line above that does not end in ":".
- * A marker inside a sentence stays, unless it is glued on with no space, or the notice carries "Unsubscribe here".
+ * or as a contiguous slice of known footer lines that is not under a ":" lead-in.
+ * The exact phone / host / address run after a blank line is w1CutExactThreeLineRemnant.
+ * A marker inside a sentence stays unless a letter or digit is glued to it and the rest of the letter is footer text.
  * A stored close is swapped by normalizeSignOff, after trailing whitespace on that close is ignored.
  * "Christopher\nFounding Partner" (with or without a leading "Kind regards,")
  * and "Kind regards,\nChristopher", including a trailing "---" separator, become "Kind regards,\nChris".
@@ -130,7 +131,12 @@ function consumeToken(text: string) {
   for (const phrase of [RETIRED_LINE, ...BUSINESS_LINES, SOLICITATION_LINE, `${SIGNATORY}, ${TITLE}`]) {
     if (rest.startsWith(phrase)) return index + phrase.length;
   }
-  if (rest.startsWith(NOTICE_START) || isPrefixLine(rest, NOTICE_START) || isPrefixLine(rest, SOLICITATION_LINE)) return text.length;
+  if (isPrefixLine(rest, NOTICE_START) || isPrefixLine(rest, SOLICITATION_LINE)) return text.length;
+  if (rest.startsWith(NOTICE_START)) {
+    const after = rest.slice(NOTICE_START.length).trim();
+    if (!after || /^Unsubscribe here\b/i.test(after) || /^<a href=/i.test(after)) return text.length;
+    return 0;
+  }
   if (rest.startsWith(SIGNATORY)) {
     const after = rest.slice(SIGNATORY.length);
     if (after === "" || /^, Founding Partner\b/.test(after) || /^ Founding Partner\b/.test(after) || /^<br\b/i.test(after)) {
@@ -168,7 +174,7 @@ function isFooterBlob(text: string) {
 }
 
 function hasStrongMarker(text: string) {
-  if (text.startsWith(NOTICE_START) || isPrefixLine(text, NOTICE_START)) return true;
+  if (isNoticeText(text)) return true;
   if (text === SOLICITATION_LINE || isPrefixLine(text, SOLICITATION_LINE)) return true;
   if (BUSINESS_LINES.some((line) => text.includes(line)) || text.includes(RETIRED_LINE)) return true;
   if (text.includes(`${SIGNATORY}, ${TITLE}`) || text.includes(`${SIGNATORY} ${TITLE}`) || /Christopher Mair<br/i.test(text)) return true;
@@ -184,7 +190,8 @@ function wholeLineMarker(text: string, next: string) {
   if (text === SIGNATORY && next === TITLE) return true;
   if (text === `${SIGNATORY}, ${TITLE}`) return true;
   if (text === RETIRED_LINE || BUSINESS_LINES.includes(text) || text === SOLICITATION_LINE) return true;
-  if (text.startsWith(NOTICE_START) || isPrefixLine(text, NOTICE_START) || isPrefixLine(text, SOLICITATION_LINE)) return true;
+  if (isNoticeText(text) || (text.startsWith(NOTICE_START) && isCardLink(next))) return true;
+  if (isPrefixLine(text, SOLICITATION_LINE)) return true;
   if (/^unsubscribe:\s+https?:\/\//i.test(text)) return true;
   if (/^<a href="[^"]+">unsubscribe<\/a>$/i.test(text)) return true;
   const card = text.match(CARD_LINK);
@@ -193,13 +200,27 @@ function wholeLineMarker(text: string, next: string) {
   return hasStrongMarker(text) && isFooterBlob(text);
 }
 
+/** A marker is glued only when a letter or digit sits directly against it. Quotes, dashes, and punctuation do not count. */
 function glued(text: string, at: number) {
-  return at > 0 && !/[ \t]/.test(text[at - 1] ?? "");
+  if (at <= 0) return false;
+  return /[A-Za-z0-9]/.test(text[at - 1] ?? "");
+}
+
+function isNoticeText(text: string) {
+  if (text === NOTICE_START || isPrefixLine(text, NOTICE_START)) return true;
+  if (!text.startsWith(NOTICE_START)) return false;
+  const rest = text.slice(NOTICE_START.length).trim();
+  return /^Unsubscribe here\b/i.test(rest) || /^<a href=/i.test(rest);
+}
+
+function isCardLink(text: string) {
+  const card = text.match(CARD_LINK);
+  return Boolean(card && text === card[0]);
 }
 
 /**
  * Where a footer marker starts on this line.
- * 0 means the whole line. A later index is a mid-line cut: glued, or a notice that carries "Unsubscribe here".
+ * 0 means the whole line. A later index is a mid-line cut only when a letter or digit is glued to a marker whose tail is footer text.
  */
 function markerAt(line: string, nextLine: string) {
   const trimmed = trimEdges(line);
@@ -209,7 +230,7 @@ function markerAt(line: string, nextLine: string) {
   const text = trimmed.text;
   const spots: number[] = [];
   const noticeAt = text.indexOf(NOTICE_START);
-  if (noticeAt > 0 && (glued(text, noticeAt) || text.slice(noticeAt).includes("Unsubscribe here"))) spots.push(trimmed.from + noticeAt);
+  if (noticeAt > 0 && glued(text, noticeAt) && isNoticeText(text.slice(noticeAt))) spots.push(trimmed.from + noticeAt);
   if (noticeAt < 0) {
     for (let length = Math.min(text.length, NOTICE_START.length - 1); length >= PREFIX_MIN; length -= 1) {
       const prefix = NOTICE_START.slice(0, length);
@@ -273,21 +294,11 @@ function isContactLine(text: string) {
   return isPhoneLine(text) || isSiteLine(text) || text === ADDRESS_LINE;
 }
 
-/** A phone, host, or address line that follows a ":" lead-in, or that sits on the letter with no blank line, stays. */
+/** A contact line stays when the nearest line above it is a ":" lead-in. A single newline does not protect a footer slice. */
 function contactLinesBelongToLetter(lines: string[], index: number) {
   let top = index;
   while (top > 0 && isContactLine(trimEdges(lines[top - 1] ?? "").text)) top -= 1;
-  let look = top - 1;
-  let sawBlank = false;
-  while (look >= 0 && trimEdges(lines[look] ?? "").text === "") {
-    sawBlank = true;
-    look -= 1;
-  }
-  if (look < 0) return false;
-  const above = trimEdges(lines[look] ?? "").text;
-  if (isNameOrTitle(above)) return false;
-  if (above.endsWith(":")) return true;
-  return !sawBlank;
+  return precededByColon(lines, top);
 }
 
 function extendBack(lines: string[], lineIndex: number, col: number) {
@@ -332,25 +343,94 @@ function lineStarts(text: string) {
   return starts;
 }
 
-/**
- * A markerless remnant, and only the full phone / host / address run.
- * A blank line must sit directly above it, and the nearest line above that must not end in ":".
- */
-function remnantCut(lines: string[], starts: number[]) {
+function precededByColon(lines: string[], start: number) {
+  let look = start - 1;
+  while (look >= 0 && trimEdges(lines[look] ?? "").text === "") look -= 1;
+  if (look < 0) return false;
+  return trimEdges(lines[look] ?? "").text.endsWith(":");
+}
+
+function lineKind(text: string) {
+  if (text === RETIRED_LINE) return "retired";
+  if (text === `${SIGNATORY}, ${TITLE}`) return "nameTitle";
+  if (text === SIGNATORY) return "name";
+  if (text === TITLE) return "title";
+  if (isPhoneLine(text)) return "phone";
+  if (isSiteLine(text)) return "site";
+  if (BUSINESS_LINES.includes(text)) return "business";
+  if (text === ADDRESS_LINE) return "address";
+  if (text === SOLICITATION_LINE || isPrefixLine(text, SOLICITATION_LINE)) return "solicit";
+  if (isNoticeText(text)) return "notice";
+  if (isCardLink(text)) return "link";
+  if (/^unsubscribe:\s+https?:\/\//i.test(text) || /^<a href="[^"]+">unsubscribe<\/a>$/i.test(text)) return "unsub";
+  return "";
+}
+
+/** Known footer orders. A slice must be a contiguous run of one of these. */
+const FOOTER_ORDERS = [
+  ["retired", "name", "title", "phone", "site", "business", "address", "solicit", "notice", "link"],
+  ["name", "title", "phone", "site", "business", "address", "solicit", "notice", "link"],
+  ["nameTitle", "phone", "site", "business", "address", "solicit", "notice", "link"],
+  ["phone", "site", "business", "address", "solicit", "notice", "link"],
+  ["phone", "site", "address"],
+  ["address", "solicit", "notice", "link"],
+  ["solicit", "notice", "link"],
+  ["notice", "link"],
+];
+
+function isContiguousFooterSlice(kinds: string[]) {
+  if (kinds.length < 2) return false;
+  return FOOTER_ORDERS.some((order) => {
+    for (let start = 0; start + kinds.length <= order.length; start += 1) {
+      if (kinds.every((kind, index) => order[start + index] === kind)) return true;
+    }
+    return false;
+  });
+}
+
+function isExactThreeLineRemnant(kinds: string[]) {
+  return kinds.length === 3 && kinds[0] === "phone" && kinds[1] === "site" && kinds[2] === "address";
+}
+
+function trailingFooterLines(lines: string[]) {
   let index = lines.length - 1;
   while (index >= 0 && trimEdges(lines[index] ?? "").text === "") index -= 1;
-  const phoneAt = index - 2;
-  if (phoneAt < 0) return -1;
-  const phone = trimEdges(lines[phoneAt] ?? "").text;
-  const host = trimEdges(lines[phoneAt + 1] ?? "").text;
-  const address = trimEdges(lines[phoneAt + 2] ?? "").text;
-  if (!isPhoneLine(phone) || !isSiteLine(host) || address !== ADDRESS_LINE) return -1;
-  if (trimEdges(lines[phoneAt - 1] ?? "").text !== "") return -1;
-  let look = phoneAt - 2;
-  while (look >= 0 && trimEdges(lines[look] ?? "").text === "") look -= 1;
-  if (look < 0) return -1;
-  if (trimEdges(lines[look] ?? "").text.endsWith(":")) return -1;
-  return starts[phoneAt] ?? -1;
+  const kinds: string[] = [];
+  let start = index + 1;
+  while (index >= 0) {
+    const text = trimEdges(lines[index] ?? "").text;
+    if (!text) break;
+    const kind = lineKind(text);
+    if (!kind) break;
+    kinds.push(kind);
+    start = index;
+    index -= 1;
+  }
+  kinds.reverse();
+  return { start, kinds };
+}
+
+/**
+ * W1. Chris can flip this one rule.
+ * An exact phone / host / address run is cut only when a blank line sits directly above it
+ * and the nearest line above that does not end in ":".
+ */
+function w1CutExactThreeLineRemnant(lines: string[], starts: number[]) {
+  const block = trailingFooterLines(lines);
+  if (!isExactThreeLineRemnant(block.kinds)) return -1;
+  if (block.start <= 0 || trimEdges(lines[block.start - 1] ?? "").text !== "") return -1;
+  if (precededByColon(lines, block.start)) return -1;
+  return starts[block.start] ?? -1;
+}
+
+/** W7. A trailing block of exact footer lines, in footer order, with no ":" lead-in. The three-line blank-line case stays in W1. */
+function w7CutFooterSlice(lines: string[], starts: number[]) {
+  const block = trailingFooterLines(lines);
+  if (!isContiguousFooterSlice(block.kinds)) return -1;
+  if (precededByColon(lines, block.start)) return -1;
+  const blankAbove = block.start > 0 && trimEdges(lines[block.start - 1] ?? "").text === "";
+  if (isExactThreeLineRemnant(block.kinds) && blankAbove) return -1;
+  return starts[block.start] ?? -1;
 }
 
 function footerCutFolded(text: string, link: string | null) {
@@ -362,8 +442,10 @@ function footerCutFolded(text: string, link: string | null) {
     const cut = extendBack(lines, index, at);
     return (starts[cut.line] ?? 0) + cut.col;
   }
-  const remnant = remnantCut(lines, starts);
-  if (remnant >= 0) return remnant;
+  const threeLine = w1CutExactThreeLineRemnant(lines, starts);
+  if (threeLine >= 0) return threeLine;
+  const slice = w7CutFooterSlice(lines, starts);
+  if (slice >= 0) return slice;
   if (link) {
     const trailing = `\n\n${link}`;
     if (text.endsWith(trailing)) return text.length - trailing.length;
