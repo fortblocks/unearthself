@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { CLIENT_SECRET_ENV_NAMES } from "./client-bundle-guard.ts";
 import { HUNTER_OUTREACH_KEY, qualifyingFailures, readOutreachRecord, type OutreachRecord } from "./hunter-outreach.ts";
 import { dncBlocks } from "./hunter-phase.ts";
-import { REPLY_WATCHER_RETURN, REPLY_WATCHER_WRITE_TOKEN_ENV, handleReplyWatcher } from "./reply-watcher.ts";
+import { REPLY_WATCHER_RETURN, REPLY_WATCHER_UNMATCHED_KEY, REPLY_WATCHER_WRITE_TOKEN_ENV, handleReplyWatcher } from "./reply-watcher.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { LEADS_KEY, emptyBook, loadBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -24,8 +24,10 @@ function memoryRedis() {
   const values = new Map<string, unknown>();
   const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
+  const lists = new Map<string, string[]>();
   const redis = {
     hashes,
+    lists,
     async get<T>(key: string): Promise<T | null> {
       if (!lock.unexpired(key)) return null;
       return (values.get(key) as T) ?? null;
@@ -77,14 +79,25 @@ function memoryRedis() {
     async hgetall(key: string) {
       return hashes.get(key) ?? {};
     },
-    async lpush() {
-      return 1;
+    async lpush(key: string, value: unknown) {
+      const list = lists.get(key) ?? [];
+      list.unshift(String(value));
+      lists.set(key, list);
+      return list.length;
+    },
+    async rpush(key: string, value: string) {
+      const list = lists.get(key) ?? [];
+      list.push(String(value));
+      lists.set(key, list);
+      return list.length;
     },
     async ltrim() {
       return "OK";
     },
-    async lrange() {
-      return [];
+    async lrange(key: string, start: number, stop: number) {
+      const list = lists.get(key) ?? [];
+      const end = stop < 0 ? list.length : stop + 1;
+      return list.slice(start, end);
     },
   };
   return redis;
@@ -270,7 +283,11 @@ describe("POST /api/hunter/reply-watcher", () => {
       const keptOther = book.book.companies.find((row) => row.id === "cy");
       assert.ok(stored);
       assert.deepEqual(withoutWatch(stored), person);
-      assert.deepEqual(stored.replyWatch?.events, [{ type: item.type, at, messageId: item.messageId }]);
+      assert.equal(stored.replyWatch?.events.length, 1);
+      assert.equal(stored.replyWatch?.events[0]?.type, item.type);
+      assert.equal(stored.replyWatch?.events[0]?.at, at);
+      assert.equal(stored.replyWatch?.events[0]?.messageId, item.messageId);
+      assert.equal(typeof stored.replyWatch?.events[0]?.recordedAt, "string");
       assert.equal(stored.consent?.country, "Canada");
       assert.equal(stored.cocoDraft, "checked");
       assert.equal(stored.review, "approved");
@@ -325,7 +342,7 @@ describe("POST /api/hunter/reply-watcher", () => {
     assert.equal(await readOutreachRecord(redis as unknown as LeadsRedis, "bea"), null);
   });
 
-  test("posting the same Gmail message id again changes nothing", async () => {
+  test("posting the same type and Gmail message id again changes nothing", async () => {
     const redis = use(memoryRedis());
     const person = company({ id: "ada" });
     const sibling = company({ id: "bea", email: "bea@northwind.example", buyerName: "Bea North" });
@@ -334,7 +351,7 @@ describe("POST /api/hunter/reply-watcher", () => {
     assert.equal(first.status, 200);
     const before = await snapshot(redis);
     const second = await post(
-      event({ type: "opt-out", messageId: "samegmailid01", removeCompany: true, at: new Date(Date.now() - 60_000).toISOString() }),
+      event({ type: "opt-out", messageId: "samegmailid01", at: new Date(Date.now() - 60_000).toISOString(), mailbox: "later@badlandsbootcamp.com" }),
       `Bearer ${TOKEN}`,
     );
     assert.equal(second.status, 200);
@@ -344,6 +361,9 @@ describe("POST /api/hunter/reply-watcher", () => {
     const today = edmontonToday();
     const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
     assert.equal(dncBlocks(dnc, sibling.domain, sibling.email, today), false);
+    const book = await loadBook();
+    assert.equal(book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events.length, 1);
+    assert.equal(book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events[0]?.mailbox, undefined);
   });
 
   test("an unknown recipient is refused and nothing is written", async () => {
@@ -365,5 +385,300 @@ describe("POST /api/hunter/reply-watcher", () => {
     );
     assert.equal(otherCard.status, 404);
     assert.deepEqual(await snapshot(redis), before);
+  });
+
+  test("an unmatched opt-out still writes the do-not-contact list and logs the event", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const before = await snapshot(redis);
+    const response = await post(
+      event({
+        type: "opt-out",
+        email: "nobody@northwind.example",
+        messageId: "<odd@mail.gmail.com>",
+        at: "not-a-time",
+      }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { ok: boolean; unmatched: boolean };
+    assert.equal(body.ok, true);
+    assert.equal(body.unmatched, true);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, "northwind.example", "nobody@northwind.example", today), true);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), false);
+    const lines = redis.lists.get(REPLY_WATCHER_UNMATCHED_KEY) ?? [];
+    assert.equal(lines.length, 1);
+    const logged = JSON.parse(lines[0] ?? "{}") as { reason: string; email: string; messageId: string; at: string; rawAt?: string };
+    assert.equal(logged.reason, "unmatched");
+    assert.equal(logged.email, "nobody@northwind.example");
+    assert.equal(logged.messageId, "<odd@mail.gmail.com>");
+    assert.equal(logged.rawAt, "not-a-time");
+    assert.notEqual(logged.at, "not-a-time");
+    assert.equal(Number.isNaN(Date.parse(logged.at)), false);
+    const book = await loadBook();
+    assert.deepEqual(book.book.companies, before.companies);
+    assert.equal(book.book.companies[0]?.consent?.country, "Canada");
+  });
+
+  test("an opt-out stops every card on that address", async () => {
+    const redis = use(memoryRedis());
+    const ada = company({ id: "ada", email: "ada@northwind.example" });
+    const copy = company({ id: "bea", email: "ada@northwind.example", buyerName: "Bea North" });
+    const other = company({ id: "cy", email: "cy@northwind.example", buyerName: "Cy North" });
+    await seed(redis, [ada, copy, other]);
+    const at = "2020-01-01T00:00:00Z";
+    const response = await post(
+      event({ type: "opt-out", cardId: "ada", messageId: "<id@mail.gmail.com>", at }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const book = await loadBook();
+    const storedAda = book.book.companies.find((row) => row.id === "ada");
+    const storedCopy = book.book.companies.find((row) => row.id === "bea");
+    const storedOther = book.book.companies.find((row) => row.id === "cy");
+    assert.equal(storedAda?.replyWatch?.events.length, 1);
+    assert.equal(storedCopy?.replyWatch?.events.length, 1);
+    assert.equal(storedAda?.replyWatch?.events[0]?.messageId, "<id@mail.gmail.com>");
+    assert.equal(storedAda?.replyWatch?.events[0]?.at, "2020-01-01T00:00:00.000Z");
+    assert.equal(storedAda?.replyWatch?.events[0]?.rawAt, at);
+    assert.equal(storedCopy?.replyWatch?.events[0]?.messageId, "<id@mail.gmail.com>");
+    assert.equal(storedOther?.replyWatch, undefined);
+    assert.deepEqual(withoutWatch(storedOther ?? other), other);
+    const adaRecord = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    const copyRecord = await readOutreachRecord(redis as unknown as LeadsRedis, "bea");
+    assert.ok(adaRecord?.optedOutAt);
+    assert.ok(copyRecord?.optedOutAt);
+    assert.equal(await readOutreachRecord(redis as unknown as LeadsRedis, "cy"), null);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, ada.domain, ada.email, today), true);
+    assert.equal(dncBlocks(dnc, other.domain, other.email, today), false);
+    assert.equal(storedAda?.consent?.country, "Canada");
+  });
+
+  test("the event cap does not block an opt-out", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    person.replyWatch = {
+      events: Array.from({ length: 50 }, (_, index) => ({
+        type: "reply" as const,
+        at: "2026-12-01T00:00:00.000Z",
+        messageId: `prior-${index}`,
+      })),
+    };
+    await seed(redis, [person]);
+    const response = await post(event({ type: "opt-out", messageId: "optout-past-cap" }), `Bearer ${TOKEN}`);
+    assert.equal(response.status, 200);
+    const book = await loadBook();
+    const stored = book.book.companies.find((row) => row.id === "ada");
+    assert.equal(stored?.replyWatch?.events.length, 51);
+    assert.equal(stored?.replyWatch?.events[50]?.type, "opt-out");
+    assert.equal(stored?.replyWatch?.events[0]?.messageId, "prior-0");
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), true);
+    const blocked = await post(event({ type: "reply", messageId: "reply-past-cap" }), `Bearer ${TOKEN}`);
+    assert.equal(blocked.status, 409);
+    const after = await loadBook();
+    assert.equal(after.book.companies.find((row) => row.id === "ada")?.replyWatch?.events.length, 51);
+  });
+
+  test("a reply followed by an opt-out on the same message id records both", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const messageId = "same-id-two-types";
+    const reply = await post(event({ type: "reply", messageId }), `Bearer ${TOKEN}`);
+    assert.equal(reply.status, 200);
+    const optOut = await post(event({ type: "opt-out", messageId }), `Bearer ${TOKEN}`);
+    assert.equal(optOut.status, 200);
+    const body = (await optOut.json()) as { duplicate: boolean };
+    assert.equal(body.duplicate, false);
+    const book = await loadBook();
+    const events = book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events ?? [];
+    assert.deepEqual(events.map((item) => item.type), ["reply", "opt-out"]);
+    assert.equal(events[0]?.messageId, messageId);
+    assert.equal(events[1]?.messageId, messageId);
+    const record = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    assert.ok(record?.repliedAt);
+    assert.ok(record?.optedOutAt);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), true);
+  });
+
+  test("an opt-out that widens from the person to the company is recorded", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    const sibling = company({ id: "bea", email: "bea@northwind.example", buyerName: "Bea North" });
+    await seed(redis, [person, sibling]);
+    const messageId = "widen-scope-1";
+    const first = await post(event({ type: "opt-out", messageId }), `Bearer ${TOKEN}`);
+    assert.equal(first.status, 200);
+    const book = await loadBook();
+    const earlier = structuredClone(book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events[0]);
+    const optedOutAt = (await readOutreachRecord(redis as unknown as LeadsRedis, "ada"))?.optedOutAt;
+    const second = await post(event({ type: "opt-out", messageId, removeCompany: true }), `Bearer ${TOKEN}`);
+    assert.equal(second.status, 200);
+    const widened = (await second.json()) as { duplicate: boolean };
+    assert.equal(widened.duplicate, false);
+    const after = await loadBook();
+    const events = after.book.companies.find((row) => row.id === "ada")?.replyWatch?.events ?? [];
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0], earlier);
+    assert.equal(events[1]?.removeCompany, true);
+    assert.equal(events[1]?.messageId, messageId);
+    const record = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    assert.equal(record?.optOutScope, "company");
+    assert.equal(record?.optedOutAt, optedOutAt);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, sibling.domain, sibling.email, today), true);
+    assert.deepEqual(after.book.companies.find((row) => row.id === "bea"), sibling);
+    const third = await post(event({ type: "opt-out", messageId }), `Bearer ${TOKEN}`);
+    assert.equal(third.status, 200);
+    assert.equal(((await third.json()) as { duplicate: boolean }).duplicate, true);
+    const still = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    assert.equal(still?.optOutScope, "company");
+    const finalBook = await loadBook();
+    assert.equal(finalBook.book.companies.find((row) => row.id === "ada")?.replyWatch?.events.length, 2);
+  });
+
+  test("mailbox, thread, evidence, bounce fields, and writer are stored", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const response = await post(
+      event({
+        type: "bounce",
+        messageId: "fields-msg-1",
+        bounceKind: "soft",
+        bounceCode: "4.2.2",
+        mailbox: "chris@badlandsbootcamp.com",
+        threadId: "thread-1",
+        evidence: "human read",
+        writer: "reply-watcher",
+      }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const book = await loadBook();
+    const logged = book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events[0];
+    assert.equal(logged?.mailbox, "chris@badlandsbootcamp.com");
+    assert.equal(logged?.threadId, "thread-1");
+    assert.equal(logged?.evidence, "human read");
+    assert.equal(logged?.bounceKind, "soft");
+    assert.equal(logged?.bounceCode, "4.2.2");
+    assert.equal(logged?.writer, "reply-watcher");
+    assert.equal(typeof logged?.recordedAt, "string");
+    assert.equal(Number.isNaN(Date.parse(logged?.recordedAt ?? "")), false);
+    const record = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    const stored = record?.events[0] as { mailbox?: string; evidence?: string; writer?: string; recordedAt?: string };
+    assert.equal(stored?.mailbox, "chris@badlandsbootcamp.com");
+    assert.equal(stored?.evidence, "human read");
+    assert.equal(stored?.writer, "reply-watcher");
+    assert.equal(typeof stored?.recordedAt, "string");
+  });
+
+  test("an earlier event is left unchanged when a later event is stored", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const first = await post(event({ type: "reply", messageId: "earlier-msg" }), `Bearer ${TOKEN}`);
+    assert.equal(first.status, 200);
+    const book = await loadBook();
+    const earlier = structuredClone(book.book.companies.find((row) => row.id === "ada")?.replyWatch?.events[0]);
+    const second = await post(
+      event({
+        type: "reply",
+        messageId: "later-msg",
+        mailbox: "chris@badlandsbootcamp.com",
+        evidence: "the quoted phrase",
+        writer: "reply-watcher",
+      }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(second.status, 200);
+    const after = await loadBook();
+    const events = after.book.companies.find((row) => row.id === "ada")?.replyWatch?.events ?? [];
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0], earlier);
+    assert.equal(events[1]?.mailbox, "chris@badlandsbootcamp.com");
+    assert.equal(events[0]?.mailbox, undefined);
+  });
+
+  test("a hard bounce suppresses every card on that address, including one already at the cap", async () => {
+    const redis = use(memoryRedis());
+    const ada = company({ id: "ada", email: "ada@northwind.example" });
+    const copy = company({ id: "bea", email: "ada@northwind.example", buyerName: "Bea North" });
+    const other = company({ id: "cy", email: "cy@northwind.example", buyerName: "Cy North" });
+    const full = Array.from({ length: 50 }, (_, index) => ({
+      type: "reply" as const,
+      at: "2026-12-01T00:00:00.000Z",
+      messageId: `prior-${index}`,
+    }));
+    ada.replyWatch = { events: full };
+    copy.replyWatch = { events: full.map((item) => ({ ...item })) };
+    await seed(redis, [ada, copy, other]);
+    const response = await post(
+      event({ type: "bounce", bounceKind: "hard", bounceCode: "5.1.1", messageId: "hard-bounce-1" }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const book = await loadBook();
+    const storedAda = book.book.companies.find((row) => row.id === "ada");
+    const storedCopy = book.book.companies.find((row) => row.id === "bea");
+    const storedOther = book.book.companies.find((row) => row.id === "cy");
+    assert.equal(storedAda?.replyWatch?.events.length, 51);
+    assert.equal(storedCopy?.replyWatch?.events.length, 51);
+    assert.equal(storedAda?.replyWatch?.events[50]?.bounceKind, "hard");
+    assert.equal(storedCopy?.replyWatch?.events[50]?.bounceKind, "hard");
+    assert.equal(storedAda?.replyWatch?.events[0]?.messageId, "prior-0");
+    assert.equal(storedOther?.replyWatch, undefined);
+    const adaRecord = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    const copyRecord = await readOutreachRecord(redis as unknown as LeadsRedis, "bea");
+    assert.ok(adaRecord?.bouncedAt);
+    assert.equal(adaRecord?.bouncedEmail, "ada@northwind.example");
+    assert.ok(copyRecord?.bouncedAt);
+    assert.equal(copyRecord?.bouncedEmail, "ada@northwind.example");
+    assert.equal(await readOutreachRecord(redis as unknown as LeadsRedis, "cy"), null);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, ada.domain, ada.email, today), true);
+    assert.equal(dncBlocks(dnc, copy.domain, copy.email, today), true);
+    assert.equal(dncBlocks(dnc, other.domain, other.email, today), false);
+    assert.equal(qualifyingFailures(storedAda ?? ada, adaRecord, dnc, today).includes("do-not-contact"), true);
+    assert.equal(qualifyingFailures(storedCopy ?? copy, copyRecord, dnc, today).includes("do-not-contact"), true);
+  });
+
+  test("a soft bounce is marked soft and does not suppress the address", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    const copy = company({ id: "bea", email: "ada@northwind.example", buyerName: "Bea North" });
+    await seed(redis, [person, copy]);
+    const response = await post(
+      event({ type: "bounce", cardId: "ada", bounceKind: "soft", bounceCode: "4.2.2", messageId: "soft-bounce-1" }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const book = await loadBook();
+    const stored = book.book.companies.find((row) => row.id === "ada");
+    const keptCopy = book.book.companies.find((row) => row.id === "bea");
+    assert.equal(stored?.replyWatch?.events.length, 1);
+    assert.equal(stored?.replyWatch?.events[0]?.bounceKind, "soft");
+    assert.equal(stored?.replyWatch?.events[0]?.bounceCode, "4.2.2");
+    assert.deepEqual(keptCopy, copy);
+    const record = await readOutreachRecord(redis as unknown as LeadsRedis, "ada");
+    assert.equal(record?.bouncedAt, undefined);
+    assert.equal(record?.bouncedEmail, undefined);
+    assert.equal(record?.events.length, 1);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), false);
+    assert.equal(qualifyingFailures(stored ?? person, record, dnc, today).includes("bounced-email"), false);
+    assert.equal(qualifyingFailures(stored ?? person, record, dnc, today).includes("do-not-contact"), false);
   });
 });
