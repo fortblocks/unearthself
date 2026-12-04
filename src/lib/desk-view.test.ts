@@ -223,12 +223,16 @@ test("Send now's look and line follow the real enable value", () => {
 test("the plain-text footer split anchors on the #116 two-line signature and the legacy one-liner", () => {
   const body = "Hello Ada,\n\nI'm Chris, one of the founders of Unearth Self.\n\nKind regards,\nChris";
   const footer116 = "Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme of Unearth Self\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
-  const split = splitLetterFooter(`${body}\n\n${footer116}`);
-  assert.equal(split.body, body);
+  const whole = `${body}\n\n${footer116}`;
+  const split = splitLetterFooter(whole);
+  assert.equal(split.body, `${body}\n`, "the blank line before the footer is kept, not trimmed");
+  assert.equal(`${split.body}\n${split.footer?.join("\n")}`, whole, "body and footer rejoin to the sent text byte for byte");
+  const spaced = splitLetterFooter(`Hello  \n\n\n\nKind regards,\nChris  \n\nChristopher Mair, Founding Partner`);
+  assert.equal(spaced.body, "Hello  \n\n\n\nKind regards,\nChris  \n", "blank-line runs and trailing spaces survive");
   assert.equal(split.footer?.[0], "Christopher Mair");
   assert.equal(split.footer?.[1], "Founding Partner");
   const legacy = splitLetterFooter(`${body}\n\nChristopher Mair, Founding Partner\n+1 403 823 0506`);
-  assert.equal(legacy.body, body);
+  assert.equal(legacy.body, `${body}\n`);
   assert.equal(legacy.footer?.[0], "Christopher Mair, Founding Partner");
   const none = splitLetterFooter("Hello.\n\nChristopher Mair\nSomething else");
   assert.equal(none.footer, null);

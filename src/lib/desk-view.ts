@@ -425,6 +425,7 @@ const ANCHOR_LEGACY = "Christopher Mair, Founding Partner";
  * Display-only split of the plain-text preview into body and footer. Anchors: a line "Christopher Mair"
  * followed by "Founding Partner" (the #116 footer), or the legacy one-line "Christopher Mair, Founding Partner".
  * The last match wins, so a signature mentioned in the letter never cuts it. No match: everything is body.
+ * body + "\n" + footer.join("\n") is the input, byte for byte.
  */
 export function splitLetterFooter(text: string): { body: string; footer: string[] | null } {
   const lines = text.split("\n");
@@ -437,7 +438,8 @@ export function splitLetterFooter(text: string): { body: string; footer: string[
     }
   }
   if (at < 0) return { body: text, footer: null };
-  return { body: lines.slice(0, at).join("\n").replace(/\s+$/, ""), footer: lines.slice(at) };
+  // Never trim or normalise: blank-line runs and trailing spaces render exactly as they will be sent (#116).
+  return { body: lines.slice(0, at).join("\n"), footer: lines.slice(at) };
 }
 
 const NOWRAP = "356 4th Street West";
