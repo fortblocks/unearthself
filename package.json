@@ -12,6 +12,7 @@
     "build": "vite build && node scripts/fix-ssr-entry.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
     "hunter:dry": "node --experimental-strip-types src/lib/hunter-dry-run.ts",
     "leads:recover-lost": "node --experimental-strip-types scripts/recover-lost-hunter-cards.ts",
     "leads:recheck-email-mx": "node --experimental-strip-types scripts/recheck-false-email-mx.ts",
