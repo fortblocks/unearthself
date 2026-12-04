@@ -85,8 +85,9 @@ export function toggleBulkSelectAll(sendableIds: readonly string[], selected: Re
 
 const buttonClass =
   "inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-ember bg-ember px-3 text-sm font-semibold text-coal";
+/** Solid disabled (§7.1 / §7.7): muted on fossil, 5.61:1, no opacity. Used by Send All at zero and by Send these while sending. */
 const buttonDisabledClass =
-  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-shale";
+  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-transparent bg-fossil px-3 text-sm font-semibold text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal";
 const quietClass =
   "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
 
@@ -188,9 +189,10 @@ export function LeadBulkBar({
           id: "lead-send-all",
           type: "button",
           className: sendDisabled ? buttonDisabledClass : buttonClass,
-          disabled: sendDisabled,
+          // Stays focusable so the helper (title) is reachable; a click is ignored while it cannot send.
+          "aria-disabled": sendDisabled || undefined,
           title,
-          onClick: onOpenConfirm,
+          onClick: sendDisabled ? undefined : onOpenConfirm,
         },
         sendAllLabel(selectedCount),
       ),
