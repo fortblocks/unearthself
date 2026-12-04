@@ -18,9 +18,12 @@ export const DROP_LABELS: Record<DropReason, string> = {
   notBuyerJudged: "not judged a buyer",
   judgmentUnavailable: "buyer judgement unavailable",
   "empty-domain": "empty domain",
-  "already-on-book": "already on the book",
+  "merged-existing": "same-batch duplicate merged into an existing row",
   "id-collision": "id collision",
 };
+
+/** A merge into a row already on the book. It is not a drop. */
+const MERGED_REASONS = new Set<DropReason>(["merged-existing"]);
 
 /**
  * One sentence for a run that stored a funnel. Null when the record has no funnel,
@@ -28,12 +31,18 @@ export const DROP_LABELS: Record<DropReason, string> = {
  */
 export function formatFunnelDrops(funnel: Pick<HunterFunnel, "drops"> | null | undefined): string | null {
   if (!funnel) return null;
-  const parts: string[] = [];
+  const dropped: string[] = [];
+  const merged: string[] = [];
   for (const reason of DROP_REASONS) {
     const count = funnel.drops?.[reason];
     if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) continue;
-    parts.push(`${count} ${DROP_LABELS[reason]}`);
+    const part = `${count} ${DROP_LABELS[reason]}`;
+    if (MERGED_REASONS.has(reason)) merged.push(part);
+    else dropped.push(part);
   }
-  if (parts.length === 0) return "No drops recorded";
-  return `Dropped: ${parts.join(", ")}`;
+  if (dropped.length === 0 && merged.length === 0) return "No drops recorded";
+  const sentences: string[] = [];
+  if (dropped.length > 0) sentences.push(`Dropped: ${dropped.join(", ")}`);
+  if (merged.length > 0) sentences.push(`Merged: ${merged.join(", ")}`);
+  return sentences.join(". ");
 }

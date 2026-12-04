@@ -48,7 +48,7 @@ import {
   countsForToday,
   hunterStop,
 } from "./hunter-cap.ts";
-import { appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
+import { apolloLogNote, appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
 import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import {
@@ -870,7 +870,11 @@ function logFiling(entry: { id: string; domain: string; reason: string; matchedI
   };
   if (entry.matchedId) line.matchedId = entry.matchedId;
   if (typeof entry.changed === "boolean") line.changed = entry.changed;
-  console.info(JSON.stringify(line));
+  try {
+    console.info(JSON.stringify(line));
+  } catch {
+    return;
+  }
 }
 
 /**
@@ -935,13 +939,14 @@ export function fileHunterCards(
     }
     if (index === -1) {
       const id = nextCompanyId(next);
-      if (next.some((company) => company.id === id)) {
+      const collision = next.some((company) => company.id === id);
+      next.unshift(applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today), opts.today)));
+      if (collision) {
         noteDrop("id-collision");
         logFiling({ id, domain, reason: "id-collision" });
-      } else {
-        logFiling({ id, domain, reason: "filed" });
+        continue;
       }
-      next.unshift(applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today), opts.today)));
+      logFiling({ id, domain, reason: "filed" });
       filed += 1;
       continue;
     }
@@ -982,8 +987,8 @@ export function fileHunterCards(
       opts.today,
     ));
     const changed = JSON.stringify(existing) !== JSON.stringify(next[index]);
-    noteDrop("already-on-book");
-    logFiling({ id: existing.id, domain, reason: "already-on-book", matchedId: existing.id, changed });
+    noteDrop("merged-existing");
+    logFiling({ id: existing.id, domain, reason: "merged-existing", matchedId: existing.id, changed });
     updated += 1;
   }
   return { companies: next, filed, updated, contactReady: countContactReadyGain(companies, next), drops };
@@ -1834,10 +1839,11 @@ async function confirmCampaignAfterPersist(
   pending: { orgId: string; domain: string }[],
   presentDomains: ReadonlySet<string>,
   rejectedDomains: ReadonlySet<string>,
+  requeueTally?: { count: number },
 ) {
   if (pending.length === 0) return;
   const state = await readCampaign(redis, today);
-  await saveCampaign(redis, settleFiledRows(state, pending, presentDomains, rejectedDomains));
+  await saveCampaign(redis, settleFiledRows(state, pending, presentDomains, rejectedDomains, requeueTally));
 }
 
 async function prepareCampaignDrafts(
@@ -2163,6 +2169,9 @@ export async function runHunterBatch(
   }
 
   const token = crypto.randomUUID();
+  const passStages: HunterPassStage[] = [];
+  let reachedVerification = false;
+  const requeueTally = { count: 0 };
   const gotLock = await acquireHunterLock(redis, token);
   if (!gotLock) {
     await rememberRun({ ...blank, outcome: "skipped-busy", error: runNote() });
@@ -2204,8 +2213,6 @@ export async function runHunterBatch(
     let passesRun = 0;
     const filedThisRun = new Set<string>();
     const campaignAlarms: string[] = [];
-    const passStages: HunterPassStage[] = [];
-    let reachedVerification = false;
     const campaignFailures: Record<string, number> = {};
     const campaignFailureNotes: string[] = [];
     const dnc = await loadDoNotContact(redis);
@@ -2241,7 +2248,9 @@ export async function runHunterBatch(
         closed = true;
         if (why) stage.why = stage.why || why;
         stage.modelCalls = Math.max(0, state.callsToday - callsAtPass);
-        if (stage.verifyInput > 0 && stage.modelCalls === 0) stage.why = stage.why || "no model call: no buyer name or title";
+        if (stage.verifyInput > 0 && stage.modelCalls === 0 && stage.filed === 0) {
+          stage.why = stage.why || "no model call: no buyer name or title";
+        }
         stage.drops = dropDelta(dropsAtPass, funnel.drops);
         passStages.push(stage);
       };
@@ -2481,7 +2490,7 @@ export async function runHunterBatch(
       for (const row of pendingFile) {
         if (row.domain && !storedDomains.has(row.domain)) known.delete(row.domain);
       }
-      await confirmCampaignAfterPersist(redis, today, pendingFile, storedDomains, rejectedDomains);
+      await confirmCampaignAfterPersist(redis, today, pendingFile, storedDomains, rejectedDomains, requeueTally);
       state = await keepRunFlags(state);
       await saveHunterState(state);
       endPass();
@@ -2540,6 +2549,7 @@ export async function runHunterBatch(
     if (xaiFailed) alarms.push("xAI search failed.");
     if (apollo.failed) alarms.push("Apollo request failed.");
     if (timedOut) alarms.push("Stopped early for time.");
+    if (funnel.verified > 0 && funnel.filed === 0) alarms.push("Verified cards were not filed.");
     if (zeroCandidateAlarm(funnel.candidates, abandoned || quietStop || xaiFailed || timedOut)) alarms.push("Zero candidates this run.");
     if (belowMedianAlarm(todaySoFar, previous)) {
       alarms.push("Filed cards are under half the 7-day median at this time of day.");
@@ -2556,7 +2566,7 @@ export async function runHunterBatch(
       slotLabel,
       `Contact-ready cards today ${settled.filedToday} of ${HUNTER_CARD_CEILING}.`,
       held.length ? `Held unverified: ${held.slice(0, 8).join(", ")}.` : "",
-      apollo.note,
+      apolloLogNote(apollo.failures, apollo.note),
       lastError,
     ]
       .filter(Boolean)
@@ -2581,6 +2591,11 @@ export async function runHunterBatch(
         : stopReason === "spend"
           ? "capped-spend"
           : "fired";
+    try {
+      console.info(JSON.stringify({ hunter: "requeued", count: requeueTally.count }));
+    } catch {
+      // A broken log must not stop the run.
+    }
     await rememberRun({
       run: "always-on",
       outcome,
@@ -2665,6 +2680,11 @@ export async function runHunterBatch(
     const crashAlarms = ["Hunter run crashed."];
     await publishAlarms(redis, crashAlarms, now.toISOString(), "always-on");
     await rememberRun({ ...blank, outcome: "error", modelCalls: Math.max(0, state.callsToday - callsUsed), error: runNote(message), alarms: crashAlarms });
+    try {
+      console.info(JSON.stringify({ hunter: "requeued", count: requeueTally.count }));
+    } catch {
+      // A broken log must not stop the run.
+    }
     logHunterRunLine({
       runId: token,
       run: "always-on",
@@ -2679,6 +2699,11 @@ export async function runHunterBatch(
       spendEstimated: 0,
       alarms: crashAlarms,
       outcome: "error",
+      stages: {
+        passes: passStages,
+        reachedVerification,
+        why: reachedVerification ? "" : passStages.map((item) => item.why).find(Boolean) || "verification was skipped",
+      },
     });
     return { ok: false, error: message };
   } finally {

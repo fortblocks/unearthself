@@ -188,7 +188,47 @@ export type HunterRunStages = {
   why: string;
 };
 
-/** One line in the Vercel runtime log. No secrets, no webhook URL, no key. Not stored in Redis. */
+const APOLLO_FAILURE_NOTES: Record<string, string> = {
+  "no-key": "no Apollo key",
+  deprecated: "Apollo request failed: deprecated",
+  "unexpected-shape": "Apollo request failed: unexpected shape",
+  timeout: "Apollo request failed: timeout",
+  "request-failed": "Apollo request failed",
+  ceiling: "Apollo reveal ceiling reached",
+  stale: "Stale",
+  unverified: "Apollo email not verified",
+};
+
+/** Sentences Hunter itself writes. A response body is never one of these. */
+const APOLLO_SAFE_NOTES = [
+  "no Apollo key",
+  "Apollo people queue is empty",
+  "Apollo off: no key",
+  "Apollo reveal ceiling reached",
+  "Stopped for time.",
+  "Apollo region size lookup failed",
+  "Apollo company search failed",
+  "Apollo buyer title lookup failed",
+  "Stale",
+  "Apollo email not verified",
+];
+
+/** Failure codes become fixed sentences. The Apollo body never does. */
+export function apolloLogNote(failures: Record<string, number> | undefined, raw?: string) {
+  const parts: string[] = [];
+  for (const [code, count] of Object.entries(failures ?? {})) {
+    if (!count) continue;
+    const http = /^http-(\d+)$/.exec(code);
+    const fixed = http ? `Apollo request failed: HTTP ${http[1]}` : APOLLO_FAILURE_NOTES[code];
+    if (fixed && !parts.includes(fixed)) parts.push(fixed);
+  }
+  for (const sentence of APOLLO_SAFE_NOTES) {
+    if (raw?.includes(sentence) && !parts.includes(sentence)) parts.push(sentence);
+  }
+  return parts.join(" ");
+}
+
+/** One line in the Vercel runtime log. No secrets, no webhook URL, no key, no Apollo body. */
 export function logHunterRunLine(line: {
   runId: string;
   run: HunterRunName;
@@ -210,21 +250,28 @@ export function logHunterRunLine(line: {
   cards?: { id: string; domain: string }[];
   stages?: HunterRunStages;
 }) {
-  const cards = (line.cards ?? [])
-    .filter((card) => card.id.trim() && card.domain.trim())
-    .map((card) => ({ id: card.id, domain: card.domain }));
-  const payload = JSON.stringify({ hunterRun: { ...line, cards } });
-  const skipped = line.outcome.startsWith("skipped");
-  const noVerification = line.stages?.reachedVerification === false && !skipped;
-  if (line.outcome === "error" || line.apollo?.failed || noVerification) {
-    console.error(payload);
+  try {
+    const cards = (line.cards ?? [])
+      .filter((card) => card.id.trim() && card.domain.trim())
+      .map((card) => ({ id: card.id, domain: card.domain }));
+    const apollo = line.apollo
+      ? { ...line.apollo, note: apolloLogNote(line.apollo.failures, line.apollo.note) }
+      : line.apollo;
+    const payload = JSON.stringify({ hunterRun: { ...line, cards, apollo } });
+    const skipped = line.outcome.startsWith("skipped");
+    const noVerification = line.stages?.reachedVerification === false && !skipped;
+    if (line.outcome === "error" || apollo?.failed || noVerification) {
+      console.error(payload);
+      return;
+    }
+    if (apollo?.note) {
+      console.warn(payload);
+      return;
+    }
+    console.log(payload);
+  } catch {
     return;
   }
-  if (line.apollo?.note) {
-    console.warn(payload);
-    return;
-  }
-  console.log(payload);
 }
 
 /** New rows on runs stamped this Edmonton day. A skip contributes 0. */

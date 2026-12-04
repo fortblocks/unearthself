@@ -55,7 +55,7 @@ export const DROP_REASONS = [
   "notBuyerJudged",
   "judgmentUnavailable",
   "empty-domain",
-  "already-on-book",
+  "merged-existing",
   "id-collision",
 ] as const;
 
