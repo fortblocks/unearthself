@@ -23,7 +23,8 @@ export function DeskStat({
 }) {
   return (
     <div className="grid min-h-28 min-w-0 content-start gap-2 border border-line bg-paper p-4">
-      <p className={deskLabelClass}>{label}</p>
+      {/* Two lines reserved, so the 36 px values share a baseline across a row of tiles (R-3). */}
+      <p className={`min-h-[2lh] ${deskLabelClass}`}>{label}</p>
       {error ? (
         <p className="font-display text-4xl leading-none tabular-nums text-coal">—</p>
       ) : value == null ? (
