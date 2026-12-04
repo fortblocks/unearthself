@@ -50,8 +50,8 @@ import {
   LeadBulkBar,
   LeadBulkCheckbox,
   LeadBulkResult,
-  BULK_NOTHING_LINE,
   bulkConfirmSelection,
+  decideBulkSendClick,
   bulkSelectionState,
   bulkSendChoice,
   bulkSendableIds,
@@ -679,8 +679,19 @@ function CompanyList({
   const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
   const chosen = selectedSendableIds(sendableIds, selected);
   const selection = bulkSelectionState(sendableIds.length, chosen.length);
-  const review = useMemo(() => (bulk ? bulkConfirmSelection(cards, selected) : null), [bulk, cards, selected]);
+  const selectionLocked = confirmState !== null;
+  function confirmItemsFor(passIds: readonly string[]) {
+    return cards
+      .filter((card) => passIds.includes(card.id))
+      .map((card) => ({
+        id: card.id,
+        to: bulkToAddress(card),
+        email: card.email.trim(),
+        subject: card.subject.trim(),
+      }));
+  }
   function toggleOne(id: string) {
+    if (selectionLocked) return;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -699,6 +710,7 @@ function CompanyList({
     onStopped,
     bulk,
     selected,
+    selectionLocked,
     onSelect: toggleOne,
   };
   return (
@@ -706,40 +718,35 @@ function CompanyList({
       {bulk ? (
         <LeadBulkBar
           sendableCount={sendableIds.length}
-          selectedCount={review?.n ?? 0}
+          selectedCount={chosen.length}
           selection={selection}
           googleConnected={bulk.googleConnected}
           sending={bulk.sending}
-          confirming={confirmState !== null}
+          confirming={selectionLocked}
           confirmItems={confirmState?.items ?? []}
           confirmConsent={confirmState?.split}
-          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
+          onSelectAll={() => {
+            if (selectionLocked) return;
+            setSelected((current) => toggleBulkSelectAll(sendableIds, current));
+          }}
           onOpenConfirm={() => {
-            if (!bulk.googleConnected) return;
+            if (selectionLocked || !bulk.googleConnected) return;
             const split = bulkConfirmSelection(cards, selected);
             if (split.n === 0) return;
-            const items = cards
-              .filter((card) => split.passIds.includes(card.id))
-              .map((card) => ({
-                id: card.id,
-                to: bulkToAddress(card),
-                email: card.email.trim(),
-                subject: card.subject.trim(),
-              }));
-            setConfirmState({ split, items });
+            setConfirmState({ split, items: confirmItemsFor(split.passIds) });
           }}
           onConfirm={() => {
             if (!confirmState || sendingRef.current || bulk.sending) return;
-            const split = bulkConfirmSelection(cards, selected);
-            if (split.passIds.length === 0) {
-              setConfirmState({
-                items: [],
-                split: { ...split, line: BULK_NOTHING_LINE, nothingToSend: true },
-              });
+            const decision = decideBulkSendClick(
+              confirmState.items.map((item) => item.id),
+              cards,
+            );
+            if (!decision.send) {
+              setConfirmState({ split: decision.split, items: confirmItemsFor(decision.split.passIds) });
               return;
             }
             sendingRef.current = true;
-            const ids = split.passIds;
+            const ids = decision.ids;
             setConfirmState(null);
             setSelected(new Set());
             void bulk.onSend(ids).finally(() => {
@@ -787,6 +794,7 @@ function CompanyRow({
   onStopped,
   bulk,
   selected,
+  selectionLocked,
   onSelect,
 }: {
   row: { company: Company; score: ReturnType<typeof scoreCompany> };
@@ -805,6 +813,7 @@ function CompanyRow({
     onSend: (ids: string[]) => Promise<void>;
   };
   selected?: Set<string>;
+  selectionLocked?: boolean;
   onSelect?: (id: string) => void;
 }) {
   const { company, score } = row;
@@ -825,6 +834,7 @@ function CompanyRow({
             sendable={choice.sendable}
             reason={choice.reason}
             checked={Boolean(selected?.has(company.id))}
+            locked={selectionLocked}
             onToggle={() => onSelect(company.id)}
           />
         ) : null}

@@ -135,6 +135,32 @@ export function bulkConfirmSelection(cards: readonly BulkCard[], selected: Reado
   return splitBulkConsent(cards.filter((card) => selected.has(card.id) && letterChoice(card).sendable));
 }
 
+export type BulkSendClick = { send: true; ids: string[] } | { send: false; split: BulkConsentSplit };
+
+/**
+ * Click of Send these. Only snapshot ids are considered, in snapshot order.
+ * Every snapshot id must still pass consent or nothing is sent.
+ * A revised split is the fresh confirm. None left is the nothing-to-send state.
+ */
+export function decideBulkSendClick(snapshotIds: readonly string[], cards: readonly BulkCard[]): BulkSendClick {
+  const byId = new Map(cards.map((card) => [card.id, card]));
+  const present = snapshotIds.flatMap((id) => {
+    const card = byId.get(id);
+    return card ? [card] : [];
+  });
+  const passing = present.filter((card) => consentSendRefusal(card) === "").map((card) => card.id);
+  if (snapshotIds.length > 0 && passing.length === snapshotIds.length) return { send: true, ids: passing };
+  const split = splitBulkConsent(present);
+  const missing = snapshotIds.length - present.length;
+  if (missing === 0 && split.passIds.length > 0) return { send: false, split };
+  const n = snapshotIds.length;
+  const k = n - split.passIds.length;
+  if (split.passIds.length === 0) {
+    return { send: false, split: { ...split, n, k, passIds: [], line: BULK_NOTHING_LINE, nothingToSend: true } };
+  }
+  return { send: false, split: { ...split, n, k, line: bulkLeftOutLine(k, n), nothingToSend: false } };
+}
+
 export function bulkSendableIds(cards: readonly BulkCard[]) {
   return cards.filter((card) => bulkSendChoice(card).sendable).map((card) => card.id);
 }
@@ -177,6 +203,7 @@ export function LeadBulkCheckbox({
   sendable,
   reason,
   checked,
+  locked = false,
   onToggle,
 }: {
   id: string;
@@ -184,20 +211,23 @@ export function LeadBulkCheckbox({
   sendable: boolean;
   reason: string;
   checked: boolean;
+  locked?: boolean;
   onToggle: () => void;
 }) {
+  const open = sendable && !locked;
   return createElement("input", {
     id: `lead-select-${id}`,
     type: "checkbox",
     className: "size-4 shrink-0 accent-ember",
     checked: sendable && checked,
-    disabled: !sendable,
+    disabled: !open,
     title: sendable ? `Select ${org}` : reason,
     "aria-label": sendable ? `Select ${org}` : `${org}. ${reason}`,
     "data-bulk-sendable": sendable ? "true" : "false",
+    "data-bulk-locked": locked ? "true" : "false",
     onClick: (event: { stopPropagation: () => void }) => event.stopPropagation(),
     onChange: () => {
-      if (sendable) onToggle();
+      if (open) onToggle();
     },
   });
 }
@@ -256,12 +286,14 @@ export function LeadBulkBar({
           type: "checkbox",
           className: "size-4 accent-ember",
           checked: selection === "all" && sendableCount > 0,
-          disabled: sendableCount === 0,
+          disabled: sendableCount === 0 || confirming,
           "aria-checked": selection === "some" ? "mixed" : selection === "all" && sendableCount > 0 ? "true" : "false",
           ref: (node: HTMLInputElement | null) => {
             if (node) node.indeterminate = selection === "some";
           },
-          onChange: onSelectAll,
+          onChange: () => {
+            if (!confirming) onSelectAll();
+          },
         }),
         BULK_SELECT_ALL,
       ),

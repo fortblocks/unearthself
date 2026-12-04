@@ -13,6 +13,7 @@ import {
   BULK_NOTHING_LINE,
   bulkConfirmCount,
   bulkConfirmSelection,
+  decideBulkSendClick,
   bulkLeftOutLine,
   BULK_NO_LETTER,
   BULK_SELECT_ALL,
@@ -23,6 +24,7 @@ import {
   bulkSendChoice,
   bulkSendableIds,
   bulkToAddress,
+  selectedSendableIds,
   sendAllLabel,
   splitBulkConsent,
   toggleBulkSelectAll,
@@ -160,6 +162,7 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.equal(ready.includes("Will send ("), false);
   assert.equal(ready.includes("Left out ("), false);
   assert.equal(ready.includes("consent sheet"), false);
+  assert.match(ready, /id="lead-select-all"[^>]*disabled/);
   assert.match(ready, /To Ada North &lt;ada@northwind\.example&gt;/);
   assert.match(ready, /ada@northwind\.example/);
   assert.match(ready, /bea@northwind\.example/);
@@ -198,6 +201,21 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(open, /aria-label="Select Northwind"/);
   assert.match(open, /data-bulk-sendable="true"/);
   assert.match(open, /checked/);
+
+  const held = renderToStaticMarkup(
+    createElement(LeadBulkCheckbox, {
+      id: "ready",
+      org: "Northwind",
+      sendable: true,
+      reason: "",
+      checked: true,
+      locked: true,
+      onToggle: () => undefined,
+    }),
+  );
+  assert.match(held, /disabled/);
+  assert.match(held, /checked/);
+  assert.match(held, /data-bulk-locked="true"/);
 });
 
 test("Send All is reached through a client-safe server function", () => {
@@ -244,16 +262,50 @@ test("Send All is reached through a client-safe server function", () => {
   assert.match(leads, /id="lead-send-all"|LeadBulkBar/);
   assert.match(leads, /bulkConfirmSelection/);
   assert.match(leads, /split\.passIds/);
-  const onConfirm = leads.slice(leads.indexOf("onConfirm={() =>"));
-  assert.match(onConfirm, /bulkConfirmSelection\(cards, selected\)/);
-  assert.match(onConfirm, /split\.passIds\.length === 0/);
-  assert.match(onConfirm, /line: BULK_NOTHING_LINE/);
-  assert.match(onConfirm, /nothingToSend: true/);
-  assert.match(onConfirm, /onSend\(ids\)/);
   assert.equal(
     view.includes("This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now."),
     true,
   );
+});
+
+test("Send these sends only the confirm snapshot that still passes", () => {
+  const alpha = card({ id: "A", org: "A Co" });
+  const beta = card({ id: "B", org: "B Co" });
+  const kept = decideBulkSendClick(["A"], [alpha, beta]);
+  assert.equal(kept.send, true);
+  if (kept.send) assert.deepEqual(kept.ids, ["A"]);
+
+  const lostAlpha = card({ id: "A", org: "A Co", consent: null });
+  const revised = decideBulkSendClick(["A", "B"], [lostAlpha, beta]);
+  assert.equal(revised.send, false);
+  if (!revised.send) {
+    assert.equal(revised.split.nothingToSend, false);
+    assert.deepEqual(revised.split.passIds, ["B"]);
+    assert.deepEqual(
+      revised.split.leftOut.map((item) => item.id),
+      ["A"],
+    );
+    assert.equal(revised.split.k, 1);
+    assert.equal(revised.split.n, 2);
+    assert.equal(revised.split.line, "1 of 2 left out for missing consent.");
+  }
+
+  const lostBeta = card({ id: "B", org: "B Co", consent: null });
+  const none = decideBulkSendClick(["A", "B"], [lostAlpha, lostBeta]);
+  assert.equal(none.send, false);
+  if (!none.send) {
+    assert.equal(none.split.nothingToSend, true);
+    assert.deepEqual(none.split.passIds, []);
+    assert.equal(none.split.line, BULK_NOTHING_LINE);
+  }
+});
+
+test("Send All counts only selected sendable cards", () => {
+  const ready = card({ id: "ready" });
+  const gap = card({ id: "gap", consent: null });
+  const counted = selectedSendableIds(bulkSendableIds([ready, gap]), new Set(["ready", "gap"]));
+  assert.deepEqual(counted, ["ready"]);
+  assert.equal(sendAllLabel(counted.length), "Send All (1)");
 });
 
 test("an empty selection is not a send", () => {
