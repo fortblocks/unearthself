@@ -481,22 +481,28 @@ test("a truncated notice, a double-spaced footer, and a mid-line phone cut come 
     assert.equal(letterForStore(glued, LINK), prose, `glued ${prefix}`);
     assert.equal(shownLetter(crlf, LINK), prose, `crlf ${prefix}`);
   }
+  const pastName = "Christopher Mair\n".length;
   for (let length = 1; length <= footer.length; length += 1) {
     const prefix = footer.slice(0, length);
     const plain = `${prose}\n\n${prefix}`;
     const glued = `${prose}${prefix}`;
-    if (length < 12) {
+    if (length < pastName) {
       assert.equal(shownLetter(plain, LINK), plain, `footer ${length}`);
+      assert.equal(letterBodyForSend(plain, LINK), plain, `footer ${length}`);
+      assert.equal(letterForStore(plain, LINK), plain, `footer ${length}`);
+    } else {
+      assert.equal(shownLetter(plain, LINK), prose, `footer ${length}`);
+      assert.equal(letterBodyForSend(plain, LINK), prose, `footer ${length}`);
+      assert.equal(letterForStore(plain, LINK), prose, `footer ${length}`);
+      if (length % 25 === 0) assert.equal(shownLetter(plain.replaceAll("\n", "\r\n"), LINK), prose, `crlf footer ${length}`);
+    }
+    if (length < 12) {
       assert.equal(shownLetter(glued, LINK), glued, `glued footer ${length}`);
       continue;
     }
-    assert.equal(shownLetter(plain, LINK), prose, `footer ${length}`);
-    assert.equal(letterBodyForSend(plain, LINK), prose, `footer ${length}`);
-    assert.equal(letterForStore(plain, LINK), prose, `footer ${length}`);
     assert.equal(shownLetter(glued, LINK), prose, `glued footer ${length}`);
     assert.equal(letterBodyForSend(glued, LINK), prose, `glued footer ${length}`);
     assert.equal(letterForStore(glued, LINK), prose, `glued footer ${length}`);
-    if (length % 25 === 0) assert.equal(shownLetter(plain.replaceAll("\n", "\r\n"), LINK), prose, `crlf footer ${length}`);
   }
   const phoneAt = footer.indexOf("+1 (403) 823 0506");
   const midPhone = `${footer.slice(0, phoneAt)}+1 (40`;
@@ -510,6 +516,86 @@ test("a truncated notice, a double-spaced footer, and a mid-line phone cut come 
   assert.equal(shownLetter(sameLine, LINK), sameLine);
   assert.equal(letterBodyForSend(sameLine, LINK), sameLine);
   assert.equal(letterForStore(sameLine, LINK), sameLine);
+});
+
+function textareaLetter(body: string) {
+  const html = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: "example-card",
+      coco: emptyCoco({
+        stage: "draft-ready",
+        stageLabel: "Draft ready",
+        touch: 1,
+        subject: "A note",
+        body,
+        unsubscribeUrl: LINK,
+      }),
+      subject: "A note",
+      body,
+      onBody: (value: string) => value,
+    }),
+  );
+  const textarea = html.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/);
+  return (textarea?.[1] ?? "")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">");
+}
+
+function typeInTextarea(start: string, typed: string) {
+  let body = start;
+  for (const char of typed) {
+    const shown = textareaLetter(body);
+    body = `${shown}${char}`;
+  }
+  return textareaLetter(body);
+}
+
+test("typing a name after a blank line keeps the sentence", () => {
+  const start = `Hi Ada,\n\nHello there.\n\n`;
+  for (const typed of ["Christopher is our guide.", "Christopher Mair is our guide."]) {
+    const shown = typeInTextarea(start, typed);
+    assert.equal(shown, `${start}${typed}`);
+  }
+  const name = `${start}Christopher Mair`;
+  assert.equal(textareaLetter(name), name);
+  expectLetter(name, name);
+});
+
+test("a notice or solicitation joined on one line comes off once", () => {
+  const prose = `Hi Ada,\n\nKind regards,\nChris`;
+  const notice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
+  expectLetter(`${prose}\n\n${notice} https://unearthself.xyz/u/abc`, prose);
+  expectLetter(`${prose}\n\n${SOLICIT} ${notice}`, prose);
+  const sentence = `${prose}\n\nDon't want these emails? Unsubscribe here, I tell clients. Thanks!`;
+  expectLetter(sentence, sentence);
+  const htmlNotice = `Don't want these emails? <a href="${LINK}">Unsubscribe here</a> and we won't contact you again.`;
+  expectLetter(`${prose}\n\n${htmlNotice}`, prose);
+  const htmlSentence = `${prose}\n\n${htmlNotice} See you in the coulees.`;
+  expectLetter(htmlSentence, htmlSentence);
+});
+
+test("a same-line tail, a truncated phone, a close, and a short html notice stay or go with the footer", () => {
+  const prose = `Hi Ada,\n\nHello there.\n\nKind regards,\nChris`;
+  const welcome = `${prose}\n\nThanksChristopher Mair, Founding Partner and welcome.`;
+  expectLetter(welcome, welcome);
+  const bareName = `${prose}\n\nThanksChristopher Mair`;
+  expectLetter(bareName, bareName);
+  const footer = unsubscribePlain(LINK);
+  const phoneAt = footer.indexOf("+1 (403) 823 0506");
+  expectLetter(`${prose}\n\n${footer.slice(0, phoneAt)}+1 (40`, prose);
+  const addressAt = footer.indexOf("356 4th Street West");
+  expectLetter(`${prose}\n\n${footer.slice(0, addressAt)}356 4th`, prose);
+  const plainNotice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
+  expectLetter(`${prose}\n\n${plainNotice}\nPhone: +1 40`, prose);
+  expectLetter(`${prose}\n\n${plainNotice}\n356 4th`, prose);
+  const notice = `Don't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`;
+  const against = `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz\n\n${notice}`;
+  expectLetter(against, `${KEPT}\n+1 (403) 823 0506\nunearthself.xyz`);
+  expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz\n\n${notice}`, KEPT);
+  const shortHtml = `${prose}\n\n<a>x</a>`;
+  expectLetter(shortHtml, shortHtml);
 });
 
 test("a sign-off is not a one-character footer prefix", () => {
@@ -559,16 +645,31 @@ test("a seeded letter never loses a non-footer line", () => {
     const source = mode === 2 ? notice : footer;
     const length = 1 + Math.floor(random() * source.length);
     const prefix = source.slice(0, mode === 2 ? Math.max(12, length) : length).slice(0, source.length);
-    const stored =
-      mode === 1 ? `${letter}${prefix}` : mode === 0 ? `${letter}\n\n${prefix}`.replaceAll("\n", "\r\n") : `${letter}\n\n${prefix}`;
-    const shown = shownLetter(stored, LINK);
-    const sent = letterBodyForSend(stored, LINK);
-    const saved = letterForStore(stored, LINK);
-    for (const line of letter.split("\n")) {
-      if (!line.trim()) continue;
-      assert.equal(shown.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
-      assert.equal(sent.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
-      assert.equal(saved.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
+    const trailingPool = [
+      "The team walks back before supper.",
+      "Christopher is our guide.",
+      "Christopher Mair is our guide.",
+      "Christopher Mair",
+      "ThanksChristopher Mair, Founding Partner and welcome.",
+      "P.S. The hoodoos can wait until morning.",
+    ];
+    const trailing = trailingPool[trial % trailingPool.length] ?? trailingPool[0];
+    const withParagraph = `${letter}\n\n${trailing}`;
+    for (const source of [letter, withParagraph]) {
+      const stored =
+        mode === 1 ? `${source}${prefix}` : mode === 0 ? `${source}\n\n${prefix}`.replaceAll("\n", "\r\n") : `${source}\n\n${prefix}`;
+      const shown = shownLetter(stored, LINK);
+      const sent = letterBodyForSend(stored, LINK);
+      const saved = letterForStore(stored, LINK);
+      for (const line of source.split("\n")) {
+        if (!line.trim()) continue;
+        assert.equal(shown.startsWith(source) || shown.includes(`\n${line}\n`) || shown.endsWith(line), true, `seed ${seed} trial ${trial} lost ${line}`);
+        assert.equal(sent.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
+        assert.equal(saved.includes(line), true, `seed ${seed} trial ${trial} lost ${line}`);
+      }
+      assert.equal(shown.startsWith(source), true, `seed ${seed} trial ${trial} lost the paragraph after the close`);
+      assert.equal(sent.startsWith(source), true, `seed ${seed} trial ${trial} lost the paragraph after the close`);
+      assert.equal(saved.startsWith(source), true, `seed ${seed} trial ${trial} lost the paragraph after the close`);
     }
   }
 });

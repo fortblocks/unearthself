@@ -214,7 +214,11 @@ function wholeLineMarker(text: string, next: string) {
   if (text === SIGNATORY && next === TITLE) return true;
   if (text === `${SIGNATORY}, ${TITLE}`) return true;
   if (text === RETIRED_LINE || BUSINESS_LINES.includes(text) || text === SOLICITATION_LINE) return true;
-  if ((isNoticeText(text) && isFooterBlob(text)) || (text.startsWith(NOTICE_START) && isCardLink(next))) return true;
+  if (isNoticeText(text) || (text.startsWith(NOTICE_START) && isCardLink(next))) return true;
+  if (text.startsWith(SOLICITATION_LINE)) {
+    const rest = text.slice(SOLICITATION_LINE.length).trim();
+    if (rest && isNoticeText(rest)) return true;
+  }
   if (isPrefixLine(text, SOLICITATION_LINE)) return true;
   if (/^unsubscribe:\s+https?:\/\//i.test(text)) return true;
   if (/^<a href="[^"]+">unsubscribe<\/a>$/i.test(text)) return true;
@@ -231,8 +235,10 @@ function glued(text: string, at: number) {
 }
 
 function isNoticeText(text: string) {
+  if (text.startsWith(NOTICE_LINE)) return true;
   if (text.length >= PREFIX_MIN && NOTICE_LINE.startsWith(text)) return true;
-  return htmlNoticeLength(text) === text.length && text.length >= PREFIX_MIN;
+  const html = htmlNoticeLength(text);
+  return html === text.length && html >= PREFIX_MIN;
 }
 
 function isCardLink(text: string) {
@@ -242,15 +248,7 @@ function isCardLink(text: string) {
 
 function titleContinuesFooter(after: string, next: string) {
   if (after === "") return next === TITLE;
-  let rest = "";
-  if (after.startsWith(`, ${TITLE}`)) rest = after.slice(`, ${TITLE}`.length);
-  else if (after.startsWith(` ${TITLE}`)) rest = after.slice(` ${TITLE}`.length);
-  else if (/^<br\b/i.test(after)) return true;
-  else return false;
-  if (rest === "" || /^<br\b/i.test(rest)) return true;
-  const trimmed = rest.trim();
-  if (!trimmed) return true;
-  return isFooterBlob(trimmed) || isTruncatedFooterLine(trimmed);
+  return after.startsWith(`, ${TITLE}`) || after.startsWith(` ${TITLE}`) || /^<br\b/i.test(after);
 }
 
 /**
@@ -295,6 +293,12 @@ function lineIsFooter(text: string, next: string) {
 function suffixIsFooter(lines: string[], lineIndex: number, at: number) {
   const tail = (lines[lineIndex] ?? "").slice(at);
   const tailText = trimEdges(tail).text;
+  const nameTitle = `${SIGNATORY}, ${TITLE}`;
+  const nameAt = tailText.indexOf(nameTitle);
+  if (nameAt >= 0) {
+    const after = tailText.slice(nameAt + nameTitle.length).trim();
+    if (after && !isFooterBlob(after) && !isTruncatedFooterLine(after) && !/^<br\b/i.test(after)) return false;
+  }
   const next = trimEdges(lines[lineIndex + 1] ?? "").text;
   if (tailText && !lineIsFooter(tailText, next)) return false;
   for (let index = lineIndex + 1; index < lines.length; index += 1) {
@@ -369,7 +373,7 @@ function extendBack(lines: string[], lineIndex: number, col: number) {
       const run = runAbove(lines, index - 2);
       const lead = run ? isLetterLeadIn(lineAbove(lines, run.start)) : false;
       const againstClose = run ? typedAgainstClose(lines, run.start) : false;
-      if (run && (run.count >= 2 || run.hasName) && !lead && !(againstClose && !run.hasName)) {
+      if (run && run.count >= 2 && !lead && !(againstClose && !run.hasName)) {
         index = run.start;
         continue;
       }
@@ -493,14 +497,22 @@ function canonicalPlainFooter(link: string | null) {
   return lines.join("\n");
 }
 
+function prefixHasFooterMarker(prefix: string) {
+  return prefix.split("\n").some((line) => isNoticeText(line) || isCardLink(line));
+}
+
+/** A blank-separated prefix must pass the name line, including the newline after it, unless a notice or /u/ link is already in it. */
 function cutKnownFooterPrefix(text: string, link: string | null) {
   const footer = canonicalPlainFooter(link);
+  const pastName = SIGNATORY.length + 1;
   const longest = Math.min(footer.length, text.length);
   for (let length = longest; length >= PREFIX_MIN; length -= 1) {
     const prefix = footer.slice(0, length);
     if (!text.endsWith(prefix)) continue;
     const at = text.length - prefix.length;
-    if (at >= 2 && text.slice(at - 2, at) === "\n\n") return at;
+    const blankSeparated = at >= 2 && text.slice(at - 2, at) === "\n\n";
+    if (blankSeparated && prefix.length < pastName && !prefixHasFooterMarker(prefix)) continue;
+    if (blankSeparated) return at;
     if (at >= 5 && text.slice(at - 5, at) === "Chris" && !/[A-Za-z0-9]/.test(text[at - 6] ?? "")) return at;
   }
   return -1;
