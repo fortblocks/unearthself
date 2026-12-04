@@ -6,7 +6,7 @@ import { expiredCaption, formatCount } from "@/lib/desk-view";
 
 /**
  * The four desk tiles (CO-10, spec §7.3). Counts cover the whole book, not the filtered list.
- * 2 × 2 up to lg, four across from lg (1024+). The old `data-count` cells stay as hidden <data> elements.
+ * 2 × 2 below xl, four across from xl (1280+, B1-03). The old `data-count` cells stay as hidden <data> elements.
  */
 export function DeskTiles({
   ready,
