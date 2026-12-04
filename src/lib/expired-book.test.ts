@@ -500,10 +500,8 @@ test("the dashboard counts block is numbers only", () => {
     "utf8",
   );
   assert.equal(page.includes("countExpiredBook(rows, today)"), true);
-  assert.equal(
-    page.includes("<ExpiredBookCounts counts={expiredBook} />"),
-    true,
-  );
+  // CO-10 (§7.3): the Expired cards tile replaces the sentence; it still renders every count.
+  assert.equal(page.includes("expired={expiredBook}"), true);
 });
 
 function memoryRedis() {

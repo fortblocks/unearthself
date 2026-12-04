@@ -213,14 +213,16 @@ describe("coco draft gate", () => {
     assert.equal(deskCocoCues({ stage: "draft-ready", stageLabel: "Draft ready", skipNote: "" }).sendApproved, false);
     assert.equal(deskCocoCues({ stage: "draft-skipped", stageLabel: "Needs research", skipNote: "Needs research" }).needsResearch, true);
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
-    assert.equal(page.includes("Waiting on Coco:"), true);
-    assert.equal(page.includes('id="lead-waiting-coco"'), true);
+    // CO-10 (§3, §7.9): the bare "Waiting on Coco:" line is a tile now; the toggle is a chip with the same id.
+    assert.equal(page.includes("Waiting on Coco:"), false);
+    assert.equal(page.includes('id: "lead-waiting-coco"'), true);
     assert.equal(page.includes("Show cards waiting on Coco"), true);
     assert.equal(page.includes("leadOnActiveDesk"), true);
     assert.equal(page.includes('kicker="This morning"'), true);
     assert.equal(page.includes('kicker="All companies"'), true);
-    assert.equal(page.includes("Contact-ready"), true);
-    assert.equal(page.includes("Needs research"), true);
+    // CO-10 (§7.5): the Contact-ready / Research headers are chip groups; Needs research sits in Desk status.
+    assert.equal(page.includes("deskRowChip"), true);
+    assert.equal(page.includes("needsResearch"), true);
     assert.equal(advanceCocoDraft("checked", "pending"), "checked");
     assert.equal(advanceCocoDraft("drafted", "pending"), "drafted");
     assert.equal(advanceCocoDraft("pending", "drafted"), "drafted");
@@ -306,8 +308,8 @@ describe("coco draft gate", () => {
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
     assert.equal(page.includes("leadOnActiveDesk"), true);
     assert.equal(page.includes("leadConfirmedSent"), true);
-    assert.equal(page.includes('id="lead-sent"'), true);
-    assert.equal(page.includes('id="lead-archived"'), true);
+    assert.equal(page.includes('id: "lead-sent"'), true);
+    assert.equal(page.includes('id: "lead-archived"'), true);
     assert.equal(page.includes("leadIsArchived"), true);
   });
 
@@ -368,7 +370,7 @@ describe("coco draft gate", () => {
     assert.equal(page.includes('email: scope === "person" ? company.email : ""'), true);
     assert.equal(page.includes('reason: scope === "person" ? "dont-contact" : "unsubscribe"'), true);
     assert.equal(page.includes('review: "skipped", skipReason: reason'), true);
-    assert.equal(page.includes('id="lead-archived"'), true);
+    assert.equal(page.includes('id: "lead-archived"'), true);
     assert.equal(draft.includes('return company.cocoDraft === "checked"'), true);
   });
 

@@ -31,6 +31,15 @@
   --color-ok: #3d6b4f;
   --color-warn: #9a6b2f;
   --color-bad: #a33b2c;
+  /* Leads desk (CO-10). Formalised from values already in the code; see design/leads-desk/spec.md §10. */
+  --color-sandstone-ink: #7a5b2b;
+  --color-warn-text: #7a5b2b;
+  --color-line-field: color-mix(in oklab, var(--color-coal) 55%, transparent);
+  --color-ok-tint: #e2e7e0;
+  --color-sandstone-tint: #f4e9d7;
+  --color-bad-tint: #f4e6e1;
+  --color-neutral-tint: #ecebe8;
+  --color-row-selected: #faf3e8;
   --font-display: "Morganite", "Oswald", system-ui, sans-serif;
   --font-sans: "aktiv-grotesk", "Aktiv Grotesk", system-ui, sans-serif;
   --ease-brand: cubic-bezier(0.25, 0.1, 0.25, 1);
@@ -795,3 +804,81 @@
   transform-origin: 50% 55%;
 }
 
+/* Leads desk motion (CO-10, spec §14). Opacity and transform only, so nothing shifts layout. */
+@keyframes desk-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes desk-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes desk-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.desk-reveal {
+  animation: desk-reveal 200ms var(--ease-brand) both;
+}
+
+.desk-rise {
+  animation: desk-rise 200ms var(--ease-brand) both;
+}
+
+.desk-skeleton {
+  background: color-mix(in oklab, var(--color-coal) 8%, transparent);
+  animation: desk-pulse 1.5s var(--ease-brand) infinite;
+}
+
+.desk-fade {
+  animation: desk-fade 150ms var(--ease-brand) both;
+}
+
+/* Column header (40 px) plus group header (40 px). Designer override of FE-11, so a focused row is never hidden under them. */
+.desk-scroll,
+html:has(.desk-scroll) {
+  scroll-padding-top: 80px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-reveal,
+  .desk-rise,
+  .desk-fade {
+    animation-duration: 100ms;
+    animation-name: desk-fade;
+  }
+  .desk-skeleton {
+    animation: none;
+  }
+  /* Transforms snap (no rotate or press travel); colour and fades stay, capped at 100 ms. */
+  .desk-motion,
+  .desk-motion * {
+    transition-property: color, background-color, border-color, text-decoration-color, opacity !important;
+    transition-duration: 100ms !important;
+  }
+}
+
+@keyframes desk-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

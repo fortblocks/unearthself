@@ -1,11 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChrisGmailStatus } from "@/components/desk/ChrisGmailStatus";
-import { Section } from "@/components/desk/Section";
+import { CircleX, Inbox, Search } from "lucide-react";
+import { useChrisGmailStatus } from "@/components/desk/useChrisGmailStatus";
+import { DeskSection } from "@/components/desk/DeskSection";
+import { DeskStatusPanel } from "@/components/desk/DeskStatusPanel";
+import { DeskTiles } from "@/components/desk/DeskTiles";
+import { LeadsFilterBar, type FilterSelect, type FilterToggle } from "@/components/desk/LeadsFilterBar";
+import { DeskColumnHeader, DeskGroupedList, DeskListSkeleton } from "@/components/desk/LeadsDeskList";
+import { StatusChip } from "@/components/desk/StatusChip";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { deskButtonClass, deskFieldClass, deskLabelClass, deskLinkClass } from "@/lib/desk-styles";
 import { useDesk } from "@/lib/desk-store";
 import {
   cardsStoppedWith,
@@ -22,13 +27,12 @@ import {
   draftPanelKind,
   COCO_DRAFT_POLL_MS,
   companiesOnDesk,
-  leadOnDesk,
   draftPollDecision,
   emptyCoco,
   LeadCardActions,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
-import { consentDesk } from "@/lib/lead-consent";
+import { consentDesk, consentSendRefusal } from "@/lib/lead-consent";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -44,8 +48,28 @@ import {
   previewDeskOutreach,
   sendDeskOutreach,
   sendDeskOutreachAll,
-  type ChrisGmailDeskStatus,
 } from "@/lib/desk-gmail";
+import { GMAIL_STATUS_UNKNOWN, GMAIL_UNKNOWN_CARD, type DeskGmailStatus } from "@/lib/desk-gmail-status";
+import {
+  deskDay,
+  deskGroupLayout,
+  deskRowChip,
+  deskStatusItems,
+  DESK_GROUP_DEFAULT_OPEN,
+  DESK_GROUPS_STORAGE_KEY,
+  filtersActive,
+  formatCount,
+  listOpenKey,
+  selectAllScopeLine,
+  showingLine,
+  sizeColumnVisible,
+  sizeDisplay,
+  SIZE_UNKNOWN_LABEL,
+  visibleIds,
+  type DeskGroupKind,
+  type DeskPin,
+  type RowChip,
+} from "@/lib/desk-view";
 import {
   LeadBulkBar,
   LeadBulkCheckbox,
@@ -63,9 +87,8 @@ import { countApolloUnverified } from "@/lib/apollo-unverified";
 import { cardSource } from "@/lib/card-source";
 import { isContactReady } from "@/lib/hunter-cap";
 import { countExpiredBook } from "@/lib/expired-book";
-import { countHeldNoEmail, HELD_NO_EMAIL_LABEL } from "@/lib/usable-email";
-import { ExpiredBookCounts } from "@/lib/expired-book-view";
-import { DEFAULT_LEAD_SORT, deskScoreRank, nextLeadSort, sortLeadRows, type LeadSortKey } from "@/lib/leads-table";
+import { countHeldNoEmail } from "@/lib/usable-email";
+import { DEFAULT_LEAD_SORT, deskScoreRank, nextLeadSort, sortLeadRows } from "@/lib/leads-table";
 import {
   bandLabel,
   daysBetween,
@@ -116,26 +139,38 @@ const INDUSTRIES: Array<Industry | "all"> = [
   "other",
 ];
 
-const fieldClass =
-  "h-11 w-full rounded-sm border border-line bg-paper px-3 text-sm text-coal outline-none focus:border-ember focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ember";
 
 export const Route = createFileRoute("/admin/leads")({
   loader: () => getLeadsBook(),
   component: LeadsPage,
   pendingComponent: () => (
-    <Section kicker="Leads">
-      <div className="border border-line bg-paper p-8 text-center text-sm text-muted">Loading leads.</div>
-    </Section>
+    <div className="grid gap-8 md:gap-10" aria-busy="true">
+      <div className="desk-skeleton h-24 border border-line" />
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {Array.from({ length: 4 }, (_, index) => (
+          <div key={index} className="desk-skeleton min-h-28 border border-line" />
+        ))}
+      </div>
+      <DeskListSkeleton rows={6} />
+      <p className="sr-only" role="status">
+        Loading leads.
+      </p>
+    </div>
   ),
   errorComponent: ({ error, reset }) => (
-    <Section kicker="Leads">
-      <div className="border border-line bg-paper p-8 text-center">
-        <p className="text-sm text-coal">{error instanceof Error ? error.message : "Could not load leads."}</p>
-        <Button onClick={() => reset()} className="mt-4">
-          Try again
-        </Button>
-      </div>
-    </Section>
+    <div className="grid justify-items-start gap-4 border border-line bg-paper p-6" role="alert">
+      <CircleX size={24} strokeWidth={1.75} aria-hidden="true" className="text-bad" />
+      <p className="text-sm font-semibold text-coal">Couldn't load leads.</p>
+      <button type="button" className={deskButtonClass("secondary")} onClick={() => reset()}>
+        Try again
+      </button>
+      {error instanceof Error && error.message ? (
+        <details className="text-xs text-muted">
+          <summary className="cursor-pointer">Details</summary>
+          <p className="mt-2 break-words">{error.message}</p>
+        </details>
+      ) : null}
+    </div>
   ),
   head: () => ({ meta: [{ title: "Leads - Unearth Self Desk" }] }),
 });
@@ -155,9 +190,16 @@ function LeadsPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [showSent, setShowSent] = useState(false);
   const [showWaiting, setShowWaiting] = useState(false);
-  const [openId, setOpenId] = useState("");
+  /** Scoped "morning:<id>" / "all:<id>" (FE-11), so a duplicate row in the other list stays shut. */
+  const [openKey, setOpenKey] = useState("");
   const [cocoById, setCocoById] = useState<Record<string, CocoJoin>>(loaded.coco ?? {});
-  const [googleConnected, setGoogleConnected] = useState(false);
+  const google = useChrisGmailStatus();
+  // W7b: a Send All stop of "reconnect" holds the desk at Not connected until the page reloads, as main did.
+  const [googleStopped, setGoogleStopped] = useState(false);
+  const googleStatus: DeskGmailStatus | null = googleStopped ? { state: "not-connected", label: "Not connected" } : google.status;
+  const googleConnected = googleStatus?.state === "connected";
+  const statusRef = useRef<HTMLDivElement>(null);
+  const [groupsOpen, setGroupsOpen] = useState<Record<string, boolean>>({});
   const [bulkSending, setBulkSending] = useState(false);
   const [bulkLines, setBulkLines] = useState<Record<string, { line: string; result: string; reason: string }>>({});
   const rowsRef = useRef<Company[]>([]);
@@ -254,6 +296,61 @@ function LeadsPage() {
 
   const heldNoEmail = useMemo(() => countHeldNoEmail(rows ?? []), [rows]);
 
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DESK_GROUPS_STORAGE_KEY) ?? "{}") as unknown;
+      if (saved && typeof saved === "object") setGroupsOpen(saved as Record<string, boolean>);
+    } catch {
+      // A bad saved value falls back to the defaults.
+    }
+  }, []);
+
+  function isGroupOpen(scope: "morning" | "all", kind: DeskGroupKind) {
+    return groupsOpen[`${scope}:${kind}`] ?? DESK_GROUP_DEFAULT_OPEN[kind];
+  }
+
+  function setGroupOpen(scope: "morning" | "all", kind: DeskGroupKind, open: boolean) {
+    setGroupsOpen((current) => {
+      const next = { ...current, [`${scope}:${kind}`]: open };
+      try {
+        localStorage.setItem(DESK_GROUPS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Private mode: the choice lasts for this visit only.
+      }
+      return next;
+    });
+  }
+
+  /** One chip per row (§7.4). Reads values the desk already loads; adds no gate. */
+  const chipOf = useCallback(
+    (company: Company): RowChip => {
+      const coco = cocoById[company.id];
+      return deskRowChip({
+        sent: leadConfirmedSent(company, deskCocoCues(coco)),
+        sentAt: company.pipelineOn ?? "",
+        draftFlag: coco?.draftFlag,
+        blocked: coco?.blocked ?? [],
+        bulkResult: bulkLines[company.id] ?? null,
+        cocoDraft: company.cocoDraft,
+        contactReady: isContactReady(company),
+        consentRefusal: consentSendRefusal(company),
+        hasLetter: Boolean(coco?.subject.trim() && coco?.body.trim()),
+        touch: coco?.touch ?? null,
+      });
+    },
+    [cocoById, bulkLines],
+  );
+  // W11: one chip per card per change, shared by the tile, both lists and the groups.
+  const chipCache = useMemo(() => new Map(listed.map((company) => [company.id, chipOf(company)])), [listed, chipOf]);
+  const chipFor = useCallback((company: Company) => chipCache.get(company.id) ?? chipOf(company), [chipCache, chipOf]);
+
+  /** The Ready to send tile counts the whole book on the desk, not the filtered list (FE-6). */
+  const readyCount = useMemo(
+    () =>
+      listed.filter((company) => !leadAsideFromActive(company, cocoById[company.id]?.blocked ?? []) && chipFor(company).kind === "ready").length,
+    [listed, cocoById, chipFor],
+  );
+
   const sentCount = useMemo(
     () =>
       listed.filter((company) => {
@@ -280,6 +377,14 @@ function LeadsPage() {
 
   const expiredBook = useMemo(() => (rows ? countExpiredBook(rows, today) : null), [rows, today]);
   const apolloUnverified = useMemo(() => (rows ? countApolloUnverified(rows) : null), [rows]);
+
+  const statusItems = useMemo(
+    () =>
+      storage && googleStatus
+        ? deskStatusItems({ google: googleStatus, webhookReady: loaded.webhookReady, wakeFailures: loaded.wakeFailures, storage })
+        : null,
+    [storage, googleStatus, loaded.webhookReady, loaded.wakeFailures],
+  );
 
   const needsResearch = useMemo(
     () =>
@@ -345,6 +450,7 @@ function LeadsPage() {
   }
 
   async function changeCount(value: string) {
+    const old = morningCount;
     const count = clampMorningCount(Number(value));
     setMorningCount(count);
     if (storage === "redis") {
@@ -352,8 +458,10 @@ function LeadsPage() {
         const book = await setLeadsMorningCount({ data: { morningCount: count } });
         setMorning(book.morning);
         setMorningCount(book.morningCount);
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Could not save the morning count");
+      } catch {
+        // §7.10: say what is still true and put the select back.
+        setMorningCount(old);
+        toast.error(`Couldn't save the number of leads shown. It's still ${formatCount(old)}.`);
       }
       return;
     }
@@ -373,7 +481,7 @@ function LeadsPage() {
       for (const item of result.results) lines[item.cardId] = { line: item.line, result: item.result, reason: item.reason };
       setBulkLines((current) => ({ ...current, ...lines }));
       if (result.notice) toast(result.notice);
-      if (result.stopReason === "reconnect") setGoogleConnected(false);
+      if (result.stopReason === "reconnect") setGoogleStopped(true);
       if (storage === "redis") {
         const fresh = await getLeadsBook();
         if (fresh.storage === "redis") {
@@ -391,180 +499,224 @@ function LeadsPage() {
     }
   }
 
-  return (
-    <div className="grid gap-10">
-      <ChrisGmailStatus compact onStatus={(status) => setGoogleConnected(status.state === "connected")} />
-      <Section kicker="Leads">
-        {expiredBook ? <ExpiredBookCounts counts={expiredBook} /> : null}
-        {apolloUnverified ? (
-          <p className="text-sm text-shale" data-apollo-unverified="count">
-            Apollo unverified {apolloUnverified.flagged}. Other sourced address {apolloUnverified.withOtherAddress}.
-          </p>
-        ) : null}
-        <div className="grid gap-3 border border-line bg-paper p-4 md:grid-cols-2 xl:grid-cols-5">
-          <div>
-            <Label htmlFor="lead-search">Search</Label>
-            <Input id="lead-search" value={query} onChange={(event) => setQuery(event.target.value)} />
-          </div>
-          <div>
-            <Label htmlFor="lead-city">City</Label>
-            <select id="lead-city" className={fieldClass} value={city} onChange={(event) => setCity(event.target.value as LeadCity | "all")}>
-              {CITIES.map((item) => (
-                <option key={item} value={item}>
-                  {item === "all" ? "All cities" : item}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label htmlFor="lead-industry">Industry</Label>
-            <select
-              id="lead-industry"
-              className={fieldClass}
-              value={industry}
-              onChange={(event) => setIndustry(event.target.value as Industry | "all")}
-            >
-              {INDUSTRIES.map((item) => (
-                <option key={item} value={item}>
-                  {item === "all" ? "All industries" : item}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label htmlFor="lead-band">Score band</Label>
-            <select id="lead-band" className={fieldClass} value={band} onChange={(event) => setBand(event.target.value as ScoreBand | "all")}>
-              {BANDS.map((item) => (
-                <option key={item} value={item}>
-                  {item === "all" ? "All bands" : bandLabel(item)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label htmlFor="lead-source">Source</Label>
-            <select
-              id="lead-source"
-              className={fieldClass}
-              value={origin}
-              onChange={(event) => setOrigin(event.target.value as (typeof ORIGINS)[number])}
-            >
-              {ORIGINS.map((item) => (
-                <option key={item} value={item}>
-                  {originLabel(item)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        <label className="mt-3 flex items-center gap-2 text-sm text-coal" htmlFor="lead-archived">
-          <input
-            id="lead-archived"
-            type="checkbox"
-            checked={showArchived}
-            onChange={(event) => setShowArchived(event.target.checked)}
-          />
-          Archived{archivedCount > 0 ? ` (${archivedCount})` : ""}
-        </label>
-        <label className="mt-1 flex items-center gap-2 text-sm text-coal" htmlFor="lead-sent">
-          <input
-            id="lead-sent"
-            type="checkbox"
-            checked={showSent}
-            onChange={(event) => setShowSent(event.target.checked)}
-          />
-          Sent{sentCount > 0 ? ` (${sentCount})` : ""}
-        </label>
-        <p className="mt-3 text-sm text-coal">Waiting on Coco: {waitingCount}</p>
-        {rows ? (
-          <p className="mt-1 text-sm text-coal" data-held-no-email="count">
-            {HELD_NO_EMAIL_LABEL} {heldNoEmail}
-          </p>
-        ) : null}
-        <label className="mt-1 flex items-center gap-2 text-sm text-coal" htmlFor="lead-waiting-coco">
-          <input
-            id="lead-waiting-coco"
-            type="checkbox"
-            checked={showWaiting}
-            onChange={(event) => setShowWaiting(event.target.checked)}
-          />
-          Show cards waiting on Coco
-        </label>
-        <p className="mt-3 text-sm text-coal">
-          Real data only. Every row here was filed by Hunter or added by hand.
-        </p>
-        {storage === "browser" ? (
-          <p className="mt-3 text-sm text-shale">Redis is not connected. Changes stay in this browser.</p>
-        ) : null}
-        <p className="mt-3 text-sm text-coal">
-          Coco wake failures: {loaded.wakeFailures}.{" "}
-          {loaded.webhookReady ? "The draft webhook settings are present." : "Coco's draft webhook is not configured."}
-        </p>
-        {needsResearch.length > 0 ? (
-          <p className="mt-3 text-sm text-coal">Needs research: {needsResearch.map((company) => company.org).join(", ")}.</p>
-        ) : null}
-      </Section>
+  function clearFilters() {
+    setQuery("");
+    setCity("all");
+    setIndustry("all");
+    setBand("all");
+    setOrigin("all");
+    setShowArchived(false);
+    setShowSent(false);
+    setShowWaiting(false);
+  }
 
-      <Section
+  function showReadyToSend() {
+    // W10: if search or a select hides every ready card, clear them first so the Ready group exists to scroll to.
+    if (!filtered.some(({ company }) => chipFor(company).kind === "ready")) clearFilters();
+    setGroupOpen("all", "ready", true);
+    requestAnimationFrame(() => {
+      const header = document.getElementById("all-group-ready");
+      header?.scrollIntoView({ block: "start" });
+      header?.focus({ preventScroll: true });
+    });
+  }
+
+  const listProps = {
+    threads,
+    today,
+    cocoById,
+    chipFor,
+    groupOpen: isGroupOpen,
+    onGroupOpen: setGroupOpen,
+    onCoco: (id: string, card: CocoJoin) => setCocoById((current) => ({ ...current, [id]: card })),
+    onToggle: setOpenKey,
+    openKey,
+    onMutate: mutate,
+    onStopped: markStopped,
+  };
+
+  const filterSelects: FilterSelect[] = [
+    {
+      id: "lead-city",
+      label: "City",
+      value: city,
+      options: CITIES.map((item) => ({ value: item, label: item === "all" ? "All cities" : item })),
+      onChange: (value) => setCity(value as LeadCity | "all"),
+    },
+    {
+      id: "lead-industry",
+      label: "Industry",
+      value: industry,
+      options: INDUSTRIES.map((item) => ({ value: item, label: item === "all" ? "All industries" : item })),
+      onChange: (value) => setIndustry(value as Industry | "all"),
+    },
+    {
+      id: "lead-band",
+      label: "Score band",
+      value: band,
+      options: BANDS.map((item) => ({ value: item, label: item === "all" ? "All bands" : bandLabel(item) })),
+      onChange: (value) => setBand(value as ScoreBand | "all"),
+    },
+    {
+      id: "lead-source",
+      label: "Source",
+      value: origin,
+      options: ORIGINS.map((item) => ({ value: item, label: originLabel(item) })),
+      onChange: (value) => setOrigin(value as (typeof ORIGINS)[number]),
+    },
+  ];
+  const counting = rows == null;
+  const filterToggles: FilterToggle[] = [
+    { id: "lead-archived", label: "Archived on desk", count: counting ? null : archivedCount, pressed: showArchived, onChange: setShowArchived },
+    { id: "lead-sent", label: "Sent", count: counting ? null : sentCount, pressed: showSent, onChange: setShowSent },
+    {
+      // "Show cards waiting on Coco" is this chip's job: it adds the waiting cards to the list.
+      id: "lead-waiting-coco",
+      label: "Waiting on Coco",
+      count: counting ? null : waitingCount,
+      pressed: showWaiting,
+      onChange: setShowWaiting,
+    },
+  ];
+  const anyFilter = filtersActive({ query, city, industry, band, origin, showArchived, showSent, showWaiting });
+
+  return (
+    <div className="desk-scroll desk-motion grid gap-8 md:gap-10">
+      <div className="grid gap-4">
+        <DeskStatusPanel
+          ref={statusRef}
+          items={statusItems}
+          apolloUnverified={apolloUnverified}
+          needsResearch={needsResearch.map((company) => company.org)}
+          onRefreshGoogle={() => void google.reload()}
+        />
+        <DeskTiles ready={rows ? readyCount : null} waiting={rows ? waitingCount : null} heldNoEmail={rows ? heldNoEmail : null} expired={expiredBook} />
+      </div>
+
+      <DeskSection
+        id="this-morning"
         kicker="This morning"
+        helper="How many new leads this list shows. It doesn't send anything."
+        helperId="morning-count-help"
         action={
-          <label className="flex items-center gap-2 whitespace-nowrap text-xs tracking-widest text-[#7A5B2B] uppercase">
-            How many
-            <select className={`${fieldClass} w-20`} value={morningCount} onChange={(event) => void changeCount(event.target.value)} aria-label="How many each morning">
+          <div className="flex items-center gap-2">
+            <label htmlFor="morning-count" className={`whitespace-nowrap ${deskLabelClass}`}>
+              Leads shown each morning
+            </label>
+            <select
+              id="morning-count"
+              className={`${deskFieldClass} max-w-20`}
+              value={morningCount}
+              aria-describedby="morning-count-help"
+              onChange={(event) => void changeCount(event.target.value)}
+            >
               {Array.from({ length: 11 }, (_, index) => 10 + index).map((count) => (
                 <option key={count} value={count}>
                   {count}
                 </option>
               ))}
             </select>
-          </label>
+          </div>
         }
       >
         {rows == null ? (
-          <p className="border-y border-line py-4 text-sm text-muted">Loading this morning.</p>
+          <DeskListSkeleton rows={3} />
         ) : morningRows.length === 0 ? (
-          <p className="border-y border-line py-4 text-sm text-shale">No new leads for this morning.</p>
-        ) : (
-          <CompanyList
-            rows={morningRows}
-            openId={openId}
-            threads={threads}
-            today={today}
-            cocoById={cocoById}
-            onCoco={(id, card) => setCocoById((current) => ({ ...current, [id]: card }))}
-            onToggle={setOpenId}
-            onMutate={mutate}
-            onStopped={markStopped}
+          <DeskEmpty
+            icon={Inbox}
+            title="No new leads this morning."
+            body={
+              readyCount > 0
+                ? "Hunter files new cards overnight. The ready cards from earlier days are below."
+                : "Hunter files new cards overnight. No letters are ready to send yet."
+            }
+            action={
+              readyCount > 0 ? (
+                <button type="button" className={deskButtonClass("secondary")} onClick={showReadyToSend}>
+                  Show ready to send
+                </button>
+              ) : undefined
+            }
           />
+        ) : (
+          <CompanyList scope="morning" rows={morningRows} {...listProps} />
         )}
-      </Section>
+      </DeskSection>
 
-      <Section kicker="All companies">
-        {rows == null ? (
-          <p className="border-y border-line py-4 text-sm text-muted">Loading companies.</p>
-        ) : rows.length === 0 ? (
-          <p className="border-y border-line py-4 text-sm text-shale">No companies filed yet.</p>
-        ) : filtered.length === 0 ? (
-          <p className="border-y border-line py-4 text-sm text-shale">
-            {!showArchived && archivedCount > 0 && listed.length === archivedCount
-              ? "Archived cards are hidden. Turn on Archived to see them."
-              : !showSent && sentCount > 0 && listed.length === sentCount + (showArchived ? 0 : archivedCount)
-                ? "Sent cards are hidden. Turn on Sent to see them."
-                : waitingCount > 0 && !showWaiting
-                  ? "Cards waiting on Coco are hidden. Turn on Show cards waiting on Coco to see them."
-                  : "No companies match."}
+      <DeskSection id="all-companies" kicker="All companies">
+        <LeadsFilterBar
+          query={query}
+          onQuery={setQuery}
+          selects={filterSelects}
+          toggles={filterToggles}
+          active={anyFilter}
+          onClear={clearFilters}
+        />
+        {rows && anyFilter ? (
+          <p className="text-sm tabular-nums text-shale" aria-live="polite" data-desk-showing="">
+            {showingLine(filtered.length, visible.length)}
           </p>
+        ) : null}
+        {rows == null ? (
+          <DeskListSkeleton rows={6} />
+        ) : rows.length === 0 ? (
+          <DeskEmpty
+            icon={Inbox}
+            title="No companies filed yet."
+            body="Hunter files cards overnight. If none arrive by morning, check Desk status above."
+            action={
+              <button type="button" className={deskButtonClass("tertiary")} onClick={() => statusRef.current?.focus()}>
+                Check Desk status
+              </button>
+            }
+          />
+        ) : filtered.length === 0 ? (
+          !showArchived && archivedCount > 0 && listed.length === archivedCount ? (
+            <DeskEmpty
+              icon={Search}
+              title="Archived cards are hidden."
+              action={
+                <button type="button" className={deskButtonClass("tertiary")} onClick={() => setShowArchived(true)}>
+                  Show archived on desk
+                </button>
+              }
+            />
+          ) : !showSent && sentCount > 0 && listed.length === sentCount + (showArchived ? 0 : archivedCount) ? (
+            <DeskEmpty
+              icon={Search}
+              title="Sent cards are hidden."
+              action={
+                <button type="button" className={deskButtonClass("tertiary")} onClick={() => setShowSent(true)}>
+                  Show sent
+                </button>
+              }
+            />
+          ) : waitingCount > 0 && !showWaiting && !anyFilter ? (
+            <DeskEmpty
+              icon={Search}
+              title="Cards waiting on Coco are hidden."
+              action={
+                <button type="button" className={deskButtonClass("tertiary")} onClick={() => setShowWaiting(true)}>
+                  Show cards waiting on Coco
+                </button>
+              }
+            />
+          ) : (
+            <DeskEmpty
+              icon={Search}
+              title="No companies match these filters."
+              action={
+                <button type="button" className={deskButtonClass("tertiary")} onClick={clearFilters}>
+                  Clear filters
+                </button>
+              }
+            />
+          )
         ) : (
           <CompanyList
+            scope="all"
             rows={filtered}
-            openId={openId}
-            threads={threads}
-            today={today}
-            cocoById={cocoById}
-            onCoco={(id, card) => setCocoById((current) => ({ ...current, [id]: card }))}
-            onToggle={setOpenId}
-            onMutate={mutate}
-            onStopped={markStopped}
+            {...listProps}
             bulk={{
               googleConnected,
               sending: bulkSending,
@@ -573,39 +725,33 @@ function LeadsPage() {
             }}
           />
         )}
-      </Section>
+      </DeskSection>
+
+      <p className="text-xs text-muted">
+        Every row was filed by Hunter or added by hand.
+      </p>
     </div>
   );
 }
 
-function SortHeader({
-  label,
-  column,
-  sort,
-  onSort,
-  className,
-  align = "left",
+function DeskEmpty({
+  icon: Icon,
+  title,
+  body,
+  action,
 }: {
-  label: string;
-  column: LeadSortKey;
-  sort: { key: LeadSortKey; dir: "asc" | "desc" };
-  onSort: (column: LeadSortKey) => void;
-  className: string;
-  align?: "left" | "right";
+  icon: typeof Inbox;
+  title: string;
+  body?: string;
+  action?: React.ReactNode;
 }) {
-  const active = sort.key === column;
   return (
-    <span className={className}>
-      <button
-        type="button"
-        className={`inline-flex items-center gap-1 bg-transparent p-0 text-xs tracking-widest uppercase focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ember ${align === "right" ? "w-full justify-end" : ""} ${active ? "text-coal" : "text-[#7A5B2B]"}`}
-        aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
-        onClick={() => onSort(column)}
-      >
-        {label}
-        {active ? <span aria-hidden="true">{sort.dir === "asc" ? "↑" : "↓"}</span> : null}
-      </button>
-    </span>
+    <div className="grid justify-items-start gap-2 border border-line bg-paper p-6">
+      <Icon size={24} strokeWidth={1.75} aria-hidden="true" className="text-shale" />
+      <p className="text-sm font-semibold text-coal">{title}</p>
+      {body ? <p className="max-w-prose text-sm text-shale">{body}</p> : null}
+      {action}
+    </div>
   );
 }
 
@@ -625,24 +771,32 @@ function bulkCard(company: Company, coco: CocoJoin | undefined): BulkCard {
 }
 
 function CompanyList({
+  scope,
   rows,
-  openId,
+  openKey,
   threads,
   today,
   cocoById,
+  chipFor,
+  groupOpen,
+  onGroupOpen,
   onCoco,
   onToggle,
   onMutate,
   onStopped,
   bulk,
 }: {
+  scope: "morning" | "all";
   rows: Array<{ company: Company; score: ReturnType<typeof scoreCompany> }>;
-  openId: string;
+  openKey: string;
   threads: Array<{ id: string; companyId?: string; dir: string; subject: string; at: string }>;
   today: string;
   cocoById: Record<string, CocoJoin>;
+  chipFor: (company: Company) => RowChip;
+  groupOpen: (scope: "morning" | "all", kind: DeskGroupKind) => boolean;
+  onGroupOpen: (scope: "morning" | "all", kind: DeskGroupKind, open: boolean) => void;
   onCoco: (id: string, card: CocoJoin) => void;
-  onToggle: (id: string) => void;
+  onToggle: (key: string) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
   onStopped: (id: string, scope: "person" | "company") => void;
   bulk?: {
@@ -656,23 +810,45 @@ function CompanyList({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirming, setConfirming] = useState(false);
   const sendingRef = useRef(false);
-  const ordered = useMemo(() => {
-    const sorted = sortLeadRows(rows, sort);
-    return {
-      ready: sorted.filter(({ company }) => isContactReady(company)),
-      research: sorted.filter(({ company }) => !isContactReady(company)),
-    };
-  }, [rows, sort]);
+  const [groupsAll, setGroupsAll] = useState<Partial<Record<DeskGroupKind, boolean>>>({});
+  const sorted = useMemo(() => sortLeadRows(rows, sort), [rows, sort]);
+  // Send All batch and confirm order stay ready-first, as on main (W6b), whatever the list groups show.
   const cards = useMemo(
-    () => [...ordered.ready, ...ordered.research].map((row) => bulkCard(row.company, cocoById[row.company.id])),
-    [ordered, cocoById],
+    () =>
+      [...sorted.filter(({ company }) => isContactReady(company)), ...sorted.filter(({ company }) => !isContactReady(company))].map((row) =>
+        bulkCard(row.company, cocoById[row.company.id]),
+      ),
+    [sorted, cocoById],
   );
   const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
   const chosen = selectedSendableIds(sendableIds, selected);
-  const selection = bulkSelectionState(sendableIds.length, chosen.length);
   const confirmItems = cards
     .filter((card) => chosen.includes(card.id))
     .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
+  const listRows = useMemo(
+    () => sorted.map((row) => ({ id: row.company.id, company: row.company, score: deskScoreRank(row).value, full: row })),
+    [sorted],
+  );
+  const byId = useMemo(() => new Map(listRows.map((row) => [row.id, row.full])), [listRows]);
+  const sizeVisible = sizeColumnVisible(sorted.map((row) => row.company));
+  // W2: the open row keeps the group it was opened in until it closes, so its panel never remounts.
+  const pinRef = useRef<DeskPin>(null);
+  const openPrefix = listOpenKey(scope, "");
+  const openId = openKey.startsWith(openPrefix) ? openKey.slice(openPrefix.length) : "";
+  if ((pinRef.current?.id ?? "") !== openId) {
+    const openRow = listRows.find((row) => row.id === openId);
+    pinRef.current = openRow ? { id: openId, kind: chipFor(openRow.company).kind } : null;
+  }
+  const groups = deskGroupLayout(listRows, (row) => chipFor(row.company), {
+    isOpen: (kind) => groupOpen(scope, kind),
+    showAll: (kind) => groupsAll[kind] ?? false,
+    pin: pinRef.current,
+  });
+  // LD-12: Select all picks only the sendable letters a person can see.
+  const shown = new Set(visibleIds(groups));
+  const shownSendableIds = sendableIds.filter((id) => shown.has(id));
+  const scopeLine = bulk ? selectAllScopeLine(shownSendableIds.length, sendableIds.length) : "";
+  const selection = bulkSelectionState(shownSendableIds.length, shownSendableIds.filter((id) => selected.has(id)).length);
   function toggleOne(id: string) {
     setSelected((current) => {
       const next = new Set(current);
@@ -681,31 +857,18 @@ function CompanyList({
       return next;
     });
   }
-  const rowProps = {
-    openId,
-    threads,
-    today,
-    cocoById,
-    onCoco,
-    onToggle,
-    onMutate,
-    onStopped,
-    bulk,
-    selected,
-    onSelect: toggleOne,
-  };
   return (
-    <div>
+    <div className="grid gap-4">
       {bulk ? (
         <LeadBulkBar
-          sendableCount={sendableIds.length}
+          sendableCount={shownSendableIds.length}
           selectedCount={chosen.length}
           selection={selection}
           googleConnected={bulk.googleConnected}
           sending={bulk.sending}
           confirming={confirming}
           confirmItems={confirmItems}
-          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
+          onSelectAll={() => setSelected((current) => toggleBulkSelectAll(shownSendableIds, current))}
           onOpenConfirm={() => {
             if (chosen.length > 0 && bulk.googleConnected) setConfirming(true);
           }}
@@ -722,144 +885,83 @@ function CompanyList({
           onCancel={() => setConfirming(false)}
         />
       ) : null}
-      <ul className="divide-y divide-line border-y border-line">
-        <li className="flex items-center gap-4 py-2 text-xs tracking-widest uppercase">
-          {bulk ? <span className="size-4 shrink-0" /> : null}
-          <span className="size-2.5 shrink-0" />
-          <SortHeader label="Company" column="company" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="min-w-0 flex-1" />
-          <SortHeader label="Place" column="place" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="hidden w-28 shrink-0 sm:block" />
-          <SortHeader label="Size" column="size" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="hidden w-24 shrink-0 sm:block" />
-          <SortHeader label="Score" column="score" sort={sort} onSort={(column) => setSort((current) => nextLeadSort(current, column))} className="w-14 shrink-0" align="right" />
-        </li>
-        {ordered.ready.length > 0 ? (
-          <li className="py-2 text-xs tracking-widest text-[#7A5B2B] uppercase">Contact-ready</li>
-        ) : null}
-        {ordered.ready.map((row) => (
-          <CompanyRow key={row.company.id} row={row} {...rowProps} />
-        ))}
-        {ordered.research.length > 0 ? (
-          <li className="py-2 text-xs tracking-widest text-[#7A5B2B] uppercase">Research cards, no contact yet</li>
-        ) : null}
-        {ordered.research.map((row) => (
-          <CompanyRow key={row.company.id} row={row} {...rowProps} />
-        ))}
-      </ul>
+      {scopeLine ? (
+        <p className="text-sm text-shale" data-desk-select-scope="">
+          {scopeLine}
+        </p>
+      ) : null}
+      <div className="border-t border-line">
+        <DeskColumnHeader
+          sort={sort}
+          onSort={(column) => setSort((current) => nextLeadSort(current, column))}
+          sizeVisible={sizeVisible}
+        />
+        <DeskGroupedList
+          scope={scope}
+          groups={groups}
+          chipFor={chipFor}
+          openKey={openKey}
+          onToggle={onToggle}
+          onGroupOpen={(kind, open) => onGroupOpen(scope, kind, open)}
+          onShowAll={(kind, all) => setGroupsAll((current) => ({ ...current, [kind]: all }))}
+          sizeVisible={sizeVisible}
+          selected={bulk ? new Set(chosen) : undefined}
+          renderCheckbox={
+            bulk
+              ? (company) => {
+                  const choice = bulkSendChoice(bulkCard(company, cocoById[company.id]));
+                  return (
+                    <LeadBulkCheckbox
+                      id={company.id}
+                      org={company.org}
+                      sendable={choice.sendable}
+                      reason={choice.reason}
+                      checked={selected.has(company.id)}
+                      onToggle={() => toggleOne(company.id)}
+                    />
+                  );
+                }
+              : undefined
+          }
+          renderPanel={(row, chip) => {
+            const full = byId.get(row.id);
+            if (!full) return null;
+            const company = row.company;
+            const bulkLine = bulk?.results[company.id];
+            const choice = bulkSendChoice(bulkCard(company, cocoById[company.id]));
+            return (
+              <CompanyPanel
+                company={company}
+                coco={cocoById[company.id] ?? emptyCoco({ canApproveDraft: company.review !== "skipped" })}
+                score={full.score}
+                today={today}
+                chip={chip}
+                rowLines={
+                  <>
+                    {bulk && !choice.sendable ? <span className="block text-xs text-shale">{choice.reason}</span> : null}
+                    {bulkLine ? <LeadBulkResult line={bulkLine.line} result={bulkLine.result} reason={bulkLine.reason} /> : null}
+                  </>
+                }
+                threads={threads.filter((thread) => thread.companyId === company.id)}
+                onCoco={onCoco}
+                onMutate={onMutate}
+                onStopped={(stopScope) => onStopped(company.id, stopScope)}
+              />
+            );
+          }}
+        />
+      </div>
     </div>
   );
 }
 
-function CompanyRow({
-  row,
-  openId,
-  threads,
-  today,
-  cocoById,
-  onCoco,
-  onToggle,
-  onMutate,
-  onStopped,
-  bulk,
-  selected,
-  onSelect,
-}: {
-  row: { company: Company; score: ReturnType<typeof scoreCompany> };
-  openId: string;
-  threads: Array<{ id: string; companyId?: string; dir: string; subject: string; at: string }>;
-  today: string;
-  cocoById: Record<string, CocoJoin>;
-  onCoco: (id: string, card: CocoJoin) => void;
-  onToggle: (id: string) => void;
-  onMutate: (id: string, act: () => string | null) => Promise<string | null>;
-  onStopped: (id: string, scope: "person" | "company") => void;
-  bulk?: {
-    googleConnected: boolean;
-    sending: boolean;
-    results: Record<string, BulkLine>;
-    onSend: (ids: string[]) => Promise<void>;
-  };
-  selected?: Set<string>;
-  onSelect?: (id: string) => void;
-}) {
-  const { company, score } = row;
-  const open = openId === company.id;
-  const sendable = leadOnDesk(company, cocoById[company.id]?.blocked ?? []);
-  const card = bulkCard(company, cocoById[company.id]);
-  const choice = bulkSendChoice(card);
-  const bulkLine = bulk?.results[company.id];
-  const rank = deskScoreRank({ company, score });
-  const place = company.place?.trim() || company.city;
-  return (
-    <li>
-      <div className="flex items-center gap-4 py-3">
-        {bulk && onSelect ? (
-          <LeadBulkCheckbox
-            id={company.id}
-            org={company.org}
-            sendable={choice.sendable}
-            reason={choice.reason}
-            checked={Boolean(selected?.has(company.id))}
-            onToggle={() => onSelect(company.id)}
-          />
-        ) : null}
-        <button
-          type="button"
-          className="flex min-w-0 flex-1 items-center gap-4 text-left"
-          aria-expanded={open}
-          onClick={() => onToggle(open ? "" : company.id)}
-        >
-        <span
-          className={`size-2.5 shrink-0 rounded-full ${sendable ? "bg-ember" : "bg-line"}`}
-          aria-label={sendable ? "Ready" : "Not ready"}
-        />
-        <span className="min-w-0 flex-1 font-semibold">
-          {company.org}
-          <span className="ml-2 text-xs font-normal tracking-widest text-[#7A5B2B] uppercase">
-            {originLabel(cardSource(company))}
-          </span>
-          {cocoById[company.id]?.draftFlag ? (
-            <span className="mt-1 block text-xs font-semibold normal-case tracking-normal text-coal">
-              Draft flagged. {cocoById[company.id]?.draftFlag}
-            </span>
-          ) : null}
-          {cocoById[company.id]?.stage === "draft-ready" ? (
-            <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">Draft ready</span>
-          ) : null}
-          {company.cocoDraft && company.cocoDraft !== "checked" ? (
-            <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">
-              Waiting on Coco. {company.cocoDraft === "pending" ? "Pending" : "Drafted"}
-            </span>
-          ) : null}
-          {(cocoById[company.id]?.blocked ?? []).map((reason) => (
-            <span key={reason} className="mt-1 block text-xs font-semibold normal-case tracking-normal text-coal">
-              Cannot send yet. {reason}
-            </span>
-          ))}
-          {bulk && !choice.sendable ? (
-            <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">{choice.reason}</span>
-          ) : null}
-          {bulkLine ? <LeadBulkResult line={bulkLine.line} result={bulkLine.result} reason={bulkLine.reason} /> : null}
-        </span>
-        <span className="hidden w-28 shrink-0 text-sm text-shale sm:block">{place}</span>
-        <span className="hidden w-24 shrink-0 text-sm text-shale sm:block">
-          {company.sizeBand === "unknown" ? "not stated" : company.sizeBand}
-        </span>
-        <span className="w-14 shrink-0 text-right text-sm tabular-nums">{rank.value}</span>
-        </button>
-      </div>
-      {open ? (
-        <CompanyPanel
-          company={company}
-          coco={cocoById[company.id] ?? emptyCoco({ canApproveDraft: company.review !== "skipped" })}
-          score={score}
-          today={today}
-          threads={threads.filter((thread) => thread.companyId === company.id)}
-          onCoco={onCoco}
-          onMutate={onMutate}
-          onStopped={(scope) => onStopped(company.id, scope)}
-        />
-      ) : null}
-    </li>
-  );
+/** Thread chips read "Draft", "Sent" or "Reply" (B30); anything else keeps its own word. */
+function threadLabel(dir: string) {
+  const word = dir.trim().toLowerCase();
+  if (word === "out" || word === "sent" || word === "outbound") return "Sent";
+  if (word === "in" || word === "reply" || word === "inbound") return "Reply";
+  if (word === "draft") return "Draft";
+  return dir ? dir.charAt(0).toUpperCase() + dir.slice(1) : "Note";
 }
 
 const PACK_NOTES: [keyof PackMeta, string][] = [
@@ -893,6 +995,8 @@ function CompanyPanel({
   coco,
   score,
   today,
+  chip,
+  rowLines,
   threads,
   onCoco,
   onMutate,
@@ -902,6 +1006,10 @@ function CompanyPanel({
   coco: CocoJoin;
   score: ReturnType<typeof scoreCompany>;
   today: string;
+  /** The row's chip, repeated in the header strip with its one sentence of detail (§7.4). */
+  chip: RowChip;
+  /** Lines that used to print under the org name (A5b): Send All result and selection reason. */
+  rowLines?: React.ReactNode;
   threads: Array<{ id: string; dir: string; subject: string; at: string }>;
   onCoco: (id: string, card: CocoJoin) => void;
   onMutate: (id: string, act: () => string | null) => Promise<string | null>;
@@ -915,7 +1023,7 @@ function CompanyPanel({
   const [emailSource, setEmailSource] = useState(company.emailSource);
   const [sourceUrl, setSourceUrl] = useState(company.sourceUrl);
   const [draftLate, setDraftLate] = useState(false);
-  const [gmail, setGmail] = useState<ChrisGmailDeskStatus | null>(null);
+  const [gmail, setGmail] = useState<DeskGmailStatus | null>(null);
   const [letterPreview, setLetterPreview] = useState<{
     to: string;
     from: string;
@@ -947,7 +1055,9 @@ function CompanyPanel({
         if (!gone) setGmail(next);
       })
       .catch(() => {
-        if (!gone) setGmail({ state: "not-connected", label: "Not connected" });
+        // CO-10 (Back-end note b): a failed load is "unknown", never "Not connected". Until Engineering Lead's
+        // server change lands, this only fires on failures the client sees. canSend still needs "connected".
+        if (!gone) setGmail(GMAIL_STATUS_UNKNOWN);
       });
     return () => {
       gone = true;
@@ -1089,7 +1199,15 @@ function CompanyPanel({
 
   const previewFresh = letterPreview != null && letterPreview.stamp === `${subject}\n${body}`;
   const googleReason =
-    gmail == null ? "" : gmail.state === "not-configured" ? "Not configured" : gmail.state === "connected" ? "" : "Reconnect Google";
+    gmail == null
+      ? ""
+      : gmail.state === "not-configured"
+        ? "Not configured"
+        : gmail.state === "connected"
+          ? ""
+          : gmail.state === "unknown"
+            ? GMAIL_UNKNOWN_CARD // W7a: same words as the status panel, not "Reconnect Google".
+            : "Reconnect Google";
   const gateReason = previewFresh && letterPreview ? letterPreview.sendRefusal : "";
   const shownReason = googleReason || gateReason || clickedRefusal;
   const shownRules = previewFresh && letterPreview && !googleReason && gateReason ? letterPreview.sendRules : [];
@@ -1097,37 +1215,56 @@ function CompanyPanel({
 
   const since = company.lastTouch ? daysBetween(today, company.lastTouch) : null;
   const notes = researchNotes(company);
+  const size = sizeDisplay(company.sizeBand);
 
   return (
-    <div className="mb-4 grid gap-6 border border-line bg-paper p-4">
+    <div className="grid gap-6 border-b border-line bg-paper p-4 md:px-6">
+      <div className="grid gap-2" data-desk-strip="">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusChip kind={chip.kind} label={chip.label} size="md" />
+          {chip.detail ? <p className="text-sm text-coal">{chip.detail}</p> : null}
+        </div>
+        <p className="text-xs text-shale">Source · {originLabel(cardSource(company))}</p>
+        {coco.stage === "draft-ready" ? <p className="text-xs text-shale">Draft ready</p> : null}
+        {company.cocoDraft && company.cocoDraft !== "checked" ? (
+          <p className="text-xs text-shale">Waiting on Coco. {company.cocoDraft === "pending" ? "Pending" : "Drafted"}</p>
+        ) : null}
+        {coco.blocked.map((reason) => (
+          <p key={reason} className="text-xs font-semibold text-coal">
+            Cannot send yet. {reason}
+          </p>
+        ))}
+        {rowLines}
+      </div>
       <div className="grid gap-6 lg:grid-cols-2">
         <div>
-          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Company</p>
+          <h3 className={deskLabelClass}>Company</h3>
           <p className="mt-2 text-sm text-coal">
             {company.org} · {company.place?.trim() || company.city} · {company.industry} ·{" "}
-            {company.sizeBand === "unknown" ? "size not stated" : company.sizeBand}
+            {/* B1-13 / W8: a sentence line prints the words, not a bare dash. */}
+            <span className={`font-normal ${size.empty ? "text-muted" : ""}`}>{size.empty ? SIZE_UNKNOWN_LABEL : size.value}</span>
           </p>
           <p className="mt-1 text-sm text-shale">{company.domain}</p>
           {company.sourceUrl ? (
-            <a className="mt-2 inline-block text-sm font-semibold text-ember hover:underline" href={company.sourceUrl}>
+            <a className={`mt-2 inline-block text-sm ${deskLinkClass}`} href={company.sourceUrl}>
               Company source
             </a>
           ) : (
             <p className="mt-2 text-sm text-shale">No company source URL.</p>
           )}
-          <p className="mt-3 text-xs tracking-widest text-[#7A5B2B] uppercase">Status</p>
+          <h3 className={`mt-4 ${deskLabelClass}`}>Status</h3>
           <p className="mt-1 text-sm text-coal">
             {company.status}
             {hasAccess(company) ? "" : " · access incomplete"}
           </p>
-          <p className="mt-3 text-xs tracking-widest text-[#7A5B2B] uppercase">Review</p>
+          <h3 className={`mt-4 ${deskLabelClass}`}>Review</h3>
           <p className="mt-1 text-sm text-coal">
             {company.review ?? "unreviewed"}
             {company.archivedOn ? ` · archived ${company.archivedOn}` : ""}
             {company.skipReason ? ` · ${company.skipReason}` : ""}
             {company.pipeline ? ` · ${company.pipeline}` : ""}
           </p>
-          <p className="mt-3 text-xs tracking-widest text-[#7A5B2B] uppercase">Why this card</p>
+          <h3 className={`mt-4 ${deskLabelClass}`}>Why this card</h3>
           <p className="mt-1 text-sm text-coal">
             {isContactReady(company) ? "Contact-ready." : company.buyerName.trim() ? "Named contact, not contact-ready." : "No contact yet. Kept off the contact-ready list."}
           </p>
@@ -1142,7 +1279,7 @@ function CompanyPanel({
           {company.why ? <p className="mt-1 text-sm text-shale">{company.why}</p> : null}
         </div>
         <div>
-          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Named contact</p>
+          <h3 className={deskLabelClass}>Named contact</h3>
           {company.buyerName ? (
             <p className="mt-2 text-sm text-coal">
               {company.buyerName}
@@ -1160,7 +1297,7 @@ function CompanyPanel({
                 : ""}
             </p>
           ) : company.emailSource ? (
-            <a className="mt-2 inline-block text-sm font-semibold text-ember hover:underline" href={company.emailSource}>
+            <a className={`mt-2 inline-block text-sm ${deskLinkClass}`} href={company.emailSource}>
               Page where this contact was published
             </a>
           ) : (
@@ -1183,13 +1320,13 @@ function CompanyPanel({
       </div>
 
       <div>
-        <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Why they fit</p>
+        <h3 className={deskLabelClass}>Why they fit</h3>
         <p className="mt-2 max-w-prose text-sm leading-relaxed text-coal">{company.why}</p>
         {company.whySources && company.whySources.length > 0 ? (
           <ul className="mt-3 space-y-1">
             {company.whySources.map((source) => (
               <li key={source.url}>
-                <a className="text-sm font-semibold text-ember hover:underline" href={source.url}>
+                <a className={`text-sm ${deskLinkClass}`} href={source.url}>
                   {source.label}
                 </a>
               </li>
@@ -1198,7 +1335,7 @@ function CompanyPanel({
         ) : null}
         {notes.length > 0 ? (
           <div className="mt-3">
-            <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Research notes</p>
+            <h3 className={deskLabelClass}>Research notes</h3>
             <ul className="mt-2 space-y-1">
               {notes.map((line) => (
                 <li key={line} className="text-sm text-coal">
@@ -1211,7 +1348,7 @@ function CompanyPanel({
       </div>
 
       <div>
-        <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Score</p>
+        <h3 className={deskLabelClass}>Score</h3>
         <p className="mt-2 text-sm text-coal">
           Fit {score.fit} / 60. City {score.geo}, size {score.size}, industry {score.industry}.
         </p>
@@ -1225,7 +1362,7 @@ function CompanyPanel({
               <li key={signal.id} className="text-sm text-shale">
                 {signal.kind} · {signal.date} · {signalContribution(signal, today)} points
                 {signal.note ? ` · ${signal.note}` : ""}{" "}
-                <a className="font-semibold text-ember hover:underline" href={signal.sourceUrl}>
+                <a className={deskLinkClass} href={signal.sourceUrl}>
                   Source
                 </a>
               </li>
@@ -1254,27 +1391,27 @@ function CompanyPanel({
         }}
       >
         <div>
-          <Label className="!text-[#7A5B2B]" htmlFor={`${company.id}-name`}>Name</Label>
-          <Input id={`${company.id}-name`} value={buyerName} onChange={(event) => setBuyerName(event.target.value)} />
+          <label className={deskLabelClass} htmlFor={`${company.id}-name`}>Name</label>
+          <input className={deskFieldClass} id={`${company.id}-name`} value={buyerName} onChange={(event) => setBuyerName(event.target.value)} />
         </div>
         <div>
-          <Label className="!text-[#7A5B2B]" htmlFor={`${company.id}-title`}>Title</Label>
-          <Input id={`${company.id}-title`} value={buyerTitle} onChange={(event) => setBuyerTitle(event.target.value)} />
+          <label className={deskLabelClass} htmlFor={`${company.id}-title`}>Title</label>
+          <input className={deskFieldClass} id={`${company.id}-title`} value={buyerTitle} onChange={(event) => setBuyerTitle(event.target.value)} />
         </div>
         <div>
-          <Label className="!text-[#7A5B2B]" htmlFor={`${company.id}-email`}>Published email</Label>
-          <Input id={`${company.id}-email`} value={email} onChange={(event) => setEmail(event.target.value)} />
+          <label className={deskLabelClass} htmlFor={`${company.id}-email`}>Published email</label>
+          <input className={deskFieldClass} id={`${company.id}-email`} value={email} onChange={(event) => setEmail(event.target.value)} />
         </div>
         <div>
-          <Label className="!text-[#7A5B2B]" htmlFor={`${company.id}-email-source`}>Page where the email was published</Label>
-          <Input id={`${company.id}-email-source`} value={emailSource} onChange={(event) => setEmailSource(event.target.value)} />
+          <label className={deskLabelClass} htmlFor={`${company.id}-email-source`}>Page where the email was published</label>
+          <input className={deskFieldClass} id={`${company.id}-email-source`} value={emailSource} onChange={(event) => setEmailSource(event.target.value)} />
         </div>
         <div className="md:col-span-2">
-          <Label className="!text-[#7A5B2B]" htmlFor={`${company.id}-source`}>Company source URL</Label>
-          <Input id={`${company.id}-source`} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} />
+          <label className={deskLabelClass} htmlFor={`${company.id}-source`}>Company source URL</label>
+          <input className={deskFieldClass} id={`${company.id}-source`} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} />
         </div>
         <div>
-          <Button type="submit" variant="outline">
+          <Button type="submit" variant="desk" level="secondary">
             Save contact
           </Button>
         </div>
@@ -1408,11 +1545,13 @@ function CompanyPanel({
 
       {threads.length > 0 ? (
         <div>
-          <p className="text-xs tracking-widest text-[#7A5B2B] uppercase">Thread</p>
-          <ul className="mt-2 space-y-2">
+          <h3 className={deskLabelClass}>Thread</h3>
+          <ul className="mt-2 grid gap-2">
             {threads.map((thread) => (
-              <li key={thread.id} className="text-sm text-shale">
-                {thread.dir} · {thread.subject}
+              <li key={thread.id} className="flex flex-wrap items-center gap-2 text-sm text-shale">
+                <StatusChip kind="neutral" label={threadLabel(thread.dir)} />
+                <span className="text-coal">{thread.subject}</span>
+                {deskDay(thread.at) ? <span className="tabular-nums">· {deskDay(thread.at)}</span> : null}
               </li>
             ))}
           </ul>

@@ -94,7 +94,12 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(idle, /id="lead-select-all"/);
   assert.match(idle, /aria-checked="false"/);
   assert.match(idle, /Send All \(0\)/);
-  assert.match(idle, /id="lead-send-all"[^>]*disabled/);
+  const idleSend = idle.match(/<button id="lead-send-all"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
+  assert.match(idleSend, /aria-disabled="true"/);
+  assert.equal(/\sdisabled(=|\s|>)/.test(idleSend), false, "Send All (0) stays focusable");
+  assert.match(idleSend, /bg-fossil/);
+  assert.match(idleSend, /text-muted/);
+  assert.equal(idleSend.includes("opacity"), false);
 
   const mixed = renderToStaticMarkup(
     createElement(LeadBulkBar, {
@@ -113,7 +118,7 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   );
   assert.match(mixed, /aria-checked="mixed"/);
   assert.match(mixed, /Send All \(1\)/);
-  assert.match(mixed, /id="lead-send-all"[^>]*disabled/);
+  assert.match(mixed, /id="lead-send-all"[^>]*aria-disabled="true"/);
   assert.match(mixed, /title="Reconnect Google"/);
 
   const ready = renderToStaticMarkup(
