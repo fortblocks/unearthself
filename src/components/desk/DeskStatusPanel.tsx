@@ -103,8 +103,8 @@ function StatusList({ items, onRefreshGoogle }: { items: StatusItem[]; onRefresh
     <ul className="flex flex-wrap items-start gap-x-4 gap-y-2" data-google-status="compact">
       {items.map((item) => (
         <li key={item.key} className="flex min-w-0 flex-wrap items-center gap-2" role={item.key === "google" ? "status" : undefined}>
-          <StatusChip kind={item.kind} label={item.label} title={item.key === "google" ? item.label : undefined} />
-          {item.detail ? <span className="text-xs text-muted">{item.detail}</span> : null}
+          <StatusChip kind={item.kind} label={item.label} className="min-w-max" />
+          {item.detail ? <span className="min-w-0 text-xs text-muted [text-wrap:pretty]">{item.detail}</span> : null}
           {item.action?.href ? (
             <a className={`text-xs ${deskLinkClass}`} href={item.action.href}>
               {item.action.label}

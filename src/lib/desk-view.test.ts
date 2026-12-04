@@ -268,7 +268,8 @@ test("the Expired caption drops repeats and keeps two lines", () => {
 
 test("desk status: Google never parses the label, and a load error is unknown, not Not connected", () => {
   const label = "Google connected as chris@unearthself.xyz, send window open until 11:45 (Edmonton)";
-  assert.equal(googleStatusItem({ state: "connected", label })?.label, label);
+  assert.equal(googleStatusItem({ state: "connected", label })?.label, "Google connected");
+  assert.equal(googleStatusItem({ state: "connected", label })?.detail, label, "the server label is shown whole, never parsed");
   assert.equal(googleStatusItem({ state: "connected", label })?.kind, "ok");
   const unknown = googleStatusItem(GMAIL_STATUS_UNKNOWN);
   assert.equal(unknown?.label, "Google status unknown");

@@ -495,10 +495,13 @@ export type StatusItem = {
   action: { label: string; href?: string; refresh?: boolean } | null;
 };
 
-/** The Google item. Never parses the label: connected shows the whole label as one line (FE-5). */
+/**
+ * The Google item. The chip is short and comes from the state alone (B1-06); the server's label goes, verbatim and
+ * unparsed (Back-end note b), into the muted detail on one line. Nothing here says or implies that sending is live.
+ */
 export function googleStatusItem(status: DeskGmailStatus | null): StatusItem | null {
   if (!status) return null;
-  if (status.state === "connected") return { key: "google", kind: "ok", label: status.label, detail: "", action: null };
+  if (status.state === "connected") return { key: "google", kind: "ok", label: "Google connected", detail: status.label, action: null };
   if (status.state === "not-configured") return { key: "google", kind: "neutral", label: "Google not configured", detail: "", action: null };
   if (status.state === "unknown") {
     return { key: "google", kind: "warn", label: "Google status unknown", detail: GMAIL_UNKNOWN_DETAIL, action: { label: "Refresh", refresh: true } };
