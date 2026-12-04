@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
@@ -8,7 +9,7 @@ import { emptyCoco, LeadCardActions } from "./lead-card-view.ts";
 import { letterBodyForSend } from "./hunter-outreach.ts";
 import { renderOutreachParts } from "./outreach-rfc822.ts";
 import { OUTREACH_PHONE_LINE, OUTREACH_PHONE_TEL, unsubscribeBlock, unsubscribeHtml, unsubscribePlain } from "./outreach-desk.ts";
-import { shownLetter, stripFooter } from "./strip-footer.ts";
+import { letterForStore, shownLetter, stripFooter } from "./strip-footer.ts";
 
 const LINK = "https://www.unearthself.xyz/u/example-card";
 
@@ -204,6 +205,7 @@ test("a letter's own url, hostname, phone, or address stays", () => {
     `${KEPT}\n\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada`,
   ];
   for (const page of pages) {
+    assert.equal(letterForStore(page, LINK), page);
     assert.equal(shownLetter(page, LINK), page);
     assert.equal(letterBodyForSend(page, LINK), page);
   }
@@ -260,4 +262,193 @@ test("the opening phrase swap accepts a curly apostrophe, I am, and a double spa
     `Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. Hello.\n\n${LETTER_SIGN_OFF}`,
   );
   assert.equal(shownLetter("Christopher Mair hosts the walk.", LINK), "Christopher Mair hosts the walk.");
+});
+
+const ADDRESS = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
+const SOLICIT = "This is a business solicitation from Unearth Self.";
+const BUSINESS = "Badlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited";
+
+function expectLetter(stored: string, body: string) {
+  assert.equal(letterForStore(stored, LINK), body);
+  assert.equal(shownLetter(stored, LINK), body);
+  assert.equal(letterBodyForSend(stored, LINK), body);
+  const rendered = renderOutreachParts({
+    to: "ada@northwind.example",
+    subject: "A note for Northwind Example",
+    letter: stored,
+    unsubscribeUrl: LINK,
+  });
+  assert.ok(rendered);
+  assert.equal(rendered.text, `${body}\n\n${unsubscribePlain(LINK)}`);
+}
+
+test("trailing spaces, tabs, and NBSP on footer lines still come off with the lines above the marker", () => {
+  expectLetter(
+    `${KEPT}\n\nChristopher Mair   \nFounding Partner\t\n+1 (403) 823 0506\u00a0\nunearthself.xyz  \n${ADDRESS} \n${SOLICIT}\t\nDon't want these emails? Unsubscribe here and we won't contact you again.  \n${LINK}`,
+    KEPT,
+  );
+  expectLetter(
+    `${KEPT}\n\n+1 (403) 823 0506   \nunearthself.xyz\t\n${ADDRESS}\u00a0\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+    KEPT,
+  );
+  expectLetter(`${KEPT}\n\n${ADDRESS}  \n${SOLICIT}\t\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`, KEPT);
+});
+
+test("a notice cut off before the question mark, and a one-line footer, come off once", () => {
+  expectLetter(
+    `${KEPT}\n\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon't want these ema`,
+    KEPT,
+  );
+  expectLetter(
+    `${KEPT}\n\nChristopher Mair Founding Partner +1 (403) 823 0506 unearthself.xyz ${BUSINESS} ${ADDRESS} ${SOLICIT} Don't want these emails? Unsubscribe here and we won't contact you again. ${LINK}`,
+    KEPT,
+  );
+});
+
+test("marker text inside a last sentence stays, in the letter and in the editor", () => {
+  const sentences = [
+    `${KEPT}\n\nChristopher Mair hosts the walk.`,
+    `${KEPT}\n\nI wrote Don't want these emails? in the last line.`,
+    `${KEPT}\n\nMeet Christopher Mair, Founding Partner of the afternoon walk.`,
+    `${KEPT}\n\nThis is a business solicitation from Unearth Self, or so the sentence says.`,
+  ];
+  for (const sentence of sentences) {
+    assert.equal(letterForStore(sentence, LINK), sentence);
+    assert.equal(shownLetter(sentence, LINK), sentence);
+  }
+  const html = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: "example-card",
+      coco: emptyCoco({
+        stage: "draft-ready",
+        stageLabel: "Draft ready",
+        touch: 1,
+        subject: "A note",
+        body: sentences[1],
+        unsubscribeUrl: LINK,
+      }),
+      subject: "A note",
+      body: sentences[1],
+    }),
+  );
+  const textarea = html.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/);
+  assert.equal(textarea?.[1]?.includes("in the last line.") ?? false, true);
+  assert.equal(textarea?.[1]?.includes("hosts the walk") ?? false, false);
+});
+
+test("a close with trailing whitespace or a padded separator still swaps", () => {
+  assert.equal(
+    letterForStore(
+      `Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. This example is for Northwind Example.\n\nKind regards,\nChristopher   `,
+      LINK,
+    ),
+    KEPT,
+  );
+  assert.equal(
+    shownLetter(
+      `Hi Ada,\n\nI'm Chris, one of the founders of Unearth Self. This example is for Northwind Example.\n\nKind regards,\nChristopher\n\n---  `,
+      LINK,
+    ),
+    KEPT,
+  );
+  assert.equal(shownLetter(`${KEPT} `, LINK), `${KEPT} `);
+});
+
+test("folded amp and apostrophe entities come off, and a trailing phone-host-address remnant comes off", () => {
+  const amped = `Hi Ada,\n\nNorthwind &amp; Co.\n\nKind regards,\nChris`;
+  expectLetter(
+    `${amped}\n\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon&rsquo;t want these emails? Unsubscribe here and we won&#8217;t contact you again.\n${LINK}`,
+    amped,
+  );
+  assert.equal(letterForStore(amped, LINK), amped);
+  expectLetter(`${KEPT}\n\n+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`, KEPT);
+  assert.equal(letterForStore(`${KEPT}\n\n+1 (403) 823 0506`, LINK), `${KEPT}\n\n+1 (403) 823 0506`);
+});
+
+test("the corporate follow-up closes with Kind regards, Chris", () => {
+  const source = readFileSync(new URL("./bot-copy.ts", import.meta.url), "utf8");
+  assert.equal(source.includes("twenty-minute call is the next useful thing. If it has moved, say so and we release it.\\n\\nKind regards,\\nChris"), true);
+  assert.equal(source.includes("\\n\\nChristopher"), false);
+});
+
+const FOOTER_BASES = [
+  `Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+  `Christopher Mair\nFounding Partner\nPhone: +1 403 823 0506\nhttps://unearthself.xyz\nBadlands Bootcamp is a programme by Unearthself, a trading name of RA Hamilton Limited\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+  `Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.\nChristopher Mair\nFounding Partner\nPhone: +1 403 823 0506\nhttps://unearthself.xyz\nBadlands Bootcamp is a programme by Unearth Self, a trading name of RA Hamilton Limited\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+  `Christopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\n\n${BUSINESS}\n${ADDRESS}\n${SOLICIT}\nDon't want these emails? Unsubscribe here and we won't contact you again.\n${LINK}`,
+];
+
+const PROPERTY_BODIES = [
+  KEPT,
+  `${KEPT}\n\nHere is our page:\n\nhttps://www.unearthself.xyz/badlands`,
+  `${KEPT}\n\nunearthself.xyz`,
+  `${KEPT}\n\n+1 (403) 823 0506`,
+  `${KEPT}\n\nPhone: +1 403 823 0506`,
+  `${KEPT}\n\n+1 403 823 0506`,
+  `${KEPT}\n\n${ADDRESS}`,
+  `${KEPT}\n\nChristopher Mair hosts the walk.`,
+  `${KEPT}\n\nI wrote Don't want these emails? in the last line.`,
+  `${KEPT}\n\nMeet Christopher Mair, Founding Partner of the afternoon walk.`,
+  `Hi Ada,\n\nNorthwind &amp; Co.\n\nKind regards,\nChris`,
+];
+
+function shaped(footer: string, shape: "full" | "truncate" | "oneline" | "phone" | "address") {
+  let next = footer;
+  if (shape === "phone") {
+    const lines = next.split("\n");
+    const at = lines.findIndex((line) => /^(\+1 |Phone: )/.test(line.trim()));
+    next = at < 0 ? next : lines.slice(at).join("\n");
+  }
+  if (shape === "address") {
+    const lines = next.split("\n");
+    const at = lines.findIndex((line) => line.includes("356 4th Street West"));
+    next = at < 0 ? next : lines.slice(at).join("\n");
+  }
+  if (shape === "truncate") {
+    const at = next.indexOf("Don't want these emails?");
+    next = at < 0 ? next : `${next.slice(0, at)}Don't want these ema`;
+  }
+  if (shape === "oneline") next = next.replaceAll("\n", " ");
+  return next;
+}
+
+test("any letter plus any stored footer variant sends one footer and keeps the letter", () => {
+  const shapes = ["full", "truncate", "oneline", "phone", "address"] as const;
+  const apostrophes = ["'", "&#39;", "&rsquo;", "&#8217;", "\u2019"];
+  const pads = ["", "  ", "\t", "\u00a0"];
+  const footers: { label: string; text: string }[] = [];
+  FOOTER_BASES.forEach((base, baseIndex) => {
+    for (const shape of shapes) {
+      for (const mark of apostrophes) {
+        for (const pad of pads) {
+          let text = shaped(base, shape).replaceAll("'", mark);
+          if (pad) text = text.split("\n").map((line) => (line ? `${line}${pad}` : line)).join("\n");
+          footers.push({ label: `${baseIndex}:${shape}:${mark}:${JSON.stringify(pad)}`, text });
+        }
+        let nbsp = shaped(base, shape).replaceAll("'", mark).replaceAll(" ", "\u00a0");
+        footers.push({ label: `${baseIndex}:${shape}:${mark}:nbsp`, text: nbsp });
+      }
+    }
+  });
+  const remnant = `+1 (403) 823 0506\nunearthself.xyz\n${ADDRESS}`;
+  for (const pad of pads) {
+    const text = pad ? remnant.split("\n").map((line) => `${line}${pad}`).join("\n") : remnant;
+    footers.push({ label: `remnant:${JSON.stringify(pad)}`, text });
+  }
+  footers.push({ label: "remnant:nbsp", text: remnant.replaceAll(" ", "\u00a0") });
+  for (const body of PROPERTY_BODIES) {
+    for (const footer of footers) {
+      const stored = `${body}\n\n${footer.text}`;
+      assert.equal(letterForStore(stored, LINK), body, footer.label);
+      assert.equal(shownLetter(stored, LINK), body, footer.label);
+      const rendered = renderOutreachParts({
+        to: "ada@northwind.example",
+        subject: "A note for Northwind Example",
+        letter: stored,
+        unsubscribeUrl: LINK,
+      });
+      assert.ok(rendered, footer.label);
+      assert.equal(rendered.text, `${body}\n\n${unsubscribePlain(LINK)}`, footer.label);
+    }
+  }
 });

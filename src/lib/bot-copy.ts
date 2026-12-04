@@ -36,7 +36,7 @@ export function draftFor(bot: BotId, lead: Lead): { subject: string; body: strin
   if (bot === "corporate") {
     return {
       subject: `${lead.org} — dates and a hold`,
-      body: `${name} — we still have ${lead.dates || "a spring window"} on the book${lead.headcount ? ` for ${lead.headcount}` : ""}. I will not invent a number here. If the window is live, a twenty-minute call is the next useful thing. If it has moved, say so and we release it.\n\nChristopher`,
+      body: `${name} — we still have ${lead.dates || "a spring window"} on the book${lead.headcount ? ` for ${lead.headcount}` : ""}. I will not invent a number here. If the window is live, a twenty-minute call is the next useful thing. If it has moved, say so and we release it.\n\nKind regards,\nChris`,
     };
   }
 

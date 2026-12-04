@@ -1,9 +1,12 @@
 /**
  * Turns a stored letter back into the letter body.
  * Appended footers (HTML, plain text, either, or both, and repeats) come off.
- * A cut starts at a marker this code emits: the sign-off block or the legal block.
- * A URL, hostname, phone line, or address line is part of the footer only after that marker.
- * A stored close is swapped by normalizeSignOff.
+ * Matching trims space, tab, and NBSP from each line, then folds entities.
+ * A cut starts at a marker this code emits and walks back over the signature lines above it.
+ * A URL, hostname, phone line, or address line is part of the footer only after that marker,
+ * or as a trailing run of two or more exact phone, host, and address lines.
+ * A marker inside a sentence stays, unless it is glued on with no space, or the notice carries "Unsubscribe here".
+ * A stored close is swapped by normalizeSignOff, after trailing whitespace on that close is ignored.
  * "Christopher\nFounding Partner" (with or without a leading "Kind regards,")
  * and "Kind regards,\nChristopher", including a trailing "---" separator, become "Kind regards,\nChris".
  * The opening phrase "I'm Christopher, one of the founders of Unearth Self"
@@ -22,11 +25,16 @@ const SOLICITATION_LINE = "This is a business solicitation from Unearth Self.";
 const RETIRED_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
 const NOTICE_START = "Don't want these emails?";
 const SIGNATORY = "Christopher Mair";
+const TITLE = "Founding Partner";
 const CARD_LINK = /https:\/\/www\.unearthself\.xyz\/u\/\S+/;
+const PREFIX_MIN = 12;
+const PHONES = ["Phone: +1 403 823 0506", "+1 (403) 823 0506", "+1 403 823 0506"];
+const SITES = ["unearthself.xyz", "www.unearthself.xyz", "https://unearthself.xyz", "https://www.unearthself.xyz"];
+const BUSINESS_LINES = [BUSINESS_LINE_OF, BUSINESS_LINE_BY, BUSINESS_LINE_BY_ONE_WORD];
 
-const FOUNDER_CLOSE = /(?:Kind regards,\n)?Christopher\nFounding Partner$/;
+const FOUNDER_CLOSE = /(?:Kind regards,[ \t\u00a0]*\n)?Christopher[ \t\u00a0]*\nFounding Partner[ \t\u00a0]*(?:[ \t\u00a0]*\n)*$/;
 /** #111 letters end with this name. A trailing "---" separator from that template is part of the same close. */
-const CHRISTOPHER_CLOSE = /Kind regards,\nChristopher(?:\n\n---)?$/;
+const CHRISTOPHER_CLOSE = /Kind regards,[ \t\u00a0]*\nChristopher[ \t\u00a0]*(?:[ \t\u00a0]*\n[ \t\u00a0]*\n[ \t\u00a0]*---[ \t\u00a0]*)?(?:[ \t\u00a0]*\n)*$/;
 
 const STORED_INTRO =
   /I(?:\u2019m|'m| am)[ \u00a0]+Christopher,[ \u00a0]+one[ \u00a0]+of[ \u00a0]+the[ \u00a0]+founders[ \u00a0]+of[ \u00a0]+Unearth[ \u00a0]+Self/g;
@@ -38,10 +46,11 @@ function foldForFooter(body: string) {
   let index = 0;
   while (index < body.length) {
     const rest = body.slice(index);
-    const entity = /^(?:&#39;|&#x27;|&apos;|&nbsp;)/i.exec(rest);
+    const entity = /^(?:&#8217;|&#39;|&#x27;|&#x2019;|&apos;|&rsquo;|&nbsp;|&#160;|&#xa0;|&amp;|&#38;|&#x26;)/i.exec(rest);
     if (entity) {
       const token = entity[0].toLowerCase();
-      chars.push(token === "&nbsp;" ? " " : "'");
+      const folded = token === "&nbsp;" || token === "&#160;" || token === "&#xa0;" ? " " : token === "&amp;" || token === "&#38;" || token === "&#x26;" ? "&" : "'";
+      chars.push(folded);
       map.push(index);
       index += entity[0].length;
       continue;
@@ -66,17 +75,32 @@ function foldForFooter(body: string) {
   return { text: chars.join(""), map };
 }
 
+function trimEdges(line: string) {
+  let from = 0;
+  let to = line.length;
+  while (from < to && /[ \t\u00a0]/.test(line[from] ?? "")) from += 1;
+  while (to > from && /[ \t\u00a0]/.test(line[to - 1] ?? "")) to -= 1;
+  return { from, to, text: line.slice(from, to) };
+}
+
 function isPhoneLine(text: string) {
-  return text === "Phone: +1 403 823 0506" || text === "+1 (403) 823 0506" || text === "+1 403 823 0506";
+  return PHONES.includes(text);
 }
 
 function isSiteLine(text: string) {
-  return (
-    text === "unearthself.xyz" ||
-    text === "www.unearthself.xyz" ||
-    text === "https://unearthself.xyz" ||
-    text === "https://www.unearthself.xyz"
-  );
+  return SITES.includes(text);
+}
+
+function isNameOrTitle(text: string) {
+  return text === SIGNATORY || text === TITLE || text === `${SIGNATORY}, ${TITLE}`;
+}
+
+function isSignatureLine(text: string) {
+  return isNameOrTitle(text) || isPhoneLine(text) || isSiteLine(text) || text === ADDRESS_LINE;
+}
+
+function isPrefixLine(text: string, full: string) {
+  return text.length >= PREFIX_MIN && text.length < full.length && full.startsWith(text);
 }
 
 function isHtmlFooterTail(tail: string) {
@@ -85,92 +109,236 @@ function isHtmlFooterTail(tail: string) {
   return /Unsubscribe here|unsubscribe|823 0506|356 4th Street West|unearthself\.xyz|tel:/i.test(tail);
 }
 
-/** A line our footer emits, including a notice that was stored with a folded apostrophe or cut off. */
-function isMarkerLine(text: string) {
-  if (text === SIGNATORY || text === `${SIGNATORY}, Founding Partner`) return true;
-  if (text === RETIRED_LINE || text === BUSINESS_LINE_OF || text === BUSINESS_LINE_BY || text === BUSINESS_LINE_BY_ONE_WORD) return true;
-  if (text === SOLICITATION_LINE) return true;
-  if (text.startsWith(NOTICE_START)) return true;
+function consumeToken(text: string) {
+  let index = 0;
+  while (index < text.length && /[ \t]/.test(text[index] ?? "")) index += 1;
+  if (text[index] === ",") {
+    index += 1;
+    while (index < text.length && /[ \t]/.test(text[index] ?? "")) index += 1;
+  }
+  const rest = text.slice(index);
+  if (!rest) return index;
+  const br = /^<br\s*\/?>/i.exec(rest);
+  if (br) return index + br[0].length;
+  const anchor = /^<a href="[^"]*">([\s\S]*?)<\/a>/i.exec(rest);
+  if (anchor) {
+    const inner = (anchor[1] ?? "").trim();
+    if (isPhoneLine(inner) || isSiteLine(inner) || inner.toLowerCase() === "unsubscribe" || inner === "Unsubscribe here") {
+      return index + anchor[0].length;
+    }
+  }
+  for (const phrase of [RETIRED_LINE, ...BUSINESS_LINES, SOLICITATION_LINE, `${SIGNATORY}, ${TITLE}`]) {
+    if (rest.startsWith(phrase)) return index + phrase.length;
+  }
+  if (rest.startsWith(NOTICE_START) || isPrefixLine(rest, NOTICE_START) || isPrefixLine(rest, SOLICITATION_LINE)) return text.length;
+  if (rest.startsWith(SIGNATORY)) {
+    const after = rest.slice(SIGNATORY.length);
+    if (after === "" || /^, Founding Partner\b/.test(after) || /^ Founding Partner\b/.test(after) || /^<br\b/i.test(after)) {
+      return index + SIGNATORY.length;
+    }
+    return 0;
+  }
+  if (rest.startsWith(TITLE)) return index + TITLE.length;
+  for (const phone of PHONES) if (rest.startsWith(phone)) return index + phone.length;
+  for (const site of SITES) if (rest.startsWith(site)) return index + site.length;
+  if (rest.startsWith(ADDRESS_LINE)) return index + ADDRESS_LINE.length;
+  const unsub = /^unsubscribe:\s+https?:\/\/\S+/i.exec(rest);
+  if (unsub) return index + unsub[0].length;
+  const unsubAnchor = /^<a href="[^"]+">unsubscribe<\/a>/i.exec(rest);
+  if (unsubAnchor) return index + unsubAnchor[0].length;
+  const card = /^https:\/\/www\.unearthself\.xyz\/u\/\S+/.exec(rest);
+  if (card) return index + card[0].length;
+  if (/^and we won't contact you again\.?/.test(rest)) {
+    const tail = /^and we won't contact you again\.?/.exec(rest);
+    if (tail) return index + tail[0].length;
+  }
+  if (rest.startsWith("Unsubscribe here")) return index + "Unsubscribe here".length;
+  return 0;
+}
+
+function isFooterBlob(text: string) {
+  let rest = text.trim();
+  if (!rest) return false;
+  for (let guard = 0; guard < 48 && rest.trim(); guard += 1) {
+    const eaten = consumeToken(rest);
+    if (eaten <= 0) return false;
+    rest = rest.slice(eaten);
+  }
+  return rest.trim() === "";
+}
+
+function hasStrongMarker(text: string) {
+  if (text.startsWith(NOTICE_START) || isPrefixLine(text, NOTICE_START)) return true;
+  if (text === SOLICITATION_LINE || isPrefixLine(text, SOLICITATION_LINE)) return true;
+  if (BUSINESS_LINES.some((line) => text.includes(line)) || text.includes(RETIRED_LINE)) return true;
+  if (text.includes(`${SIGNATORY}, ${TITLE}`) || text.includes(`${SIGNATORY} ${TITLE}`) || /Christopher Mair<br/i.test(text)) return true;
+  if (/^unsubscribe:\s+https?:\/\//i.test(text) || /^<a href="[^"]+">unsubscribe<\/a>$/i.test(text)) return true;
+  const card = text.match(CARD_LINK);
+  if (card && text === card[0]) return true;
+  return false;
+}
+
+/** A line our footer emits, including a notice or solicitation cut off to at least 12 characters. */
+function wholeLineMarker(text: string, next: string) {
+  if (!text) return false;
+  if (text === SIGNATORY && next === TITLE) return true;
+  if (text === `${SIGNATORY}, ${TITLE}`) return true;
+  if (text === RETIRED_LINE || BUSINESS_LINES.includes(text) || text === SOLICITATION_LINE) return true;
+  if (text.startsWith(NOTICE_START) || isPrefixLine(text, NOTICE_START) || isPrefixLine(text, SOLICITATION_LINE)) return true;
   if (/^unsubscribe:\s+https?:\/\//i.test(text)) return true;
   if (/^<a href="[^"]+">unsubscribe<\/a>$/i.test(text)) return true;
-  if (CARD_LINK.test(text) && text === text.match(CARD_LINK)?.[0]) return true;
-  return isHtmlFooterTail(text);
+  const card = text.match(CARD_LINK);
+  if (card && text === card[0]) return true;
+  if (isHtmlFooterTail(text) && (text.startsWith(SIGNATORY) || text.startsWith(NOTICE_START))) return true;
+  return hasStrongMarker(text) && isFooterBlob(text);
 }
 
-/** URL, hostname, phone, and address lines. They count only once a marker has started the block. */
-function isConditionalLine(text: string) {
-  if (!text) return true;
-  if (text === "Founding Partner") return true;
-  if (isPhoneLine(text) || isSiteLine(text) || text === ADDRESS_LINE) return true;
-  return /^https:\/\/\S+$/.test(text);
+function glued(text: string, at: number) {
+  return at > 0 && !/[ \t]/.test(text[at - 1] ?? "");
 }
 
-function signOffOffset(line: string) {
-  const at = line.indexOf(SIGNATORY);
-  if (at < 0) return -1;
-  const after = line.slice(at + SIGNATORY.length);
-  if (after === "") return at;
-  if (/^, Founding Partner\b/.test(after) || /^<br\b/i.test(after)) return at;
-  return -1;
-}
-
-function markerOffset(line: string, nextLine: string) {
+/**
+ * Where a footer marker starts on this line.
+ * 0 means the whole line. A later index is a mid-line cut: glued, or a notice that carries "Unsubscribe here".
+ */
+function markerAt(line: string, nextLine: string) {
+  const trimmed = trimEdges(line);
+  const next = trimEdges(nextLine).text;
+  if (!trimmed.text) return -1;
+  if (wholeLineMarker(trimmed.text, next)) return 0;
+  const text = trimmed.text;
   const spots: number[] = [];
-  for (const phrase of [NOTICE_START, RETIRED_LINE, BUSINESS_LINE_OF, BUSINESS_LINE_BY, BUSINESS_LINE_BY_ONE_WORD, SOLICITATION_LINE]) {
-    const at = line.indexOf(phrase);
-    if (at >= 0) spots.push(at);
+  const noticeAt = text.indexOf(NOTICE_START);
+  if (noticeAt > 0 && (glued(text, noticeAt) || text.slice(noticeAt).includes("Unsubscribe here"))) spots.push(trimmed.from + noticeAt);
+  if (noticeAt < 0) {
+    for (let length = Math.min(text.length, NOTICE_START.length - 1); length >= PREFIX_MIN; length -= 1) {
+      const prefix = NOTICE_START.slice(0, length);
+      const at = text.indexOf(prefix);
+      if (at > 0 && text.slice(at) === prefix && glued(text, at)) {
+        spots.push(trimmed.from + at);
+        break;
+      }
+    }
   }
-  const unsub = line.search(/unsubscribe:\s+https?:\/\//i);
-  if (unsub >= 0) spots.push(unsub);
-  const anchor = line.search(/<a href="[^"]+">unsubscribe<\/a>/i);
-  if (anchor >= 0) spots.push(anchor);
-  const card = line.search(CARD_LINK);
-  if (card >= 0) spots.push(card);
-  const nameAt = signOffOffset(line);
-  if (nameAt >= 0) {
-    const after = line.slice(nameAt + SIGNATORY.length);
-    const followedByTitle = nextLine.trim() === "Founding Partner";
-    if (after !== "" || followedByTitle || isHtmlFooterTail(line.slice(nameAt))) spots.push(nameAt);
+  const solicitAt = text.indexOf(SOLICITATION_LINE);
+  if (solicitAt > 0 && glued(text, solicitAt) && text.slice(solicitAt) === SOLICITATION_LINE) spots.push(trimmed.from + solicitAt);
+  const nameAt = text.indexOf(SIGNATORY);
+  if (nameAt > 0 && glued(text, nameAt)) {
+    const after = text.slice(nameAt + SIGNATORY.length);
+    const titled = after === "" ? next === TITLE : /^, Founding Partner\b/.test(after) || /^ Founding Partner\b/.test(after) || /^<br\b/i.test(after);
+    if (titled) spots.push(trimmed.from + nameAt);
   }
   if (spots.length === 0) return -1;
   return Math.min(...spots);
 }
 
-function restIsFooter(lines: string[], lineIndex: number, markerAt: number) {
-  const tail = (lines[lineIndex] ?? "").slice(markerAt).trim();
-  if (!isMarkerLine(tail)) return false;
-  let previous = tail;
+function lineIsFooter(text: string, next: string) {
+  if (!text) return true;
+  if (wholeLineMarker(text, next) || isSignatureLine(text) || isFooterBlob(text)) return true;
+  return /^https:\/\/\S+$/.test(text);
+}
+
+function suffixIsFooter(lines: string[], lineIndex: number, at: number) {
+  const tail = (lines[lineIndex] ?? "").slice(at);
+  const tailText = trimEdges(tail).text;
+  const next = trimEdges(lines[lineIndex + 1] ?? "").text;
+  if (tailText && !lineIsFooter(tailText, next)) return false;
   for (let index = lineIndex + 1; index < lines.length; index += 1) {
-    const text = (lines[index] ?? "").trim();
-    if (isMarkerLine(text)) {
-      previous = text;
-      continue;
-    }
-    if (text === "Founding Partner" && previous === SIGNATORY) {
-      previous = text;
-      continue;
-    }
-    if (isConditionalLine(text) && (isMarkerLine(previous) || isConditionalLine(previous) || previous === "Founding Partner")) {
-      previous = text;
-      continue;
-    }
-    return false;
+    const text = trimEdges(lines[index] ?? "").text;
+    const following = trimEdges(lines[index + 1] ?? "").text;
+    if (!lineIsFooter(text, following)) return false;
   }
   return true;
 }
 
+function runAbove(lines: string[], before: number) {
+  let index = before;
+  while (index >= 0 && trimEdges(lines[index] ?? "").text === "") index -= 1;
+  let count = 0;
+  let hasName = false;
+  let start = index + 1;
+  while (index >= 0) {
+    const text = trimEdges(lines[index] ?? "").text;
+    if (!text || !isSignatureLine(text)) break;
+    count += 1;
+    if (isNameOrTitle(text)) hasName = true;
+    start = index;
+    index -= 1;
+  }
+  if (count === 0) return null;
+  return { start, count, hasName };
+}
+
+function extendBack(lines: string[], lineIndex: number, col: number) {
+  if (col > 0) {
+    const before = (lines[lineIndex] ?? "").slice(0, col).trim();
+    if (before === "" || (isSignatureLine(before) || (isFooterBlob(before) && isSignatureBlob(before)))) {
+      return { line: lineIndex, col: before ? (lines[lineIndex] ?? "").indexOf(before) : 0 };
+    }
+    return { line: lineIndex, col };
+  }
+  const markerText = trimEdges(lines[lineIndex] ?? "").text;
+  if (markerText === SIGNATORY || markerText.startsWith(`${SIGNATORY},`) || markerText.startsWith(`${SIGNATORY} `) || markerText.startsWith(`${SIGNATORY}<`)) {
+    return { line: lineIndex, col: 0 };
+  }
+  let index = lineIndex;
+  while (index > 0) {
+    const previous = trimEdges(lines[index - 1] ?? "").text;
+    if (previous === "") {
+      const run = runAbove(lines, index - 2);
+      if (run && (run.count >= 2 || run.hasName)) {
+        index = run.start;
+        continue;
+      }
+      break;
+    }
+    if (!isSignatureLine(previous)) break;
+    index -= 1;
+  }
+  return { line: index, col: 0 };
+}
+
+function isSignatureBlob(text: string) {
+  if (!isFooterBlob(text)) return false;
+  const legal = [SOLICITATION_LINE, NOTICE_START, RETIRED_LINE, ...BUSINESS_LINES];
+  return !legal.some((line) => text.includes(line));
+}
+
+function lineStarts(text: string) {
+  const starts = [0];
+  for (let index = 0; index < text.length; index += 1) if (text[index] === "\n") starts.push(index + 1);
+  return starts;
+}
+
+/** A trailing run of exact phone, host, and address lines, with no legal marker. A single line stays. */
+function remnantCut(lines: string[], starts: number[]) {
+  let index = lines.length - 1;
+  while (index >= 0 && trimEdges(lines[index] ?? "").text === "") index -= 1;
+  let count = 0;
+  let start = index;
+  while (index >= 0) {
+    const text = trimEdges(lines[index] ?? "").text;
+    if (!text) break;
+    if (!(isPhoneLine(text) || isSiteLine(text) || text === ADDRESS_LINE)) break;
+    count += 1;
+    start = index;
+    index -= 1;
+  }
+  if (count < 2) return -1;
+  return starts[start] ?? -1;
+}
+
 function footerCutFolded(text: string, link: string | null) {
   const lines = text.split("\n");
-  const starts: number[] = [0];
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === "\n") starts.push(index + 1);
-  }
+  const starts = lineStarts(text);
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    const at = markerOffset(line, lines[index + 1] ?? "");
-    if (at < 0 || !restIsFooter(lines, index, at)) continue;
-    return (starts[index] ?? 0) + at;
+    const at = markerAt(lines[index] ?? "", lines[index + 1] ?? "");
+    if (at < 0 || !suffixIsFooter(lines, index, at)) continue;
+    const cut = extendBack(lines, index, at);
+    return (starts[cut.line] ?? 0) + cut.col;
   }
+  const remnant = remnantCut(lines, starts);
+  if (remnant >= 0) return remnant;
   if (link) {
     const trailing = `\n\n${link}`;
     if (text.endsWith(trailing)) return text.length - trailing.length;
@@ -192,12 +360,12 @@ function footerCut(body: string, link: string | null) {
 
 /**
  * The stored close, and only the close.
+ * Trailing spaces, tabs, NBSP, and blank lines on that close are ignored.
  * A letter that already ends with the current close is returned unchanged, including its trailing newlines.
  */
 export function normalizeSignOff(body: string) {
-  const trimmed = body.replace(/\n+$/g, "");
-  if (FOUNDER_CLOSE.test(trimmed)) return trimmed.replace(FOUNDER_CLOSE, LETTER_SIGN_OFF);
-  if (CHRISTOPHER_CLOSE.test(trimmed)) return trimmed.replace(CHRISTOPHER_CLOSE, LETTER_SIGN_OFF);
+  if (FOUNDER_CLOSE.test(body)) return body.replace(FOUNDER_CLOSE, LETTER_SIGN_OFF);
+  if (CHRISTOPHER_CLOSE.test(body)) return body.replace(CHRISTOPHER_CLOSE, LETTER_SIGN_OFF);
   return body;
 }
 
@@ -225,12 +393,13 @@ export function stripFooter(body: string, link?: string | null) {
  * Kept so callers can see the same rule the cut uses.
  */
 export function isFooterLine(line: string, previous: string) {
-  const text = line.trim();
-  const prior = previous.trim();
-  if (isMarkerLine(text)) return true;
-  if (text === "Founding Partner" && prior === SIGNATORY) return true;
-  if (!isConditionalLine(text) || text === "Founding Partner") return false;
-  return isMarkerLine(prior) || prior === "Founding Partner" || (prior !== "" && isConditionalLine(prior) && prior !== text);
+  const text = trimEdges(foldForFooter(line).text).text;
+  const prior = trimEdges(foldForFooter(previous).text).text;
+  if (wholeLineMarker(text, "")) return true;
+  if (text === TITLE && prior === SIGNATORY) return true;
+  if (!isSignatureLine(text) && !/^https:\/\/\S+$/.test(text)) return false;
+  if (text === SIGNATORY || text === TITLE || text === `${SIGNATORY}, ${TITLE}`) return prior === SIGNATORY || prior === TITLE;
+  return wholeLineMarker(prior, text) || isSignatureLine(prior);
 }
 
 /**
