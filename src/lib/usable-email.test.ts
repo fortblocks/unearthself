@@ -151,9 +151,11 @@ test("the leads desk shows one Held: no email count", () => {
   const counts = readFileSync(new URL("./desk-store.ts", import.meta.url), "utf8");
   const list = readFileSync(new URL("./lead-list.ts", import.meta.url), "utf8");
   assert.equal(HELD_NO_EMAIL_LABEL, "Held: no email");
-  assert.equal(page.includes("{HELD_NO_EMAIL_LABEL} {heldNoEmail}"), true);
+  // CO-10 (§7.3): the count is the "Held, no email" tile, still wrapped in data-held-no-email.
+  const tiles = readFileSync(new URL("../components/desk/DeskTiles.tsx", import.meta.url), "utf8");
+  assert.equal(page.includes("heldNoEmail={rows ? heldNoEmail : null}"), true);
   assert.equal(page.includes("countHeldNoEmail"), true);
-  assert.equal(page.includes('data-held-no-email="count"'), true);
+  assert.equal(tiles.includes('data-held-no-email="count"'), true);
   assert.equal(counts.includes("companiesForLeadCounts(companies)"), true);
   assert.equal(list.includes("leadsForCounts(companies)"), true);
 });

@@ -164,7 +164,7 @@ describe("lead archive", { concurrency: 1 }, () => {
       ["open", "yes", "old", "skip"],
     );
     const page = readFileSync(new URL("../routes/admin.leads.tsx", import.meta.url), "utf8");
-    assert.equal(page.includes('id="lead-archived"'), true);
+    assert.equal(page.includes('id: "lead-archived"'), true);
     assert.equal(page.includes("Archive all unreviewed cards filed before today"), false);
     assert.equal(page.includes("Download backup"), false);
     assert.equal(page.includes("Restore from backup"), false);

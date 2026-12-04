@@ -487,7 +487,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     const view = readFileSync(new URL("./lead-card-view.ts", import.meta.url), "utf8");
     const status = readFileSync(new URL("../components/desk/ChrisGmailStatus.tsx", import.meta.url), "utf8");
     assert.match(leads, /Preview the letter, then use Send now/);
-    assert.match(leads, /ChrisGmailStatus compact/);
+    // CO-10 PR-A: the page reads Google status through the ChrisGmailStatus hook, not the compact sentence.
+    assert.match(leads, /useChrisGmailStatus\(\)/);
     assert.match(bots, /Connect Google|ChrisGmailStatus/);
     assert.match(status, /Connect Google/);
     assert.match(status, /Disconnect Google/);
