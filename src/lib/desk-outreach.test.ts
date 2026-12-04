@@ -19,6 +19,7 @@ import {
 } from "./google-oauth.ts";
 import { HUMAN_SEND_HALT_KEY, HUMAN_SEND_LOG_KEY, HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { dncField, makeDncEntry } from "./hunter-phase.ts";
+import { CONSENT_CONFLICT_OPEN } from "./consent-conflict.ts";
 import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
@@ -166,6 +167,8 @@ function company(partial: Partial<Company> & { id: string }): Company {
             checkedOn: "2026-12-01",
             noUnsolicitedStatement: "yes",
             roleFit: "People Lead books team offsites.",
+            recordedAt: "2026-12-02T15:00:00.000Z",
+            writer: "desk@unearthself.xyz",
           },
   };
 }
@@ -838,6 +841,33 @@ describe("desk preview and send", { concurrency: 1 }, () => {
       runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
     );
     assert.equal(bulk.results.every((item) => item.ok === false && item.reason === CONSENT_SENDING_HELD_REASON), true);
+    assert.equal(gmailPosts.length, 0);
+    const blocked = { ...first };
+    blocked.consentConflicts = [
+      {
+        id: "c-block",
+        cardId: first.id,
+        openedAt: "2026-12-04T18:00:00.000Z",
+        findingId: "f-block",
+        humanRecordedAt: "",
+        humanHash: "abc",
+        fields: ["emailSource"],
+        narrows: true,
+        events: [],
+      },
+    ];
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, {
+      ...(book ?? { companies: [] }),
+      companies: (book?.companies ?? []).map((item) => (item.id === first.id ? blocked : item)),
+    });
+    const skipped = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+    );
+    assert.equal(skipped.blockedCount, 1);
+    assert.deepEqual(skipped.blockedIds, [first.id]);
+    assert.equal(skipped.results.find((item) => item.cardId === first.id)?.reason, CONSENT_CONFLICT_OPEN);
+    assert.equal(skipped.results.find((item) => item.cardId === second.id)?.reason, CONSENT_SENDING_HELD_REASON);
     assert.equal(gmailPosts.length, 0);
     const gmail = readFileSync(new URL("./desk-gmail.ts", import.meta.url), "utf8");
     assert.match(gmail, /runSendDeskOutreach\(/);

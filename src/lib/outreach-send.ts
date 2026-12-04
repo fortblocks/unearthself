@@ -36,6 +36,14 @@ import {
 } from "./hunter-outreach.ts";
 import { dncBlocks, reserveCounter } from "./hunter-phase.ts";
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
+import {
+  CONSENT_CONFLICT_OPEN,
+  CONSENT_LEGACY_UNSTAMPED,
+  consentConflictsForSend,
+  consentRecordHash,
+  legacyUnstamped,
+  openConflicts,
+} from "./consent-conflict.ts";
 import { CONSENT_SENDING_HELD_REASON, consentSendRefusal, consentSendingHeld } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
@@ -389,8 +397,21 @@ async function assessOutreachSend(input: {
     return { ok: false, reason: "do-not-contact", rules: [], recipient, subject: copy.subject };
   }
   input.gates.dnc = true;
-  // Halt, then DNC, then this hold, then the field check. The daily cap runs after assessOutreachSend returns.
+  // Halt, then DNC, then conflicts, then the hold, then the field check. The daily cap runs after this returns.
   // cocoDraft === "checked" is unchanged, above this step.
+  try {
+    if (openConflicts(consentConflictsForSend(company)).length > 0) {
+      input.gates.consent = false;
+      return { ok: false, reason: CONSENT_CONFLICT_OPEN, rules: [], recipient, subject: copy.subject };
+    }
+  } catch {
+    input.gates.consent = false;
+    return { ok: false, reason: CONSENT_CONFLICT_OPEN, rules: [], recipient, subject: copy.subject };
+  }
+  if (legacyUnstamped(company.consent)) {
+    input.gates.consent = false;
+    return { ok: false, reason: CONSENT_LEGACY_UNSTAMPED, rules: [], recipient, subject: copy.subject };
+  }
   if (consentSendingHeld()) {
     input.gates.consent = false;
     return { ok: false, reason: CONSENT_SENDING_HELD_REASON, rules: [], recipient, subject: copy.subject };
@@ -649,6 +670,9 @@ export async function sendOutreachNow(input: {
     body: preview.text,
     messageId: entry.gmailId,
     threadId: input.touch > 1 && record?.threadId ? record.threadId : entry.threadId,
+    consentRecordedAt: company.consent?.recordedAt ?? "",
+    consentHash: consentRecordHash(company.consent),
+    conflictOpen: openConflicts(company.consentConflicts).length > 0,
   });
   if (!recorded.ok) return finish("sent", `record:${recorded.error}`);
   return finish("sent", "");

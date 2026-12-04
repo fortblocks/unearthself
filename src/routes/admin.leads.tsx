@@ -29,6 +29,8 @@ import {
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
 import { consentDesk, consentSendingHeld } from "@/lib/lead-consent";
+import { sendBlockedByConflict } from "@/lib/consent-conflict";
+import { ConsentConflictPanel } from "@/lib/consent-conflict-view";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -667,7 +669,14 @@ function CompanyList({
     () => [...ordered.ready, ...ordered.research].map((row) => bulkCard(row.company, cocoById[row.company.id])),
     [ordered, cocoById],
   );
-  const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
+  const blockedIds = useMemo(
+    () => (rows ?? []).filter((row) => sendBlockedByConflict(row.company)).map((row) => row.company.id),
+    [rows],
+  );
+  const sendableIds = useMemo(
+    () => (bulk ? bulkSendableIds(cards).filter((id) => !blockedIds.includes(id)) : []),
+    [bulk, cards, blockedIds],
+  );
   const chosen = selectedSendableIds(sendableIds, selected);
   const selection = bulkSelectionState(sendableIds.length, chosen.length);
   const confirmItems = cards
@@ -696,6 +705,11 @@ function CompanyList({
   };
   return (
     <div>
+      {blockedIds.length > 0 ? (
+        <p className="mb-3 text-sm text-coal" data-conflict-skipped={String(blockedIds.length)}>
+          Send blocked: consent conflict. {blockedIds.length} skipped.
+        </p>
+      ) : null}
       {bulk ? (
         <LeadBulkBar
           sendableCount={sendableIds.length}
@@ -1282,6 +1296,12 @@ function CompanyPanel({
         </div>
       </form>
 
+      <ConsentConflictPanel
+        company={company}
+        onResolved={() => {
+          void onMutate(company.id, () => null);
+        }}
+      />
       <LeadCardActions
         cardId={company.id}
         coco={coco}

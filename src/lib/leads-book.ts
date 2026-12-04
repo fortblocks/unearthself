@@ -232,7 +232,7 @@ export function mergeSavedCompanies(
     }
     const storedStamp = archiveStamp(company);
     const incomingStamp = archiveStamp(incoming);
-    const next = withStoredPendingReview(consentFromStored(incoming, company), storedPending(company));
+    const next = withStoredConsentLogs(consentFromStored(incoming, company), company);
     if (storedStamp && !incomingStamp && !release.has(company.id)) {
       push({ ...next, review: company.review, archivedOn: company.archivedOn });
       continue;
@@ -417,9 +417,11 @@ function settleNewCardConsent(
 }
 
 function withoutClientPending(company: Company): Company {
-  if (!company.consentPendingReview) return company;
+  if (!company.consentPendingReview && !company.consentConflicts && !company.consentConfirmations) return company;
   const next = { ...company };
   delete next.consentPendingReview;
+  delete next.consentConflicts;
+  delete next.consentConfirmations;
   return next;
 }
 
@@ -436,6 +438,16 @@ function consentFromStored(incoming: Company, stored: Company): Company {
     return cleared;
   }
   return { ...incoming, consent: stored.consent };
+}
+
+/** An existing card keeps its conflict and confirmation logs. A stale save cannot shorten them. */
+function withStoredConsentLogs(incoming: Company, stored: Company): Company {
+  const next = withStoredPendingReview(incoming, storedPending(stored));
+  const withConflicts = stored.consentConflicts?.length
+    ? { ...next, consentConflicts: [...stored.consentConflicts] }
+    : next;
+  if (!stored.consentConfirmations?.length) return withConflicts;
+  return { ...withConflicts, consentConfirmations: [...stored.consentConfirmations] };
 }
 
 /** An existing card keeps its pending-review list. A stale save cannot shorten or replace it. */
