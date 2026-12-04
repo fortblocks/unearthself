@@ -5,8 +5,8 @@ import { deskButtonClass, deskFieldClass, deskFocusRing, deskLabelClass } from "
 import { toggleChipLabel } from "@/lib/desk-view";
 
 /**
- * Leads desk filter bar (CO-10, spec §7.9 and §4). From lg the four selects sit inline;
- * below lg they move into a "Filters" sheet. Filters are client-side and never send or save anything.
+ * Leads desk filter bar (CO-10, spec §7.9 and §4). From xl the four selects sit inline (B1-03, pending a spec §4 update);
+ * below xl they move into a "Filters" sheet. Filters are client-side and never send or save anything.
  */
 
 export type FilterSelect = {
@@ -79,8 +79,8 @@ export function LeadsFilterBar({
   const chosen = selects.filter((select) => select.value !== "all").length;
   return (
     <div className="grid gap-4 border border-line bg-paper p-4" role="search" aria-label="Filter companies">
-      <div className="grid gap-4 lg:grid-cols-6 lg:items-end">
-        <div className="grid gap-2 lg:col-span-2">
+      <div className="grid gap-4 xl:grid-cols-6 xl:items-end">
+        <div className="grid gap-2 xl:col-span-2">
           <label htmlFor="lead-search" className={deskLabelClass}>
             Search
           </label>
@@ -96,13 +96,13 @@ export function LeadsFilterBar({
             />
           </div>
         </div>
-        <div className="contents max-lg:hidden">
+        <div className="contents max-xl:hidden">
           {selects.map((select) => (
             <SelectField key={select.id} select={select} />
           ))}
         </div>
         <Dialog.Root open={sheet} onOpenChange={setSheet}>
-          <Dialog.Trigger className={`${deskButtonClass("secondary")} justify-self-start lg:hidden`}>
+          <Dialog.Trigger className={`${deskButtonClass("secondary")} justify-self-start xl:hidden`}>
             <SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
             Filters
             {chosen > 0 ? <span className="tabular-nums">{chosen}</span> : null}

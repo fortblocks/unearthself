@@ -22,7 +22,7 @@ export function DeskTiles({
   const caption = expired ? expiredCaption(expired) : null;
   const value = (n: number | null) => (n == null ? null : formatCount(n));
   return (
-    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4" aria-label="Desk counts" role="group">
+    <div className="grid grid-cols-2 gap-4 xl:grid-cols-4" aria-label="Desk counts" role="group">
       <DeskStat label="Ready to send" value={value(ready)} hint="Consent complete, letter checked" />
       <DeskStat label="Waiting on Coco" value={value(waiting)} hint="Coco is drafting or checking" />
       <div className="contents" data-held-no-email="count">
