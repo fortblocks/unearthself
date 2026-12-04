@@ -1,41 +1,46 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  disconnectChrisGmail,
-  getChrisGmailDeskStatus,
-  issueChrisGmailCsrf,
-  type ChrisGmailDeskStatus,
-} from "@/lib/desk-gmail";
+import { disconnectChrisGmail, getChrisGmailDeskStatus, issueChrisGmailCsrf } from "@/lib/desk-gmail";
+import { GMAIL_STATUS_UNKNOWN, GMAIL_UNKNOWN_DETAIL, type DeskGmailStatus } from "@/lib/desk-gmail-status";
 
 const outlineClass =
   "inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xs border border-line-strong px-4 text-sm font-semibold text-coal hover:border-coal";
+
+/**
+ * Chris's Google status, loaded once on mount. A load that throws is "unknown", never "Not connected" (CO-10).
+ * Until the server stops swallowing its own read errors, "unknown" only fires on failures the client sees.
+ */
+export function useChrisGmailStatus(onStatus?: (status: DeskGmailStatus) => void) {
+  const [status, setStatus] = useState<DeskGmailStatus | null>(null);
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
+  const reload = useCallback(async () => {
+    let next: DeskGmailStatus;
+    try {
+      next = await getChrisGmailDeskStatus();
+    } catch {
+      next = GMAIL_STATUS_UNKNOWN;
+    }
+    setStatus(next);
+    onStatusRef.current?.(next);
+    return next;
+  }, []);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { status, reload };
+}
 
 export function ChrisGmailStatus({
   compact = false,
   onStatus,
 }: {
   compact?: boolean;
-  onStatus?: (status: ChrisGmailDeskStatus) => void;
+  onStatus?: (status: DeskGmailStatus) => void;
 }) {
-  const [status, setStatus] = useState<ChrisGmailDeskStatus | null>(null);
+  const { status, reload } = useChrisGmailStatus(onStatus);
   const [busy, setBusy] = useState(false);
-
-  async function reload() {
-    try {
-      const next = await getChrisGmailDeskStatus();
-      setStatus(next);
-      onStatus?.(next);
-    } catch {
-      const next = { state: "not-connected" as const, label: "Not connected" as const };
-      setStatus(next);
-      onStatus?.(next);
-    }
-  }
-
-  useEffect(() => {
-    void reload();
-  }, []);
 
   async function disconnect() {
     setBusy(true);
@@ -59,10 +64,12 @@ export function ChrisGmailStatus({
   }
 
   const label = status?.label ?? "";
+  const unknown = status?.state === "unknown";
   if (compact) {
     return (
       <p className="text-sm text-coal" data-google-status="compact" role="status">
         {label}
+        {unknown ? ` ${GMAIL_UNKNOWN_DETAIL}` : ""}
       </p>
     );
   }
@@ -76,7 +83,13 @@ export function ChrisGmailStatus({
       </Button>
       <p className="text-sm text-coal" role="status">
         {label}
+        {unknown ? ` ${GMAIL_UNKNOWN_DETAIL}` : ""}
       </p>
+      {unknown ? (
+        <Button type="button" variant="outline" onClick={() => void reload()}>
+          Refresh
+        </Button>
+      ) : null}
     </div>
   );
 }
