@@ -85,9 +85,9 @@ export function toggleBulkSelectAll(sendableIds: readonly string[], selected: Re
 
 const buttonClass =
   "inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-ember bg-ember px-3 text-sm font-semibold text-coal";
-/** Solid disabled (§7.1 / §7.7): muted on fossil, 5.61:1, no opacity. Used by Send All at zero and by Send these while sending. */
+/** §7.1 disabled (B1-14): solid fossil, muted text 5.61:1, the 1px line border kept, no opacity. Send All at zero, Send these while sending. */
 const buttonDisabledClass =
-  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-transparent bg-fossil px-3 text-sm font-semibold text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal";
+  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal";
 const quietClass =
   "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
 
@@ -162,6 +162,8 @@ export function LeadBulkBar({
 }) {
   const sendDisabled = !googleConnected || selectedCount === 0 || sending;
   const title = !googleConnected ? "Reconnect Google" : selectedCount === 0 ? "Select a letter to send" : undefined;
+  // W9: the reason is a visible line tied to the button, so keyboard and touch users get it too (not only title).
+  const reason = sending ? "Sending…" : sendDisabled ? title : undefined;
   const nodes: ReactNode[] = [
     createElement(
       "div",
@@ -189,13 +191,15 @@ export function LeadBulkBar({
           id: "lead-send-all",
           type: "button",
           className: sendDisabled ? buttonDisabledClass : buttonClass,
-          // Stays focusable so the helper (title) is reachable; a click is ignored while it cannot send.
+          // Stays focusable so the reason line is reachable; a click is ignored while it cannot send.
           "aria-disabled": sendDisabled || undefined,
+          "aria-describedby": reason ? "lead-send-all-reason" : undefined,
           title,
           onClick: sendDisabled ? undefined : onOpenConfirm,
         },
         sendAllLabel(selectedCount),
       ),
+      reason ? createElement("span", { key: "reason", id: "lead-send-all-reason", className: "text-xs text-shale" }, reason) : null,
     ),
   ];
   if (confirming) {
