@@ -1,12 +1,27 @@
 import { type ButtonHTMLAttributes, forwardRef } from "react";
 import { cn } from "@/lib/cn";
+import { deskButtonClass, type DeskButtonLevel } from "@/lib/desk-styles";
 
-type Variant = "primary" | "ghost" | "outline" | "coal";
+type Variant = "primary" | "ghost" | "outline" | "coal" | "desk";
 
 export const Button = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant }
->(function Button({ className, variant = "primary", ...props }, ref) {
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    variant?: Variant;
+    /** Only read by the leads-desk `desk` variant (CO-10). */
+    level?: DeskButtonLevel;
+  }
+>(function Button({ className, variant = "primary", level = "primary", ...props }, ref) {
+  if (variant === "desk") {
+    return (
+      <button
+        ref={ref}
+        className={deskButtonClass(level, className ?? "")}
+        aria-busy={level === "loading" ? true : undefined}
+        {...props}
+      />
+    );
+  }
   return (
     <button
       ref={ref}
