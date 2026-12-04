@@ -136,7 +136,8 @@ export function LeadsFilterBar({
           </Dialog.Portal>
         </Dialog.Root>
       </div>
-      <div className="flex gap-2 max-sm:-mx-4 max-sm:overflow-x-auto max-sm:px-4 sm:flex-wrap">
+      {/* Phone: the chips scroll sideways; the edge fade shows there is more (B1-11). */}
+      <div className="flex gap-2 max-sm:-mx-4 max-sm:overflow-x-auto max-sm:px-4 max-sm:[mask-image:linear-gradient(to_right,transparent,#000_16px,#000_calc(100%-32px),transparent)] sm:flex-wrap">
         {toggles.map((toggle) => (
           <ToggleChip key={toggle.id} toggle={toggle} />
         ))}
