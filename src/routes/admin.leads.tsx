@@ -50,6 +50,7 @@ import {
   LeadBulkBar,
   LeadBulkCheckbox,
   LeadBulkResult,
+  bulkConfirmSelection,
   bulkSelectionState,
   bulkSendChoice,
   bulkSendableIds,
@@ -57,6 +58,7 @@ import {
   selectedSendableIds,
   toggleBulkSelectAll,
   type BulkCard,
+  type BulkConsentSplit,
 } from "@/lib/desk-bulk-select";
 import { addDoNotContact, getCocoCard, redraftFlaggedDraft, saveCocoDraftEdit, withdrawWording } from "@/lib/leads-hunter-api";
 import { countApolloUnverified } from "@/lib/apollo-unverified";
@@ -621,6 +623,9 @@ function bulkCard(company: Company, coco: CocoJoin | undefined): BulkCard {
     touch: coco?.touch ?? null,
     subject: coco?.subject ?? "",
     body: coco?.body ?? "",
+    place: company.place,
+    city: company.city,
+    consent: company.consent,
   };
 }
 
@@ -654,7 +659,10 @@ function CompanyList({
 }) {
   const [sort, setSort] = useState(DEFAULT_LEAD_SORT);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [confirming, setConfirming] = useState(false);
+  const [confirmState, setConfirmState] = useState<null | {
+    items: Array<{ id: string; to: string; email: string; subject: string }>;
+    split: BulkConsentSplit;
+  }>(null);
   const sendingRef = useRef(false);
   const ordered = useMemo(() => {
     const sorted = sortLeadRows(rows, sort);
@@ -670,9 +678,7 @@ function CompanyList({
   const sendableIds = useMemo(() => (bulk ? bulkSendableIds(cards) : []), [bulk, cards]);
   const chosen = selectedSendableIds(sendableIds, selected);
   const selection = bulkSelectionState(sendableIds.length, chosen.length);
-  const confirmItems = cards
-    .filter((card) => chosen.includes(card.id))
-    .map((card) => ({ id: card.id, to: bulkToAddress(card), email: card.email.trim(), subject: card.subject.trim() }));
+  const review = useMemo(() => (bulk ? bulkConfirmSelection(cards, selected) : null), [bulk, cards, selected]);
   function toggleOne(id: string) {
     setSelected((current) => {
       const next = new Set(current);
@@ -699,27 +705,39 @@ function CompanyList({
       {bulk ? (
         <LeadBulkBar
           sendableCount={sendableIds.length}
-          selectedCount={chosen.length}
+          selectedCount={review?.n ?? 0}
           selection={selection}
           googleConnected={bulk.googleConnected}
           sending={bulk.sending}
-          confirming={confirming}
-          confirmItems={confirmItems}
+          confirming={confirmState !== null}
+          confirmItems={confirmState?.items ?? []}
+          confirmConsent={confirmState?.split}
           onSelectAll={() => setSelected((current) => toggleBulkSelectAll(sendableIds, current))}
           onOpenConfirm={() => {
-            if (chosen.length > 0 && bulk.googleConnected) setConfirming(true);
+            if (!bulk.googleConnected) return;
+            const split = bulkConfirmSelection(cards, selected);
+            if (split.n === 0) return;
+            const items = cards
+              .filter((card) => split.passIds.includes(card.id))
+              .map((card) => ({
+                id: card.id,
+                to: bulkToAddress(card),
+                email: card.email.trim(),
+                subject: card.subject.trim(),
+              }));
+            setConfirmState({ split, items });
           }}
           onConfirm={() => {
-            if (sendingRef.current || bulk.sending || confirmItems.length === 0) return;
+            if (!confirmState || sendingRef.current || bulk.sending || confirmState.items.length === 0) return;
             sendingRef.current = true;
-            const ids = confirmItems.map((item) => item.id);
-            setConfirming(false);
+            const ids = confirmState.items.map((item) => item.id);
+            setConfirmState(null);
             setSelected(new Set());
             void bulk.onSend(ids).finally(() => {
               sendingRef.current = false;
             });
           }}
-          onCancel={() => setConfirming(false)}
+          onCancel={() => setConfirmState(null)}
         />
       ) : null}
       <ul className="divide-y divide-line border-y border-line">
