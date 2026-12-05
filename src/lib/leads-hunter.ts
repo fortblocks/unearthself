@@ -18,6 +18,7 @@ import {
   collectRegion,
   companySource,
   holdFilingRows,
+  rejectedDomainsForFiling,
   settleFiledRows,
   creditAlarm,
   freshCampaign,
@@ -740,10 +741,29 @@ export function verifyHunterDrafts(
   return cards;
 }
 
-function nextCompanyId(rows: { id: string }[]) {
-  const nums = rows.map((row) => Number(String(row.id).replace(/\D/g, ""))).filter((n) => Number.isFinite(n));
-  const n = (nums.length ? Math.max(...nums) : 0) + 1;
-  return `C-${String(n).padStart(3, "0")}`;
+/**
+ * Next C- id. Digits are read with BigInt.
+ * Number() collapses values above the safe integer range, so max+1 kept
+ * rewriting the same id and every new card collided with the one already filed.
+ * An id that is already on a card is skipped. Existing ids are not renamed.
+ */
+export function nextCompanyId(rows: { id: string }[]) {
+  const used = new Set(rows.map((row) => row.id));
+  let max = 0n;
+  for (const row of rows) {
+    const digits = String(row.id).replace(/\D/g, "");
+    if (!digits) continue;
+    const value = BigInt(digits);
+    if (value > max) max = value;
+  }
+  const format = (value: bigint) => `C-${value.toString().padStart(3, "0")}`;
+  let next = max + 1n;
+  let id = format(next);
+  while (used.has(id)) {
+    next += 1n;
+    id = format(next);
+  }
+  return id;
 }
 
 function mergeSignals(current: DatedSignal[] | undefined, incoming: DatedSignal[]) {
@@ -886,10 +906,11 @@ export function fileHunterCards(
   companies: Company[],
   cards: HunterCard[],
   opts: { today: string; dnc?: DncEntry[]; floor?: number; pages?: Record<string, string> },
-): { companies: Company[]; filed: number; updated: number; contactReady: number; drops: HunterFunnel["drops"] } {
+): { companies: Company[]; filed: number; updated: number; contactReady: number; drops: HunterFunnel["drops"]; collisionDomains: string[] } {
   const next = [...companies];
   let filed = 0;
   let updated = 0;
+  const collisionDomains: string[] = [];
   const drops: HunterFunnel["drops"] = {};
   const floor = opts.floor ?? hunterQualityFloor();
   const noteDrop = (reason: keyof HunterFunnel["drops"] & string) => {
@@ -955,6 +976,7 @@ export function fileHunterCards(
       next.unshift(applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today), opts.today)));
       if (collision) {
         noteDrop("id-collision");
+        collisionDomains.push(domain);
         logFiling({ id, domain, reason: "id-collision" });
         continue;
       }
@@ -1003,7 +1025,7 @@ export function fileHunterCards(
     logFiling({ id: existing.id, domain, reason: "merged-existing", matchedId: existing.id, changed });
     updated += 1;
   }
-  return { companies: next, filed, updated, contactReady: countContactReadyGain(companies, next), drops };
+  return { companies: next, filed, updated, contactReady: countContactReadyGain(companies, next), drops, collisionDomains };
 }
 
 export function domainsForPrompt(knownDomains: string[], maxChars = HUNTER_PROMPT_DOMAIN_CHARS) {
@@ -2496,7 +2518,7 @@ export async function runHunterBatch(
       const gain = countContactReadyGain(loaded.book.companies, companies);
       state = { ...state, cursor, filedOn: today, filedToday: counts.filedToday + gain, lockedUntil: 0 };
       const inMemoryDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
-      const rejectedDomains = new Set(pendingFile.map((row) => row.domain).filter((domain) => domain && !inMemoryDomains.has(domain)));
+      const rejectedDomains = rejectedDomainsForFiling(pendingFile, inMemoryDomains, new Set(filed.collisionDomains));
       companies = await persistCompanies(loaded.book.companies, companies);
       const storedDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
       for (const row of pendingFile) {

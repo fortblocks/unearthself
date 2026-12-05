@@ -12,13 +12,15 @@ import {
   regionWeightForPlace,
   searchRegionCycle,
 } from "../data/hunter-profile.ts";
-import { dailyFileRoom, isDuplicateCard, makeDncEntry, slotFromQuery } from "./hunter-phase.ts";
+import { dailyFileRoom, isDuplicateCard, makeDncEntry, mergeHunterCompanies, slotFromQuery } from "./hunter-phase.ts";
 import { edmontonWeekRanges, queueFromQuery, segmentIdFromQuery, tallyOutcomeCards } from "./hunter-read.ts";
 import { selectPredraftCompanies } from "./coco-predraft.ts";
 import { leadOnDesk } from "./lead-card-view.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 import type { HunterCard } from "./leads-hunter.ts";
 import { scoreCompany, type Company } from "./lead-score.ts";
+import { APOLLO_BASIC_MONTHLY_CREDITS, CAMPAIGN_SEGMENTS, CAMPAIGN_SPLIT } from "./hunter-campaign.ts";
+import { HUNTER_CALLS_PER_RUN_DEFAULT, HUNTER_FUNCTION_MAX_SECONDS, HUNTER_LOCK_TTL_SECONDS } from "./hunter-config.ts";
 import {
   applyHunterWork,
   assignEnrichment,
@@ -35,6 +37,7 @@ import {
   draftDropReason,
   fileHunterCards,
   freshHunterState,
+  nextCompanyId,
   briefSegmentFromQuery,
   DEFAULT_BRIEF_DERIVATION,
   deriveBriefSegment,
@@ -1082,4 +1085,186 @@ test("another studio is skipped without being named in the prompt", () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.org, "Acme Alpine");
   assert.equal(/geolab/i.test(hunterPrompt(slotAt(0).slot, [])), false);
+});
+
+const STUCK_ID = "C-91944463836934750";
+const STUCK_VALUE = 91944463836934750n;
+const ID_TODAY = "2026-12-05";
+
+function filedApolloCard(domain: string, org = "Northwind") {
+  const [card] = verifyHunterDrafts(
+    [
+      draft({
+        domain,
+        org,
+        place: "Calgary, Alberta, Canada",
+        industry: "information technology & services",
+        sizeBand: "18",
+        sourceUrl: `https://${domain}`,
+        signals: [],
+        profileSignals: [],
+        buyer: { name: "", title: "", email: "", emailSource: "" },
+        apolloBacked: true,
+        method: "apollo-campaign",
+      }),
+    ],
+    {},
+    { regionId: "canada", today: ID_TODAY },
+  );
+  assert.ok(card);
+  return card;
+}
+
+function idValue(id: string) {
+  return BigInt(id.slice(2));
+}
+
+test("rows that include C-91944463836934750 allocate a greater id with no precision loss", () => {
+  const rows = [{ id: "C-005" }, { id: STUCK_ID }, { id: "C-806" }];
+  const next = nextCompanyId(rows);
+  assert.equal(next, "C-91944463836934751");
+  const value = idValue(next);
+  assert.equal(value, STUCK_VALUE + 1n);
+  for (const row of rows) assert.ok(value > BigInt(row.id.replace(/\D/g, "")));
+  assert.equal(rows.some((row) => row.id === next), false);
+  const rounded = Number(STUCK_VALUE.toString());
+  assert.equal(String(rounded), String(rounded + 1));
+  assert.notEqual(next, `C-${String(rounded)}`);
+  const filed = fileHunterCards(
+    [company({ id: STUCK_ID, domain: "kept.example", org: "Kept" })],
+    [filedApolloCard("successor.example", "Successor")],
+    { today: ID_TODAY },
+  );
+  assert.equal(filed.filed, 1);
+  assert.equal(filed.companies.find((row) => row.domain === "kept.example")?.id, STUCK_ID);
+  assert.equal(filed.companies.find((row) => row.domain === "successor.example")?.id, next);
+});
+
+test("one filing run allocates N distinct ids and none match an existing row", () => {
+  const existing = [company({ id: STUCK_ID, domain: "kept.example", org: "Kept" })];
+  const existingIds = new Set(existing.map((row) => row.id));
+  const count = 8;
+  const cards = Array.from({ length: count }, (_, index) => filedApolloCard(`new-${index}.example`, `New ${index}`));
+  const filed = fileHunterCards(existing, cards, { today: ID_TODAY });
+  assert.equal(filed.filed, count);
+  assert.equal(filed.collisionDomains.length, 0);
+  const created = filed.companies.filter((row) => !existingIds.has(row.id));
+  assert.equal(created.length, count);
+  const ids = created.map((row) => row.id);
+  assert.equal(new Set(ids).size, count);
+  for (const id of ids) assert.equal(existingIds.has(id), false);
+  const values = ids.map((id) => idValue(id)).sort((a, b) => (a < b ? -1 : 1));
+  values.forEach((value, index) => assert.equal(value, STUCK_VALUE + BigInt(index + 1)));
+});
+
+test("short legacy ids C-005 and C-806 still allocate the next id", () => {
+  assert.equal(nextCompanyId([{ id: "C-005" }, { id: "C-806" }]), "C-807");
+  assert.equal(nextCompanyId([{ id: "C-806" }, { id: "C-005" }]), "C-807");
+  assert.equal(nextCompanyId([{ id: "C-005" }]), "C-006");
+  assert.equal(nextCompanyId([{ id: "C-806" }]), "C-807");
+  assert.equal(nextCompanyId([]), "C-001");
+  const filed = fileHunterCards(
+    [company({ id: "C-005", domain: "five.example" }), company({ id: "C-806", domain: "eight.example", org: "Eight" })],
+    [filedApolloCard("legacy-next.example", "Legacy Next")],
+    { today: ID_TODAY },
+  );
+  assert.equal(filed.filed, 1);
+  assert.equal(filed.companies.find((row) => row.domain === "legacy-next.example")?.id, "C-807");
+  assert.equal(filed.companies.find((row) => row.domain === "five.example")?.id, "C-005");
+  assert.equal(filed.companies.find((row) => row.domain === "eight.example")?.id, "C-806");
+});
+
+test("mergeHunterCompanies keeps a new company filed beside the stuck id", () => {
+  const stuck = company({ id: STUCK_ID, domain: "kept.example", org: "Kept", status: "sequence", review: "approved" });
+  const start = [stuck];
+  const filed = fileHunterCards(start, [filedApolloCard("newco.example", "New Co")], { today: ID_TODAY });
+  assert.equal(filed.drops["id-collision"], undefined);
+  assert.equal(filed.collisionDomains.length, 0);
+  const merged = mergeHunterCompanies(start, filed.companies, start);
+  const created = merged.filter((row) => row.domain === "newco.example");
+  assert.equal(created.length, 1);
+  assert.notEqual(created[0]?.id, STUCK_ID);
+  assert.equal(created[0]?.id, "C-91944463836934751");
+  assert.equal(merged.filter((row) => row.id === STUCK_ID && row.domain === "kept.example").length, 1);
+  assert.equal(new Set(merged.map((row) => row.id)).size, merged.length);
+});
+
+test("filing a new card leaves the existing card id, status, and fields unchanged", () => {
+  const existing = company({
+    id: STUCK_ID,
+    org: "Kept Co",
+    domain: "kept.example",
+    status: "sequence",
+    review: "approved",
+    buyerName: "Ada Kept",
+    buyerTitle: "People lead",
+    email: "ada@kept.example",
+    emailSource: "https://kept.example/team",
+    draftSubject: "Kept subject",
+    draftBody: "Kept body",
+    pipeline: "replied",
+    filedOn: "2026-12-01",
+    why: "Leave this card alone.",
+    source: "hunter",
+    emailMx: true,
+  });
+  const before = structuredClone(existing);
+  const filed = fileHunterCards([existing], [filedApolloCard("newco.example", "New Co")], { today: ID_TODAY });
+  assert.deepEqual(filed.companies.find((row) => row.id === STUCK_ID), before);
+  const merged = mergeHunterCompanies([before], filed.companies, [structuredClone(before)]);
+  const kept = merged.find((row) => row.id === STUCK_ID);
+  assert.deepEqual(kept, before);
+  assert.equal(kept?.status, "sequence");
+  assert.equal(merged.some((row) => row.domain === "newco.example" && row.id !== STUCK_ID), true);
+});
+
+function sourceBetween(text: string, start: string, end: string) {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from);
+  return text.slice(from, to);
+}
+
+function withoutComments(text: string) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+}
+
+test("id allocation and settle do not touch outreach send or email code", () => {
+  const hunter = readFileSync(new URL("./leads-hunter.ts", import.meta.url), "utf8");
+  const campaign = readFileSync(new URL("./hunter-campaign.ts", import.meta.url), "utf8");
+  const allocator = withoutComments(sourceBetween(hunter, "export function nextCompanyId", "function mergeSignals"));
+  const filing = withoutComments(sourceBetween(hunter, "export function fileHunterCards", "export function domainsForPrompt"));
+  const settle = withoutComments(sourceBetween(campaign, "export function rejectedDomainsForFiling", "export function takeQueued"));
+  const caller = sourceBetween(hunter, "const inMemoryDomains", "companies = await persistCompanies");
+  const touched = [allocator, filing, settle, caller].join("\n");
+  assert.match(allocator, /BigInt/);
+  assert.equal(allocator.includes("Number("), false);
+  for (const token of ["sendOutreach", "outreach-send", "sendMail", "nodemailer", "resend", "gmail", "google-gmail-sender"]) {
+    assert.equal(touched.includes(token), false, token);
+  }
+  assert.match(filing, /collisionDomains\.push\(domain\)/);
+  assert.match(caller, /rejectedDomainsForFiling\(pendingFile, inMemoryDomains, new Set\(filed\.collisionDomains\)\)/);
+});
+
+test("id allocation and settle do not read env or change Apollo plan, segment, or schedule", () => {
+  const hunter = readFileSync(new URL("./leads-hunter.ts", import.meta.url), "utf8");
+  const campaign = readFileSync(new URL("./hunter-campaign.ts", import.meta.url), "utf8");
+  const vite = readFileSync(new URL("../../vite.config.ts", import.meta.url), "utf8");
+  const allocator = withoutComments(sourceBetween(hunter, "export function nextCompanyId", "function mergeSignals"));
+  const settle = withoutComments(sourceBetween(campaign, "export function rejectedDomainsForFiling", "export function takeQueued"));
+  const caller = sourceBetween(hunter, "const inMemoryDomains", "companies = await persistCompanies");
+  const touched = [allocator, settle, caller].join("\n");
+  for (const token of ["process.env", "searchApollo", "apolloApiKey", "buyerTitlesAtCompany", "CAMPAIGN_SEGMENTS", "cron"]) {
+    assert.equal(touched.includes(token), false, token);
+  }
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+  assert.deepEqual(
+    CAMPAIGN_SEGMENTS.map((segment) => segment.id),
+    ["tech", "energy", "professional", "healthcare"],
+  );
+  assert.equal(APOLLO_BASIC_MONTHLY_CREDITS, 2500);
+  assert.equal(HUNTER_LOCK_TTL_SECONDS, 360);
+  assert.equal(HUNTER_FUNCTION_MAX_SECONDS, 300);
+  assert.equal(HUNTER_CALLS_PER_RUN_DEFAULT, 3);
+  assert.equal(vite.includes('{ path: "/api/cron/leads-hunter", schedule: "*/30 * * * *" }'), true);
 });
