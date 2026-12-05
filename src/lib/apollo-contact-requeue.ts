@@ -8,9 +8,11 @@
 
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
 import { needsApolloContact } from "./apollo.ts";
-import { withOutreachLock } from "./hunter-outreach.ts";
+import { dncBlocks, type DncEntry } from "./hunter-phase.ts";
+import { readOutreachMap, withOutreachLock, type OutreachRecord } from "./hunter-outreach.ts";
 import { leadIsArchived } from "./lead-list.ts";
-import type { Company } from "./lead-score.ts";
+import { edmontonToday, type Company } from "./lead-score.ts";
+import { loadDoNotContact } from "./leads-hunter.ts";
 import {
   LEADS_KEY,
   acquireBookLock,
@@ -154,20 +156,35 @@ function archived(company: Company) {
   return leadIsArchived(company) || (company.archivedOn ?? "").trim().length > 0;
 }
 
-/** A reply-watch opt-out on the card. The same event covers an unsubscribe. */
-function optedOut(company: Company) {
-  return (company.replyWatch?.events ?? []).some((event) => event.type === "opt-out");
+type OptOutHold = {
+  records: ReadonlyMap<string, OutreachRecord>;
+  dnc: DncEntry[];
+  today: string;
+};
+
+const NO_OPT_OUT: OptOutHold = { records: new Map(), dnc: [], today: "" };
+
+/**
+ * Reply-watch opt-out, the outreach record written by the /u/ link,
+ * or a do-not-contact entry. A domain-wide entry matches the card's domain.
+ * An address entry matches that address on any domain.
+ */
+function optedOut(company: Company, hold: OptOutHold) {
+  if ((company.replyWatch?.events ?? []).some((event) => event.type === "opt-out")) return true;
+  const record = hold.records.get(company.id);
+  if ((record?.optedOutAt ?? "").trim() || record?.events.some((event) => event.type === "opted_out")) return true;
+  return dncBlocks(hold.dnc, company.domain, company.email ?? "", hold.today);
 }
 
 /**
  * Book states that must not be re-queued.
  * A missing consent record is not one of them.
  */
-function bookSkip(company: Company): RequeueSkipReason | null {
+function bookSkip(company: Company, hold: OptOutHold): RequeueSkipReason | null {
   if (archived(company)) return "archived";
   if (company.pipeline === "lost") return "lost";
   if (company.holdReason === COUNTRY_HOLD_REASON || countryHoldReason(company)) return "on a country hold";
-  if (optedOut(company)) return "unsubscribed or opted out";
+  if (optedOut(company, hold)) return "unsubscribed or opted out";
   return null;
 }
 
@@ -176,7 +193,7 @@ function publicCheckedOn(value: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
 
-export function classifyRequeueCard(id: string, company: Company | null): RequeueCard {
+export function classifyRequeueCard(id: string, company: Company | null, hold: OptOutHold = NO_OPT_OUT): RequeueCard {
   if (!company) {
     return {
       id,
@@ -198,7 +215,7 @@ export function classifyRequeueCard(id: string, company: Company | null): Requeu
     email: company.email ?? "",
     emailSource: company.emailSource ?? "",
   });
-  let reason: RequeueSkipReason | null = bookSkip(company);
+  let reason: RequeueSkipReason | null = bookSkip(company, hold);
   if (!reason && hasEmail) reason = "has an email now";
   else if (!reason && !mark) reason = "apolloCheckedOn already empty";
   // emailMx stays the stale mail-server check. A status other than the filed watch, after that, is the same stale reason.
@@ -272,7 +289,16 @@ async function readBook(redis: LeadsRedis) {
   return redis.get<unknown>(LEADS_KEY);
 }
 
-/** Dry run. Reads the book with GET only. */
+/** Outreach unsubscribe or stop, and the do-not-contact list. Reads only. */
+async function readOptOutHold(redis: LeadsRedis): Promise<OptOutHold> {
+  const [records, dnc] = await Promise.all([
+    readOutreachMap(redis),
+    loadDoNotContact(redis),
+  ]);
+  return { records, dnc, today: edmontonToday() };
+}
+
+/** Dry run. Reads the book, the outreach hash, and the do-not-contact list. Writes nothing. */
 export async function inspectApolloContactRequeue(ids: readonly string[] = CO21_CARD_IDS): Promise<RequeueReport | RequeueFailure> {
   const unknown = unknownRequeueIds(ids);
   if ("invalid" in unknown) return { ok: false, status: 400, body: { error: "Invalid card id", wrote: false } };
@@ -281,9 +307,12 @@ export async function inspectApolloContactRequeue(ids: readonly string[] = CO21_
   }
   const redis = await getRedisClient();
   if (!redis) return { ok: false, status: 503, body: { error: "Unavailable", wrote: false } };
-  const companies = readCompanies(await readBook(redis));
+  const [companies, hold] = await Promise.all([
+    readBook(redis).then(readCompanies),
+    readOptOutHold(redis),
+  ]);
   const indexes = indexById(companies);
-  const cards = inListOrder(ids).map((id) => classifyRequeueCard(id, companyAt(companies, indexes, id)));
+  const cards = inListOrder(ids).map((id) => classifyRequeueCard(id, companyAt(companies, indexes, id), hold));
   return reportFrom(cards, false, false);
 }
 
@@ -348,11 +377,12 @@ export async function commitApolloContactRequeue(ids: readonly string[]): Promis
       const book = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
       const companies = readCompanies(book);
       const indexes = indexById(companies);
+      const hold = await readOptOutHold(redis);
       const nextCompanies = companies.slice();
       const cleared: string[] = [];
       const cards = ordered.map((id) => {
         const current = companyAt(companies, indexes, id);
-        const classified = classifyRequeueCard(id, current);
+        const classified = classifyRequeueCard(id, current, hold);
         if (!classified.wouldClear) return classified;
         const index = indexes.get(id);
         if (index == null) return classifyRequeueCard(id, null);

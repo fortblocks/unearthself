@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { SignJWT } from "jose";
 import { CO21_CARD_IDS } from "../lib/apollo-contact-requeue.ts";
 import { needsApolloContact } from "../lib/apollo.ts";
-import { outreachLockKey } from "../lib/hunter-outreach.ts";
+import { doNotContactKey, makeDncEntry } from "../lib/hunter-phase.ts";
+import { HUNTER_OUTREACH_KEY, outreachLockKey } from "../lib/hunter-outreach.ts";
 import { LEADS_KEY, LEADS_LOCK_KEY, emptyBook, useRedisClientForTests as setRedisClientForTests, type LeadsRedis } from "../lib/leads-book.ts";
 import type { Company } from "../lib/lead-score.ts";
 import { redisLockStore } from "../lib/redis-fake.ts";
@@ -49,10 +50,12 @@ type DeskEvent = { request: Request; requestUrl: URL };
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
+  const hashes = new Map<string, Record<string, unknown>>();
   const lock = redisLockStore(values);
   const writes: string[] = [];
   const redis = {
     writes,
+    hashes,
     async get<T>(key: string): Promise<T | null> {
       if (!lock.unexpired(key)) return null;
       return (values.get(key) as T) ?? null;
@@ -69,8 +72,19 @@ function memoryRedis() {
       values.delete(key);
       return 1;
     },
-    async hset() {
+    async hget(key: string, field: string) {
+      return hashes.get(key)?.[field] ?? null;
+    },
+    async hgetall(key: string) {
+      const hash = hashes.get(key);
+      return hash ? { ...hash } : null;
+    },
+    async hset(key: string, field: string | Record<string, string>, value?: string) {
       writes.push("hset");
+      const hash = { ...(hashes.get(key) ?? {}) };
+      if (typeof field === "string") hash[field] = value ?? "";
+      else Object.assign(hash, field);
+      hashes.set(key, hash);
       return 1;
     },
     async lpush() {
@@ -626,5 +640,110 @@ describe("CO-21 apollo contact requeue", { concurrency: 1 }, () => {
     assert.equal((repeated.json.totals as { cleared: number }).cleared, 1);
     assert.equal((repeated.json.cards as unknown[]).length, 1);
     assert.deepEqual(logs.map((line) => JSON.parse(line).cardId), ["C-806"]);
+  });
+
+  test("GET reports a non-watch status as changed, and reply or bounce events stay eligible", async () => {
+    const redis = memoryRedis();
+    setRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, {
+      ...emptyBook(),
+      companies: [
+        stamped("C-524", { status: "sequence" }),
+        stamped("C-633", { replyWatch: { events: [{ type: "reply", at: "2026-12-01T00:00:00.000Z", messageId: "reply-1" }] } }),
+        stamped("C-533", { replyWatch: { events: [{ type: "bounce", at: "2026-12-01T00:00:00.000Z", messageId: "bounce-1", bounceKind: "soft" }] } }),
+      ],
+    });
+    const cookie = await staffCookie();
+    const dry = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("GET", cookie))));
+    assert.equal(dry.status, 200);
+    assert.equal(dry.json.wrote, false);
+    assertNoSecrets(dry.text);
+    const cards = dry.json.cards as Array<{ id: string; result: string; reason?: string; wouldClear: boolean }>;
+    assert.equal(cards.find((card) => card.id === "C-524")?.reason, "changed since the list");
+    assert.equal(cards.find((card) => card.id === "C-524")?.wouldClear, false);
+    assert.equal(cards.find((card) => card.id === "C-633")?.result, "would-clear");
+    assert.equal(cards.find((card) => card.id === "C-533")?.result, "would-clear");
+  });
+
+  test("GET and POST skip an /u/ unsubscribe, a desk Stop, a do-not-contact address, and a domain-wide do-not-contact entry", async () => {
+    const redis = memoryRedis();
+    setRedisClientForTests(redis as unknown as LeadsRedis);
+    const held = "buyer@held.example";
+    await redis.set(LEADS_KEY, {
+      ...emptyBook(),
+      companies: [
+        stamped("C-650"),
+        stamped("C-651", { domain: "desk.example", email: held }),
+        stamped("C-652", { domain: "listed.example", email: held }),
+        stamped("C-631", { domain: "wide.example" }),
+        stamped("C-633"),
+      ],
+    });
+    redis.hashes.set(HUNTER_OUTREACH_KEY, {
+      "C-650": JSON.stringify({
+        cardId: "C-650",
+        touches: 0,
+        optedOutAt: "2026-12-01T00:00:00.000Z",
+        optOutSource: "link",
+        optOutScope: "person",
+        events: [{ eventId: "link-C-650", type: "opted_out", at: "2026-12-01T00:00:00.000Z" }],
+      }),
+    });
+    await redis.set(doNotContactKey(), [
+      makeDncEntry({ domain: "desk.example", email: held, reason: "dont-contact", today: "2026-12-01" }),
+      makeDncEntry({ domain: "other.example", email: held, reason: "dont-contact", today: "2026-12-01" }),
+      makeDncEntry({ domain: "wide.example", email: "", reason: "dont-contact", today: "2026-12-01" }),
+    ]);
+    const cookie = await staffCookie();
+    const expected = new Map([
+      ["C-650", "unsubscribed or opted out"],
+      ["C-651", "unsubscribed or opted out"],
+      ["C-652", "unsubscribed or opted out"],
+      ["C-631", "unsubscribed or opted out"],
+    ]);
+    const dry = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("GET", cookie))));
+    assert.equal(dry.status, 200);
+    assert.equal(dry.json.wrote, false);
+    assertNoSecrets(dry.text);
+    const dryCards = dry.json.cards as Array<{ id: string; result: string; reason?: string; wouldClear: boolean }>;
+    for (const [id, reason] of expected) {
+      assert.equal(dryCards.find((card) => card.id === id)?.reason, reason, id);
+      assert.equal(dryCards.find((card) => card.id === id)?.wouldClear, false, id);
+    }
+    assert.equal(dryCards.find((card) => card.id === "C-633")?.result, "would-clear");
+
+    const posted = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, JSON.stringify({ confirm: true, ids: [...expected.keys(), "C-633"] })))));
+    assert.equal(posted.status, 200);
+    assertNoSecrets(posted.text);
+    const postedCards = posted.json.cards as Array<{ id: string; result: string; reason?: string }>;
+    for (const [id, reason] of expected) {
+      assert.equal(postedCards.find((card) => card.id === id)?.result, "skipped", id);
+      assert.equal(postedCards.find((card) => card.id === id)?.reason, reason, id);
+    }
+    assert.equal(postedCards.find((card) => card.id === "C-633")?.result, "cleared");
+    const after = await companies(redis);
+    for (const id of expected.keys()) assert.equal(after.get(id)?.apolloCheckedOn, "2026-11-01", id);
+    assert.equal(Object.hasOwn(after.get("C-633") ?? {}, "apolloCheckedOn"), false);
+    assert.equal(posted.text.includes(held), false);
+    assert.equal(posted.text.includes("desk.example"), false);
+    assert.equal(posted.text.includes("wide.example"), false);
+  });
+
+  test("confirm set to [true] is not a confirm and writes nothing", async () => {
+    const redis = memoryRedis();
+    setRedisClientForTests(redis as unknown as LeadsRedis);
+    await seed(redis);
+    const before = JSON.stringify(await redis.get(LEADS_KEY));
+    const writes = redis.writes.length;
+    const cookie = await staffCookie();
+    const response = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, JSON.stringify({ confirm: [true], ids: ["C-806"] })))));
+    assert.equal(response.status, 200);
+    assert.equal(response.json.wrote, false);
+    assert.equal(response.json.confirmed, false);
+    assert.equal(response.json.message, "Nothing was written.");
+    assertNoSecrets(response.text);
+    assert.equal(JSON.stringify(await redis.get(LEADS_KEY)), before);
+    assert.deepEqual(bookMutations(redis, writes), []);
+    assert.deepEqual(logs, []);
   });
 });
