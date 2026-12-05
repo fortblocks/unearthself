@@ -22,6 +22,7 @@ import { dncField, makeDncEntry } from "./hunter-phase.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday } from "./lead-score.ts";
+import { STORED_FOOTER_REASON } from "./footer-scan.ts";
 import { HUMAN_SEND_ACCOUNT, humanSendCapKey, humanSendClaimKey, previewOutreach, setHumanSendModeForTests } from "./outreach-send.ts";
 import { STAFF_EMAIL } from "./staff.ts";
 import type { Company } from "./lead-score.ts";
@@ -803,5 +804,40 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(await touchCount(redis, second.id), 0);
     assert.equal(await touchCount(redis, third.id), 0);
     assert.equal(HUMAN_SEND_HALT_KEY, "unearth:hunter:send-halt:v1");
+  });
+
+  test("Send All refuses a leftover signatory and still sends the other cards", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [before, dirty, after] = await readyCards(redis, [
+      { id: "sign-before", org: "Sign Before" },
+      { id: "sign-dirty", org: "Sign Dirty" },
+      { id: "sign-after", org: "Sign After" },
+    ]);
+    assert.ok(before && dirty && after);
+    const raw = await redis.hget(HUNTER_OUTREACH_KEY, dirty.id);
+    const stored = JSON.parse(raw ?? "{}") as { drafts: { "1": { body: string } } };
+    stored.drafts["1"].body += "\n\nChristopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz";
+    await redis.hset(HUNTER_OUTREACH_KEY, { [dirty.id]: JSON.stringify(stored) });
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [before.id, dirty.id, after.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.stopped, false);
+    assert.equal(result.stopReason, "");
+    assert.equal(result.results[0]?.ok, true, result.results[0]?.reason);
+    assert.equal(result.results[1]?.result, "refused");
+    assert.equal(result.results[1]?.reason, STORED_FOOTER_REASON);
+    assert.equal(result.results[1]?.line, STORED_FOOTER_REASON);
+    assert.equal(result.results[2]?.ok, true, result.results[2]?.reason);
+    const refused = result.results.filter((item) => item.result === "refused");
+    assert.equal(refused.length, 1);
+    assert.equal(gmailPosts.length, 2);
+    assert.equal(await touchCount(redis, dirty.id), 0);
+    assert.equal(await touchCount(redis, before.id), 1);
+    assert.equal(await touchCount(redis, after.id), 1);
   });
 });

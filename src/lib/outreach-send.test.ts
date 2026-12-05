@@ -1741,4 +1741,142 @@ describe("human outreach send", { concurrency: 1 }, () => {
     };
     assert.equal(hookedKept.drafts?.["1"]?.body, hookedStored);
   });
+
+  test("a leftover signatory is refused before the footer is appended, and a clean close still sends once", async () => {
+    const sendSource = readFileSync(join(root, "src/lib/outreach-send.ts"), "utf8");
+    const assess = sendSource.slice(
+      sendSource.indexOf("async function assessOutreachSend"),
+      sendSource.indexOf("export async function outreachSendRefusal"),
+    );
+    const footerAt = assess.indexOf("storedFooterReason(storedBody)");
+    const letterAt = assess.indexOf("letterBodyForSend(");
+    assert.ok(footerAt >= 0);
+    assert.ok(letterAt > footerAt);
+
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const close = "\nKind regards,\nChris";
+
+    async function plant(card: Company, body: string) {
+      const letter = passingLetter(card);
+      await seed(redis, card, body, letter.subject);
+      return letter;
+    }
+
+    const plainTail = "Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\nchris@badlandsbootcamp.com";
+    const plainCard = company({ id: "signatory-plain", hook: undefined, signals: [] });
+    const plainLetter = await plant(plainCard, `${passingLetter(plainCard).body}\n\n${plainTail}`);
+    const logs = capture();
+    let plainNow: Awaited<ReturnType<typeof sendReady>>;
+    try {
+      plainNow = await sendReady(redis, plainCard, mail);
+    } finally {
+      logs.restore();
+    }
+    assert.equal(plainNow.preview.warning, STORED_FOOTER_REASON);
+    assert.equal(plainNow.result.ok, false);
+    assert.equal(plainNow.result.reason, STORED_FOOTER_REASON);
+    assert.equal(mail.sent.length, 0);
+    const plainCurrent = await sendOutreachCurrent({
+      cardId: plainCard.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(plainCurrent.reason, STORED_FOOTER_REASON);
+    assert.equal(mail.sent.length, 0);
+    const loggedLine = logs.lines.find((line) => line.includes(plainCard.id)) ?? "";
+    assert.match(loggedLine, /old footer/);
+    assert.equal(loggedLine.includes("823"), false);
+    assert.equal(loggedLine.includes("Founding Partner"), false);
+    assert.equal(loggedLine.includes(plainLetter.body), false);
+
+    const htmlCard = company({ id: "signatory-html", hook: undefined, signals: [] });
+    const htmlBody = `${passingLetter(htmlCard).body}\n<p>Christopher Mair</p><p>Founding Partner</p><p>+1 (403) 823 0506</p>`;
+    await plant(htmlCard, htmlBody);
+    const htmlNow = await sendReady(redis, htmlCard, mail);
+    assert.equal(htmlNow.result.reason, STORED_FOOTER_REASON);
+    const htmlCurrent = await sendOutreachCurrent({
+      cardId: htmlCard.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(htmlCurrent.reason, STORED_FOOTER_REASON);
+    assert.equal(mail.sent.length, 0);
+
+    function once(text: string, html: string, link: string) {
+      assert.equal(text.split("Don't want these emails?").length - 1, 1);
+      assert.equal(html.split("Don't want these emails?").length - 1, 1);
+      assert.equal(text.split(link).length - 1, 1);
+      assert.equal(html.split(link).length - 1, 1);
+      assert.equal(text.split("Christopher Mair").length - 1, 1);
+      assert.equal(html.split("Christopher Mair").length - 1, 1);
+      assert.equal(text.split("Founding Partner").length - 1, 1);
+      assert.equal(text.split(OUTREACH_SOLICITATION_LINE).length - 1, 1);
+      assert.equal(text.split("+1 (403) 823 0506").length - 1, 1);
+      assert.equal(text.includes("Kind regards,\nChris"), true);
+    }
+
+    const clean = company({ id: "signatory-clean", hook: undefined, signals: [] });
+    const cleanLetter = passingLetter(clean);
+    assert.equal(cleanLetter.body.endsWith("Kind regards,\nChris"), true);
+    await plant(clean, cleanLetter.body);
+    const cleanSent = await sendReady(redis, clean, mail);
+    assert.equal(cleanSent.result.ok, true, cleanSent.result.reason);
+    assert.equal(cleanSent.preview.warning, undefined);
+    const cleanLink = unsubscribeUrl(clean.id);
+    assert.ok(cleanLink);
+    once(cleanSent.preview.text, cleanSent.preview.html, cleanLink);
+    const cleanRaw = mail.sent.at(-1) ?? "";
+    once(decodePart(cleanRaw, "text/plain"), decodePart(cleanRaw, "text/html"), cleanLink);
+
+    const founder = company({ id: "signatory-founder", hook: undefined, signals: [] });
+    const founderLetter = passingLetter(founder);
+    await plant(founder, founderLetter.body.replace(close, "\nKind regards,\nChristopher\nFounding Partner"));
+    const founderSent = await sendReady(redis, founder, mail);
+    assert.equal(founderSent.result.ok, true, founderSent.result.reason);
+    const founderLink = unsubscribeUrl(founder.id);
+    assert.ok(founderLink);
+    once(founderSent.preview.text, founderSent.preview.html, founderLink);
+
+    const mentions = [
+      ["phone", "The desk line is +1 (403) 823 0506 if the date moves."],
+      ["url", "The notes are at https://northwind.example/offsite."],
+      ["title", "Our Founding Partner compared the week with the People Lead."],
+      ["basecamp", "The evenings still end at Basecamp."],
+      ["site", "The public site is https://unearthself.xyz for the dates."],
+    ] as const;
+    for (const [name, sentence] of mentions) {
+      const card = company({ id: `signatory-above-${name}`, hook: undefined, signals: [] });
+      const letter = passingLetter(card);
+      const body = letter.body.replace(close, `\n${sentence}\n\nKind regards,\nChris`);
+      await plant(card, body);
+      const sent = await sendReady(redis, card, mail);
+      assert.equal(sent.result.ok, true, `${name} ${sent.result.reason}`);
+      assert.notEqual(sent.result.reason, STORED_FOOTER_REASON, name);
+      const link = unsubscribeUrl(card.id);
+      assert.ok(link);
+      assert.equal(sent.preview.text.split(link).length - 1, 1, name);
+      assert.equal(sent.preview.text.split("Don't want these emails?").length - 1, 1, name);
+    }
+
+    const edited = company({ id: "signatory-edited", hook: undefined, signals: [] });
+    const editedLetter = passingLetter(edited);
+    await plant(edited, editedLetter.body);
+    const dirtyEdit = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, edited.id)) ?? "{}") as {
+      drafts: { "1": { body?: string; editedBody?: string } };
+    };
+    dirtyEdit.drafts["1"].editedBody = `${editedLetter.body}\n\n${plainTail}`;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [edited.id]: JSON.stringify(dirtyEdit) });
+    const editedRefused = await sendReady(redis, edited, mail);
+    assert.equal(editedRefused.result.reason, STORED_FOOTER_REASON);
+    dirtyEdit.drafts["1"].body = `${editedLetter.body}\n\n${plainTail}`;
+    dirtyEdit.drafts["1"].editedBody = editedLetter.body;
+    await redis.hset(HUNTER_OUTREACH_KEY, { [edited.id]: JSON.stringify(dirtyEdit) });
+    const editedSent = await sendReady(redis, edited, mail);
+    assert.equal(editedSent.result.ok, true, editedSent.result.reason);
+    assert.equal(mail.sent.length, 8);
+  });
 });
