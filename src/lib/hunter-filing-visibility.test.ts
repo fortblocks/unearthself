@@ -321,19 +321,22 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     }
   });
 
-  test("an id collision is named and the insert still happens", () => {
+  test("a large id above the safe integer range files a distinct card", () => {
     const consoles = captureConsoles();
     try {
-      const existing = company({ id: "C-10000000000000000", domain: "other.example", org: "Other" });
+      const existing = company({ id: "C-10000000000000000", domain: "other.example", org: "Other", status: "watch" });
       const filed = fileHunterCards([existing], [verifiedCard()], { today: TODAY });
-      assert.equal(filed.drops["id-collision"], 1);
-      assert.equal(filed.filed, 0);
-      assert.equal(filed.filed + dropTotal(filed.drops), 1);
-      assert.equal(filed.companies.some((row) => row.domain === "other.example"), true);
-      assert.equal(filed.companies.some((row) => row.domain === "northwind.example"), true);
+      assert.equal(filed.drops["id-collision"], undefined);
+      assert.equal(filed.collisionDomains.length, 0);
+      assert.equal(filed.filed, 1);
+      const kept = filed.companies.find((row) => row.domain === "other.example");
+      const created = filed.companies.find((row) => row.domain === "northwind.example");
+      assert.equal(kept?.id, "C-10000000000000000");
+      assert.equal(kept?.status, "watch");
+      assert.equal(created?.id, "C-10000000000000001");
       const lines = filingLines(consoles.info);
-      assert.equal(lines.some((line) => line.reason === "id-collision"), true);
-      assert.equal(lines.some((line) => line.reason === "filed"), false);
+      assert.equal(lines.some((line) => line.reason === "id-collision"), false);
+      assert.equal(lines.some((line) => line.reason === "filed" && line.id === "C-10000000000000001"), true);
       assert.equal(lines.some((line) => JSON.stringify(line).includes("@")), false);
     } finally {
       consoles.restore();

@@ -11,7 +11,9 @@ import {
   CANADA_TILT_REASON,
   collectRegion,
   holdFilingRows,
+  rejectedDomainsForFiling,
   settleFiledRows,
+  takeQueued,
   queueForOrganization,
   campaignEmployeeRanges,
   companyBuyerBlock,
@@ -593,4 +595,52 @@ test("a taken company is worked and seen only after its card is in the book", ()
   assert.equal(rejected.queued.find((row) => row.id === taken.id)?.status, "dropped");
   assert.equal(rejected.seenIds.includes(taken.id), true);
   assert.equal(rejected.seenIds.includes("other-org"), true);
+});
+
+test("a domain dropped for id-collision is not requeued and the next draw is a different domain", () => {
+  const loop = Array.from({ length: 8 }, (_, index) => `loop-${index}.example`);
+  const freshDomain = "next-page.example";
+  const accepted = acceptPage(
+    freshCampaign("2026-12-05"),
+    "cities",
+    [
+      ...loop.map((domain, index) => org({ id: `loop-${index}`, domain, name: `Loop ${index}` })),
+      org({ id: "fresh-org", domain: freshDomain, name: "Next Page" }),
+    ],
+    "2026-12-05",
+  );
+  assert.equal(accepted.added, 9);
+  const collected = collectRegion(accepted.state, "cities", new Set(), 8);
+  assert.equal(collected.taken.length, 8);
+  assert.deepEqual(
+    collected.taken.map((row) => normalizeDomain(row.domain)).sort(),
+    [...loop].sort(),
+  );
+  const pending = collected.taken.map((row) => ({ orgId: row.id, domain: normalizeDomain(row.domain) }));
+  const held = holdFilingRows(collected.state, pending.map((row) => row.orgId));
+  const collision = new Set(pending.map((row) => row.domain));
+  const inMemory = new Set(collision);
+  const rejected = rejectedDomainsForFiling(
+    [...pending, { domain: "missing.example" }, { domain: "kept.example" }],
+    new Set([...inMemory, "kept.example"]),
+    collision,
+  );
+  for (const domain of collision) assert.equal(rejected.has(domain), true);
+  assert.equal(rejected.has("missing.example"), true);
+  assert.equal(rejected.has("kept.example"), false);
+  const tally = { count: 0 };
+  const settled = settleFiledRows(held, pending, new Set(), rejected, tally);
+  assert.equal(tally.count, 0);
+  for (const row of pending) {
+    assert.equal(settled.queued.find((item) => item.id === row.orgId)?.status, "dropped");
+    assert.equal(settled.seenIds.includes(row.orgId), true);
+  }
+  assert.equal(settled.queued.find((row) => normalizeDomain(row.domain) === freshDomain)?.status, "queued");
+  const next = takeQueued(settled, new Set(), 8);
+  assert.deepEqual(
+    next.taken.map((row) => normalizeDomain(row.domain)),
+    [freshDomain],
+  );
+  const again = takeQueued(next.state, new Set(), 8);
+  assert.equal(again.taken.length, 0);
 });
