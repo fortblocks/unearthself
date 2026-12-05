@@ -6,8 +6,10 @@
  * This module does not call Apollo, build an address, or send mail.
  */
 
+import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
 import { needsApolloContact } from "./apollo.ts";
 import { withOutreachLock } from "./hunter-outreach.ts";
+import { leadIsArchived } from "./lead-list.ts";
 import type { Company } from "./lead-score.ts";
 import {
   LEADS_KEY,
@@ -68,6 +70,10 @@ const ALLOWED_IDS = new Set<string>(CO21_CARD_IDS);
 
 export type RequeueSkipReason =
   | "not found"
+  | "archived"
+  | "lost"
+  | "on a country hold"
+  | "unsubscribed or opted out"
   | "has an email now"
   | "apolloCheckedOn already empty"
   | "changed since the list";
@@ -143,6 +149,28 @@ function savedEmail(company: Company) {
   return typeof company.email === "string" && company.email.trim().length > 0;
 }
 
+/** Archive review from the desk list, or the archive stamp on the card. */
+function archived(company: Company) {
+  return leadIsArchived(company) || (company.archivedOn ?? "").trim().length > 0;
+}
+
+/** A reply-watch opt-out on the card. The same event covers an unsubscribe. */
+function optedOut(company: Company) {
+  return (company.replyWatch?.events ?? []).some((event) => event.type === "opt-out");
+}
+
+/**
+ * Book states that must not be re-queued.
+ * A missing consent record is not one of them.
+ */
+function bookSkip(company: Company): RequeueSkipReason | null {
+  if (archived(company)) return "archived";
+  if (company.pipeline === "lost") return "lost";
+  if (company.holdReason === COUNTRY_HOLD_REASON || countryHoldReason(company)) return "on a country hold";
+  if (optedOut(company)) return "unsubscribed or opted out";
+  return null;
+}
+
 /** A date is safe to show. Any other stored mark is cleared the same way and is not returned. */
 function publicCheckedOn(value: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
@@ -170,10 +198,11 @@ export function classifyRequeueCard(id: string, company: Company | null): Requeu
     email: company.email ?? "",
     emailSource: company.emailSource ?? "",
   });
-  let reason: RequeueSkipReason | null = null;
-  if (hasEmail) reason = "has an email now";
-  else if (!mark) reason = "apolloCheckedOn already empty";
-  else if (company.emailMx !== false) reason = "changed since the list";
+  let reason: RequeueSkipReason | null = bookSkip(company);
+  if (!reason && hasEmail) reason = "has an email now";
+  else if (!reason && !mark) reason = "apolloCheckedOn already empty";
+  // emailMx stays the stale mail-server check. A status other than the filed watch, after that, is the same stale reason.
+  else if (!reason && (company.emailMx !== false || company.status !== "watch")) reason = "changed since the list";
   const card: RequeueCard = {
     id,
     found: true,

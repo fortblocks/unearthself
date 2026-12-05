@@ -347,7 +347,7 @@ describe("CO-21 apollo contact requeue", { concurrency: 1 }, () => {
     const cookie = await staffCookie();
     const before = JSON.stringify(await redis.get(LEADS_KEY));
     const writes = redis.writes.length;
-    for (const body of [undefined, "{}", JSON.stringify({ confirm: false, ids: ["C-806"] }), JSON.stringify({ ids: ["C-806"] }), JSON.stringify({ confirm: "true", ids: ["C-806"] })]) {
+    for (const body of [undefined, "{}", JSON.stringify({ confirm: false, ids: ["C-806"] }), JSON.stringify({ ids: ["C-806"] }), JSON.stringify({ confirm: "true", ids: ["C-806"] }), JSON.stringify({ confirm: 1, ids: ["C-806"] })]) {
       const response = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, body))));
       assert.equal(response.status, 200, body ?? "empty");
       assert.equal(response.json.wrote, false);
@@ -510,5 +510,121 @@ describe("CO-21 apollo contact requeue", { concurrency: 1 }, () => {
     assert.deepEqual(response.json, { error: "Lead book is busy", wrote: false });
     assert.equal(JSON.stringify(await redis.get(LEADS_KEY)), before);
     assert.deepEqual(logs, []);
+  });
+
+  test("GET and POST skip archived, lost, country-hold, and opt-out cards, and a card with no consent stays eligible", async () => {
+    const redis = memoryRedis();
+    setRedisClientForTests(redis as unknown as LeadsRedis);
+    const open = stamped("C-706");
+    delete open.consent;
+    await redis.set(LEADS_KEY, {
+      ...emptyBook(),
+      companies: [
+        stamped("C-779", { review: "skipped" }),
+        stamped("C-665", { archivedOn: "2026-12-01" }),
+        stamped("C-712", { pipeline: "lost" }),
+        stamped("C-714", { holdReason: "country-unconfirmed" }),
+        stamped("C-709", { place: "Berlin", city: "Elsewhere" }),
+        stamped("C-686", { replyWatch: { events: [{ type: "opt-out", at: "2026-12-01T00:00:00.000Z", messageId: "opt-1" }] } }),
+        open,
+      ],
+    });
+    const cookie = await staffCookie();
+    const expected = new Map([
+      ["C-779", "archived"],
+      ["C-665", "archived"],
+      ["C-712", "lost"],
+      ["C-714", "on a country hold"],
+      ["C-709", "on a country hold"],
+      ["C-686", "unsubscribed or opted out"],
+    ]);
+    const dry = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("GET", cookie))));
+    assert.equal(dry.status, 200);
+    assert.equal(dry.json.wrote, false);
+    assertNoSecrets(dry.text);
+    const dryCards = dry.json.cards as Array<{ id: string; result: string; reason?: string; wouldClear: boolean }>;
+    for (const [id, reason] of expected) {
+      const row = dryCards.find((card) => card.id === id);
+      assert.equal(row?.result, "skipped", id);
+      assert.equal(row?.reason, reason, id);
+      assert.equal(row?.wouldClear, false, id);
+    }
+    const consent = dryCards.find((card) => card.id === "C-706");
+    assert.equal(consent?.result, "would-clear");
+    assert.equal(consent?.wouldClear, true);
+
+    const ids = [...expected.keys(), "C-706"];
+    const posted = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, JSON.stringify({ confirm: true, ids })))));
+    assert.equal(posted.status, 200);
+    assertNoSecrets(posted.text);
+    const postedCards = posted.json.cards as Array<{ id: string; result: string; reason?: string }>;
+    for (const [id, reason] of expected) {
+      const row = postedCards.find((card) => card.id === id);
+      assert.equal(row?.result, "skipped", id);
+      assert.equal(row?.reason, reason, id);
+    }
+    assert.equal(postedCards.find((card) => card.id === "C-706")?.result, "cleared");
+    const after = await companies(redis);
+    for (const id of expected.keys()) assert.equal(after.get(id)?.apolloCheckedOn, "2026-11-01", id);
+    assert.equal(Object.hasOwn(after.get("C-706") ?? {}, "apolloCheckedOn"), false);
+    assert.equal(after.get("C-706")?.consent, undefined);
+    assert.deepEqual(logs.map((line) => JSON.parse(line).cardId), ["C-706"]);
+  });
+
+  test("a status or archive change between GET and POST is skipped on confirm", async () => {
+    const redis = memoryRedis();
+    setRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [stamped("C-806"), stamped("C-807")] });
+    const cookie = await staffCookie();
+    const dry = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("GET", cookie))));
+    const ready = (dry.json.cards as Array<{ id: string; wouldClear: boolean }>).filter((card) => card.id === "C-806" || card.id === "C-807");
+    assert.deepEqual(ready.map((card) => card.wouldClear), [true, true]);
+    const current = await redis.get<{ companies: Array<Company & { archivedOn?: string }> }>(LEADS_KEY);
+    assert.ok(current);
+    current.companies = current.companies.map((company) => {
+      if (company.id === "C-806") return { ...company, status: "stopped" as const };
+      if (company.id === "C-807") return { ...company, archivedOn: "2026-12-04" };
+      return company;
+    });
+    await redis.set(LEADS_KEY, current);
+    const posted = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, JSON.stringify({ confirm: true, ids: ["C-806", "C-807"] })))));
+    assert.equal(posted.json.wrote, false);
+    assertNoSecrets(posted.text);
+    const cards = posted.json.cards as Array<{ id: string; result: string; reason?: string }>;
+    assert.deepEqual(cards.map((card) => [card.id, card.result, card.reason]), [
+      ["C-806", "skipped", "changed since the list"],
+      ["C-807", "skipped", "archived"],
+    ]);
+    const after = await companies(redis);
+    assert.equal(after.get("C-806")?.apolloCheckedOn, "2026-11-01");
+    assert.equal(after.get("C-806")?.status, "stopped");
+    assert.equal(after.get("C-807")?.apolloCheckedOn, "2026-11-01");
+    assert.equal(after.get("C-807")?.archivedOn, "2026-12-04");
+    assert.deepEqual(logs, []);
+  });
+
+  test("a non-string id is rejected and a repeated id is cleared once", async () => {
+    const redis = memoryRedis();
+    setRedisClientForTests(redis as unknown as LeadsRedis);
+    await seed(redis);
+    const cookie = await staffCookie();
+    const before = JSON.stringify(await redis.get(LEADS_KEY));
+    const writes = redis.writes.length;
+    const rejected = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, JSON.stringify({ confirm: true, ids: [true, "C-806"] })))));
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.json.wrote, false);
+    assert.equal(rejected.json.error, "Invalid card id");
+    assertNoSecrets(rejected.text);
+    assert.equal(rejected.text.includes("C-806"), false);
+    assert.equal(JSON.stringify(await redis.get(LEADS_KEY)), before);
+    assert.deepEqual(bookMutations(redis, writes), []);
+
+    const repeated = await read(await staffContext(cookie, () => handleApolloContactRequeueRequest(request("POST", cookie, PATH, JSON.stringify({ confirm: true, ids: ["C-806", "C-806"] })))));
+    assert.equal(repeated.status, 200);
+    assert.equal(repeated.json.wrote, true);
+    assert.equal((repeated.json.totals as { cleared: number; listed: number }).listed, 1);
+    assert.equal((repeated.json.totals as { cleared: number }).cleared, 1);
+    assert.equal((repeated.json.cards as unknown[]).length, 1);
+    assert.deepEqual(logs.map((line) => JSON.parse(line).cardId), ["C-806"]);
   });
 });
