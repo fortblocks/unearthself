@@ -90,6 +90,7 @@ import { Route as QuestAdminPackRouteImport } from './routes/quest.admin.pack'
 import { Route as QuestAdminPaperRouteImport } from './routes/quest.admin.paper'
 import { Route as QuestAdminRosterRouteImport } from './routes/quest.admin.roster'
 import { Route as QuestAdminSafetyRouteImport } from './routes/quest.admin.safety'
+import { Route as ApiHunterStaffApolloContactRequeueRouteImport } from './routes/api.hunter.staff.apollo-contact-requeue'
 import { Route as ApiHunterStaffEmailMxRecheckRouteImport } from './routes/api.hunter.staff.email-mx-recheck'
 import { Route as ApiHunterStaffFooterScanRouteImport } from './routes/api.hunter.staff.footer-scan'
 import { Route as ApiHunterStaffTestCardRouteImport } from './routes/api.hunter.staff.test-card'
@@ -501,6 +502,11 @@ const QuestAdminSafetyRoute = QuestAdminSafetyRouteImport.update({
   path: '/safety',
   getParentRoute: () => QuestAdminRoute,
 } as any)
+const ApiHunterStaffApolloContactRequeueRoute = ApiHunterStaffApolloContactRequeueRouteImport.update({
+  id: '/api/hunter/staff/apollo-contact-requeue',
+  path: '/api/hunter/staff/apollo-contact-requeue',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiHunterStaffEmailMxRecheckRoute = ApiHunterStaffEmailMxRecheckRouteImport.update({
   id: '/api/hunter/staff/email-mx-recheck',
   path: '/api/hunter/staff/email-mx-recheck',
@@ -609,6 +615,7 @@ export interface FileRoutesByFullPath {
   '/quest/admin/safety': typeof QuestAdminSafetyRoute
   '/admin/minutes/': typeof AdminMinutesIndexRoute
   '/quest/admin/': typeof QuestAdminIndexRoute
+  '/api/hunter/staff/apollo-contact-requeue': typeof ApiHunterStaffApolloContactRequeueRoute
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
   '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
@@ -690,6 +697,7 @@ export interface FileRoutesByTo {
   '/quest/admin/safety': typeof QuestAdminSafetyRoute
   '/admin/minutes': typeof AdminMinutesIndexRoute
   '/quest/admin': typeof QuestAdminIndexRoute
+  '/api/hunter/staff/apollo-contact-requeue': typeof ApiHunterStaffApolloContactRequeueRoute
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
   '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
@@ -779,6 +787,7 @@ export interface FileRoutesById {
   '/quest/admin/safety': typeof QuestAdminSafetyRoute
   '/admin/minutes/': typeof AdminMinutesIndexRoute
   '/quest/admin/': typeof QuestAdminIndexRoute
+  '/api/hunter/staff/apollo-contact-requeue': typeof ApiHunterStaffApolloContactRequeueRoute
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
   '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
@@ -869,6 +878,7 @@ export interface FileRouteTypes {
     | '/quest/admin/safety'
     | '/admin/minutes/'
     | '/quest/admin/'
+    | '/api/hunter/staff/apollo-contact-requeue'
     | '/api/hunter/staff/email-mx-recheck'
     | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
@@ -950,6 +960,7 @@ export interface FileRouteTypes {
     | '/quest/admin/safety'
     | '/admin/minutes'
     | '/quest/admin'
+    | '/api/hunter/staff/apollo-contact-requeue'
     | '/api/hunter/staff/email-mx-recheck'
     | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
@@ -1038,6 +1049,7 @@ export interface FileRouteTypes {
     | '/quest/admin/safety'
     | '/admin/minutes/'
     | '/quest/admin/'
+    | '/api/hunter/staff/apollo-contact-requeue'
     | '/api/hunter/staff/email-mx-recheck'
     | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
@@ -1086,6 +1098,7 @@ export interface RootRouteChildren {
   ApiHunterReadRoute: typeof ApiHunterReadRoute
   ApiHunterReplyWatcherRoute: typeof ApiHunterReplyWatcherRoute
   ApiHunterSegmentRoute: typeof ApiHunterSegmentRoute
+  ApiHunterStaffApolloContactRequeueRoute: typeof ApiHunterStaffApolloContactRequeueRoute
   ApiHunterStaffEmailMxRecheckRoute: typeof ApiHunterStaffEmailMxRecheckRoute
   ApiHunterStaffFooterScanRoute: typeof ApiHunterStaffFooterScanRoute
   ApiHunterStaffTestCardRoute: typeof ApiHunterStaffTestCardRoute
@@ -1662,6 +1675,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof QuestAdminSafetyRouteImport
       parentRoute: typeof QuestAdminRoute
     }
+    '/api/hunter/staff/apollo-contact-requeue': {
+      id: '/api/hunter/staff/apollo-contact-requeue'
+      path: '/api/hunter/staff/apollo-contact-requeue'
+      fullPath: '/api/hunter/staff/apollo-contact-requeue'
+      preLoaderRoute: typeof ApiHunterStaffApolloContactRequeueRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/hunter/staff/email-mx-recheck': {
       id: '/api/hunter/staff/email-mx-recheck'
       path: '/api/hunter/staff/email-mx-recheck'
@@ -1884,6 +1904,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHunterReadRoute: ApiHunterReadRoute,
   ApiHunterReplyWatcherRoute: ApiHunterReplyWatcherRoute,
   ApiHunterSegmentRoute: ApiHunterSegmentRoute,
+  ApiHunterStaffApolloContactRequeueRoute: ApiHunterStaffApolloContactRequeueRoute,
   ApiHunterStaffEmailMxRecheckRoute: ApiHunterStaffEmailMxRecheckRoute,
   ApiHunterStaffFooterScanRoute: ApiHunterStaffFooterScanRoute,
   ApiHunterStaffTestCardRoute: ApiHunterStaffTestCardRoute,
