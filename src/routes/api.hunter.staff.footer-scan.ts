@@ -8,7 +8,8 @@ const MAX_BODY_BYTES = 2048;
 /**
  * Staff-only scan of saved drafts that already contain a legal footer.
  * GET is a dry run and writes nothing.
- * POST writes only when the JSON body is { "confirm": true }.
+ * GET also returns signatoryOnly: card ids Send would newly refuse for a leftover signatory.
+ * POST writes only when the JSON body is { "confirm": true }. The write response is unchanged.
  * An empty body is not confirmation. Invalid JSON is rejected and writes nothing.
  * A write removes only an exact historical footer. A near-match is listed and left as stored.
  * The Hunter cron does not call this route.
@@ -39,7 +40,10 @@ export async function handleFooterScanRequest(request: Request) {
       }
     }
   }
-  const report = await runFooterScan({ mode: staffFooterScanMode(request.method, body) });
+  const report = await runFooterScan({
+    mode: staffFooterScanMode(request.method, body),
+    listSignatoryOnly: request.method === "GET",
+  });
   return Response.json(report, { headers: NO_STORE });
 }
 

@@ -21,7 +21,7 @@ export type OutreachRfc822Input = {
   touch: number;
   to: string;
   subject: string;
-  /** Stored letter. A footer already in it is stripped, then the server footer is appended. */
+  /** Stored letter. A footer already in it is not stripped. The server footer is appended. */
   letter: string;
   unsubscribeUrl: string;
   inReplyTo?: string;

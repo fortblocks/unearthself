@@ -324,3 +324,83 @@ test("a POST larger than 2 KB is refused and writes nothing", async () => {
   assert.equal(storedBody(redis, "C-1113"), body);
   assert.equal(redis.hsets(), writes);
 });
+
+test("GET lists signatory-only card ids, and POST write stays the same shape", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const letter = noHookLetter(company("C-clean"));
+  assert.ok(letter);
+  const oldLink = unsubscribeUrl("C-old");
+  const bothLink = unsubscribeUrl("C-both");
+  assert.ok(oldLink && bothLink);
+  const signatory = `${letter.body}\n\nChristopher Mair\n+1 (403) 823 0506\nunearthself.xyz`;
+  const oldBody = `${letter.body}\n\n${unsubscribeBlock(oldLink)}`;
+  const bothBody = `${letter.body}\n\n${unsubscribeBlock(bothLink)}`;
+  await redis.hset(HUNTER_OUTREACH_KEY, {
+    "C-clean": JSON.stringify({ cardId: "C-clean", touches: 0, events: [], drafts: { "1": { subject: "A short note", body: letter.body } } }),
+    "C-sign": JSON.stringify({ cardId: "C-sign", touches: 0, events: [], drafts: { "1": { subject: "A short note", body: signatory } } }),
+    "C-old": JSON.stringify({ cardId: "C-old", touches: 0, events: [], drafts: { "1": { subject: "A short note", body: oldBody } } }),
+    "C-both": JSON.stringify({
+      cardId: "C-both",
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: "A short note", body: bothBody, editedBody: signatory } },
+    }),
+  });
+  const cookie = await staffCookie();
+  const got = await withStaff(cookie, () =>
+    handleFooterScanRequest(new Request("https://www.unearthself.xyz/api/hunter/staff/footer-scan", { headers: { cookie: `us_desk=${cookie}` } })),
+  );
+  assert.equal(got.status, 200);
+  const dry = (await got.json()) as {
+    mode: string;
+    wrote: boolean;
+    signatoryOnly?: { count: number; cardIds: string[] };
+    matches: Array<{ cardId: string }>;
+  };
+  assert.equal(dry.mode, "dry-run");
+  assert.equal(dry.wrote, false);
+  assert.deepEqual(dry.signatoryOnly, { count: 2, cardIds: ["C-both", "C-sign"] });
+  assert.equal(JSON.stringify(dry.signatoryOnly).includes("Christopher"), false);
+  assert.equal(JSON.stringify(dry.signatoryOnly).includes("823"), false);
+  assert.equal(dry.matches.some((item) => item.cardId === "C-old"), true);
+  assert.equal(dry.matches.some((item) => item.cardId === "C-sign"), false);
+  assert.equal(storedBody(redis, "C-sign"), signatory);
+  assert.equal(storedBody(redis, "C-old"), oldBody);
+
+  const posted = await withStaff(cookie, () =>
+    handleFooterScanRequest(
+      new Request("https://www.unearthself.xyz/api/hunter/staff/footer-scan", {
+        method: "POST",
+        headers: { cookie: `us_desk=${cookie}`, "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      }),
+    ),
+  );
+  assert.equal(posted.status, 200);
+  const raw = await posted.text();
+  assert.equal(raw.includes("signatoryOnly"), false);
+  const report = JSON.parse(raw) as { mode: string; wrote: boolean; applied: number; matches: unknown[]; skippedChanged: number };
+  assert.deepEqual(Object.keys(report), ["mode", "wrote", "matches", "applied", "skippedChanged"]);
+  assert.equal(report.mode, "write");
+  assert.equal(report.wrote, true);
+  assert.equal(report.applied, 2);
+  assert.equal(storedBody(redis, "C-sign"), signatory);
+  assert.equal(storedBody(redis, "C-old"), letter.body);
+  const both = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.["C-both"] ?? "{}") as {
+    drafts?: { "1"?: { body?: string; editedBody?: string } };
+  };
+  assert.equal(both.drafts?.["1"]?.body, letter.body);
+  assert.equal(both.drafts?.["1"]?.editedBody, signatory);
+
+  const empty = await withStaff(cookie, () =>
+    handleFooterScanRequest(
+      new Request("https://www.unearthself.xyz/api/hunter/staff/footer-scan", { method: "POST", headers: { cookie: `us_desk=${cookie}` } }),
+    ),
+  );
+  const emptyText = await empty.text();
+  assert.equal(emptyText.includes("signatoryOnly"), false);
+  const emptyReport = JSON.parse(emptyText) as { mode: string };
+  assert.equal(emptyReport.mode, "dry-run");
+  assert.deepEqual(Object.keys(JSON.parse(emptyText)), ["mode", "wrote", "matches", "applied", "skippedChanged"]);
+});
