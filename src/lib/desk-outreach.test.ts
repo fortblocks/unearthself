@@ -166,6 +166,8 @@ function company(partial: Partial<Company> & { id: string }): Company {
             checkedOn: "2026-12-01",
             noUnsolicitedStatement: "yes",
             roleFit: "People Lead books team offsites.",
+            recordedAt: "2026-12-02T15:00:00.000Z",
+            writer: "desk@unearthself.xyz",
           },
   };
 }

@@ -429,3 +429,100 @@ test("a new card saved from the desk validates consent and stamps the server clo
     useRedisClientForTests(null);
   }
 });
+
+const canadaLegal = {
+  country: "Canada" as const,
+  emailSource: "Apollo",
+  checkedOn: "2026-12-01",
+  noUnsolicitedStatement: "yes" as const,
+  roleFit: "People Lead books team offsites.",
+};
+const placed = { place: "Calgary, Alberta, Canada", city: "Calgary" as const };
+
+function pending(id: string, quote: string) {
+  return {
+    id,
+    sourceUrl: "https://northwind.example/team",
+    quote,
+    checkedOn: "2026-12-01",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "archer" as const,
+    narrows: false,
+  };
+}
+
+test("M1b a new card drops client history, a client stamp, and a client pending list", () => {
+  useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+  try {
+    const forged = {
+      ...canadaLegal,
+      recordedAt: "1999-01-01T00:00:00.000Z",
+      writer: "client",
+      history: [{ country: "United States" as const, state: "Ohio" }],
+    };
+    const merged = mergeSavedCompanies(
+      [],
+      [card("ada", "ada.example", { ...placed, consent: forged, consentPendingReview: [pending("forged", "client quote")] })],
+      [],
+      { consentWriter: "desk@unearthself.xyz" },
+    );
+    const stored = merged.companies[0];
+    assert.equal(stored?.consent?.recordedAt, "2026-12-04T18:00:00.000Z");
+    assert.equal(stored?.consent?.writer, "desk@unearthself.xyz");
+    assert.equal(stored?.consent?.history, undefined);
+    assert.equal(stored?.consentPendingReview, undefined);
+    const bare = mergeSavedCompanies(
+      [],
+      [card("bare", "bare.example", { consentPendingReview: [pending("forged", "client quote")] })],
+      [],
+    );
+    assert.equal(bare.companies[0]?.consent, undefined);
+    assert.equal(bare.companies[0]?.consentPendingReview, undefined);
+  } finally {
+    useConsentClockForTests(null);
+  }
+});
+
+test("M3c an existing card with no consent does not take an incoming consent record", () => {
+  const current = card("ada", "ada.example", { ...placed, buyerTitle: "Director" });
+  const incoming = card("ada", "ada.example", { ...placed, buyerTitle: "People Lead", consent: { ...canadaLegal } });
+  const merged = mergeSavedCompanies([current], [incoming], []);
+  const stored = merged.companies[0];
+  assert.equal(stored?.buyerTitle, "People Lead");
+  assert.equal(stored?.consent, undefined);
+});
+
+test("M8 an existing card keeps its consent and its pending list when the incoming card replaces both", () => {
+  const storedPending = [pending("real", "the page"), pending("second", "another page")];
+  const storedConsent = { ...canadaLegal, recordedAt: "2026-12-02T15:00:00.000Z", writer: "desk@unearthself.xyz" };
+  const current = card("ada", "ada.example", { ...placed, consent: storedConsent, consentPendingReview: storedPending });
+  const incoming = card("ada", "ada.example", {
+    ...placed,
+    buyerTitle: "People Lead",
+    consent: { ...canadaLegal, roleFit: "A different line.", recordedAt: "2099-01-01T00:00:00.000Z", writer: "client" },
+    consentPendingReview: [pending("forged", "not the page")],
+  });
+  const merged = mergeSavedCompanies([current], [incoming], []);
+  const stored = merged.companies[0];
+  assert.equal(stored?.buyerTitle, "People Lead");
+  assert.deepEqual(stored?.consent, storedConsent);
+  assert.deepEqual(stored?.consentPendingReview, storedPending);
+});
+
+test("M11 an empty stored pending list drops an incoming one, and a stored list is not shortened", () => {
+  const incomingPending = [pending("forged", "client quote")];
+  const emptyStored = mergeSavedCompanies(
+    [card("ada", "ada.example", placed)],
+    [card("ada", "ada.example", { ...placed, consentPendingReview: incomingPending })],
+    [],
+  );
+  assert.equal(emptyStored.companies[0]?.consentPendingReview, undefined);
+  const storedPending = [pending("real", "the page"), pending("second", "another page")];
+  const kept = mergeSavedCompanies(
+    [card("ada", "ada.example", { ...placed, consentPendingReview: storedPending })],
+    [card("ada", "ada.example", { ...placed, consentPendingReview: [] })],
+    [],
+  );
+  assert.equal(kept.companies[0]?.consentPendingReview?.length, 2);
+  assert.equal(kept.companies[0]?.consentPendingReview?.[0]?.id, "real");
+});

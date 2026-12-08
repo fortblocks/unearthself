@@ -188,6 +188,8 @@ function company(partial: Partial<Company> & { id: string }): Company {
             checkedOn: "2026-12-01",
             noUnsolicitedStatement: "yes",
             roleFit: "People Lead books team offsites.",
+            recordedAt: "2026-12-02T15:00:00.000Z",
+            writer: "desk@unearthself.xyz",
           },
   };
 }
@@ -1182,6 +1184,8 @@ describe("human outreach send", { concurrency: 1 }, () => {
         checkedOn: "2026-12-01",
         noUnsolicitedStatement: "yes",
         roleFit: "People Lead books team offsites.",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
       },
     });
     await seed(redis, apolloCard, passingLetter(apolloCard).body, passingLetter(apolloCard).subject);
@@ -1197,6 +1201,8 @@ describe("human outreach send", { concurrency: 1 }, () => {
         checkedOn: "2026-12-01",
         noUnsolicitedStatement: "yes",
         roleFit: "People Lead books team offsites.",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
       },
     });
     await seed(redis, urlCard, passingLetter(urlCard).body, passingLetter(urlCard).subject);
@@ -1258,7 +1264,12 @@ describe("human outreach send", { concurrency: 1 }, () => {
       id: "us-ready",
       place: "Denver, Colorado, United States",
       city: "Elsewhere",
-      consent: { country: "United States", state: "Colorado" },
+      consent: {
+        country: "United States",
+        state: "Colorado",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
+      },
     });
     await seed(redis, united, passingLetter(united).body, passingLetter(united).subject);
     const usSent = await sendReady(redis, united, mail);

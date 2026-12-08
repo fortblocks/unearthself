@@ -5,6 +5,7 @@
 
 import { createElement, type ReactNode } from "react";
 import {
+  CONSENT_LEGACY_UNSTAMPED,
   consentDesk,
   consentSendRefusal,
   consentSendingHeld,
@@ -95,6 +96,7 @@ function consentGapFields(card: ConsentFields) {
   if (missing.length) return missing;
   const refusal = consentSendRefusal(card);
   if (refusal === "") return [];
+  if (refusal === CONSENT_LEGACY_UNSTAMPED) return [refusal];
   const statement = lines.find((line) => line.label === "noUnsolicitedStatement");
   return statement ? [statement.text] : [refusal];
 }
@@ -165,6 +167,38 @@ export function decideBulkSendClick(snapshotIds: readonly string[], cards: reado
     return { send: false, split: { ...split, n, k, passIds: [], line: BULK_NOTHING_LINE, nothingToSend: true } };
   }
   return { send: false, split: { ...split, n, k, line: bulkLeftOutLine(k, n), nothingToSend: false } };
+}
+
+/** Send All's confirm opens only when sending is not held. The other checks stay. */
+export function openLeadBulkConfirm(input: {
+  held: boolean;
+  selectionLocked: boolean;
+  googleConnected: boolean;
+  cards: readonly BulkCard[];
+  selected: ReadonlySet<string>;
+}): { opened: false } | { opened: true; split: BulkConsentSplit } {
+  if (input.held) return { opened: false };
+  if (input.selectionLocked || !input.googleConnected) return { opened: false };
+  const split = bulkConfirmSelection(input.cards, input.selected);
+  if (split.n === 0) return { opened: false };
+  return { opened: true, split };
+}
+
+/** Send these does nothing while sending is held. A changed snapshot revises the confirm instead of sending. */
+export function confirmLeadBulkSend(input: {
+  held: boolean;
+  sending: boolean;
+  items: readonly { id: string }[] | null;
+  cards: readonly BulkCard[];
+}): { kind: "blocked" } | { kind: "revise"; split: BulkConsentSplit } | { kind: "send"; ids: string[] } {
+  if (input.held) return { kind: "blocked" };
+  if (!input.items || input.sending) return { kind: "blocked" };
+  const decision = decideBulkSendClick(
+    input.items.map((item) => item.id),
+    input.cards,
+  );
+  if (!decision.send) return { kind: "revise", split: decision.split };
+  return { kind: "send", ids: decision.ids };
 }
 
 export function bulkSendableIds(cards: readonly BulkCard[]) {
@@ -319,7 +353,9 @@ export function LeadBulkBar({
           className: sendDisabled ? buttonDisabledClass : buttonClass,
           disabled: sendDisabled,
           "aria-disabled": sendDisabled ? "true" : "false",
-          ...(selectionHeld ? { "aria-describedby": "send-all-hold" } : {}),
+          ...(selectionHeld
+            ? { "aria-describedby": "send-all-hold", "aria-label": `${SEND_ALL_HELD_LABEL}. ${sendAllLabel(selectedCount)}` }
+            : {}),
           title,
           onClick: selectionHeld ? undefined : onOpenConfirm,
         },

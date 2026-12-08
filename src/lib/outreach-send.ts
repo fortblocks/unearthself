@@ -5,7 +5,7 @@
  * HUMAN_SEND_MODE is live. A checked letter can go to the address on the card.
  * Switch back by setting HUMAN_SEND_MODE to "test-only" (only chris@unearthself.xyz) or "off" (no send).
  * The send-halt key unearth:hunter:send-halt:v1 also stops sends. An operator sets that Redis key. There is no button.
- * OUTREACH_SEND_ENABLED stays false and does not govern human sends.
+ * OUTREACH_SEND_ENABLED is true. A human send still passes every gate in assessOutreachSend.
  * This file never calls a mail host.
  */
 

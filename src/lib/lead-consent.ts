@@ -308,8 +308,12 @@ function consentRefusal(view: Pick<ConsentDesk, "country" | "lines">, company: C
     const statement = company.consent?.country === "Canada" ? company.consent.noUnsolicitedStatement : "";
     if (statement !== "yes") return CONSENT_UNSOLICITED;
   }
+  if (company.consent && (!company.consent.recordedAt || !company.consent.writer)) return CONSENT_LEGACY_UNSTAMPED;
   return "";
 }
+
+/** A stored record with legal fields but no server stamp. Send All and Send count it as blocked. */
+export const CONSENT_LEGACY_UNSTAMPED = "consent needs a staff re-check";
 
 export function consentSendRefusal(company: ConsentCard): string {
   return consentRefusal(consentView(company), company);
