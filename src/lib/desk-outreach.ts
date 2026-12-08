@@ -5,7 +5,7 @@
  */
 
 import { edmontonClock } from "./chris-gmail-desk.ts";
-import { CONSENT_CONFLICT_OPEN, consentConflictsForSend, openConflicts } from "./consent-conflict.ts";
+import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED, consentConflictsForSend, openConflicts } from "./consent-conflict.ts";
 import { getChrisGmailSender } from "./google-gmail-sender.ts";
 import { verifyGoogleCsrf } from "./google-oauth.ts";
 import { readOutreachRecord } from "./hunter-outreach.ts";
@@ -205,7 +205,9 @@ function bulkItem(
 export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfToken: string }): Promise<DeskBulkResult> {
   const ids = uniqueCardIds(input.cardIds);
   const finish = (reason: string, results: DeskBulkItem[]): DeskBulkResult => {
-    const blocked = results.filter((item) => item.reason === CONSENT_CONFLICT_OPEN);
+    const blocked = results.filter(
+      (item) => item.reason === CONSENT_CONFLICT_OPEN || item.reason === CONSENT_LEGACY_UNSTAMPED,
+    );
     return {
       ok: results.some((item) => item.ok),
       stopped: BULK_STOP.has(reason),

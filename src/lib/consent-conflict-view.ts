@@ -106,6 +106,15 @@ function FindingRows({ conflict, company }: { conflict: ConsentConflict; company
   );
 }
 
+/** Shown instead of a Yes/No opt-out row when the human record is the do-not-contact list. */
+export const OPT_OUT_DNC_LINE = "Opt-out on file (DNC). Archer's finding does not check opt-out.";
+
+/** The skip line above the list. One card is singular. */
+export function skippedConsentCardsLine(count: number, names: readonly string[]): string {
+  const noun = count === 1 ? "card" : "cards";
+  return `${count} ${noun} skipped: ${names.join(", ")}. Resolve the consent conflict on each card, then send again.`;
+}
+
 function comparisonTable(company: Company, conflict: ConsentConflict) {
   const human = conflict.human ?? consentFacts(company.consent, false);
   const finding = conflict.finding;
@@ -129,19 +138,34 @@ function comparisonTable(company: Company, conflict: ConsentConflict) {
     createElement(
       "tbody",
       null,
-      ...keys.map((key) =>
-        createElement(
+      ...keys.map((key) => {
+        const dncOptOut = key === "optOut" && human.optOut === true;
+        return createElement(
           "tr",
           { key, className: "bg-ember/10", "data-conflict-differs": key },
           createElement("th", { className: "border border-shale px-2 py-1 text-left font-semibold" }, CONSENT_FACT_LABELS[key]),
-          createElement("td", { className: "border border-shale px-2 py-1" }, factText(human, key)),
-          createElement(
-            "td",
-            { className: "border border-shale px-2 py-1", "data-conflict-finding-value": key },
-            finding ? factText(finding, key) : "Differs",
-          ),
-        ),
-      ),
+          ...(dncOptOut
+            ? [
+                createElement(
+                  "td",
+                  {
+                    colSpan: 2,
+                    className: "border border-shale px-2 py-1",
+                    "data-conflict-opt-out": "dnc",
+                  },
+                  OPT_OUT_DNC_LINE,
+                ),
+              ]
+            : [
+                createElement("td", { className: "border border-shale px-2 py-1" }, factText(human, key)),
+                createElement(
+                  "td",
+                  { className: "border border-shale px-2 py-1", "data-conflict-finding-value": key },
+                  finding ? factText(finding, key) : "Differs",
+                ),
+              ]),
+        );
+      }),
     ),
   );
 }
@@ -315,7 +339,7 @@ export function ConsentConflictPanel({
       createElement(
         "p",
         { className: "text-sm font-semibold text-coal" },
-        `${company.org}: Sending blocked: consent conflict`,
+        `${company.org}: Send blocked: consent conflict`,
       ),
       createElement(
         "p",
@@ -329,7 +353,7 @@ export function ConsentConflictPanel({
     createElement(
       "p",
       { className: "text-sm font-semibold text-coal" },
-      `${company.org}: Sending blocked: consent conflict`,
+      `${company.org}: Send blocked: consent conflict`,
     ),
     createElement(
       "p",

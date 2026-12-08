@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { consentDesk, consentSendRefusal, readConsentWrite } from "./lead-consent.ts";
+import { CONSENT_LEGACY_UNSTAMPED, consentDesk, consentFindingNarrows, consentSendRefusal, readConsentWrite } from "./lead-consent.ts";
 import { edmontonToday } from "./lead-score.ts";
 
 const canadaCard = { place: "Calgary, Alberta, Canada", city: "Calgary" };
@@ -11,9 +11,10 @@ const checked = {
   noUnsolicitedStatement: "yes" as const,
   roleFit,
 };
+const stamp = { recordedAt: "2026-12-02T15:00:00.000Z", writer: "desk@unearthself.xyz" };
 
 test("an Apollo email source passes and the desk line is exact", () => {
-  const card = { ...canadaCard, consent: { ...checked, emailSource: "Apollo" } };
+  const card = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", ...stamp } };
   assert.equal(consentSendRefusal(card), "");
   const line = consentDesk(card).lines.find((item) => item.label === "emailSource");
   assert.equal(line?.missing, false);
@@ -31,7 +32,7 @@ test("an Apollo email source passes and the desk line is exact", () => {
 });
 
 test("an https email source passes and the desk line is the link", () => {
-  const card = { ...canadaCard, consent: { ...checked, emailSource: "https://northwind.example/team" } };
+  const card = { ...canadaCard, consent: { ...checked, emailSource: "https://northwind.example/team", ...stamp } };
   assert.equal(consentSendRefusal(card), "");
   const line = consentDesk(card).lines.find((item) => item.label === "emailSource");
   assert.equal(line?.href, "https://northwind.example/team");
@@ -72,7 +73,7 @@ test("a bad email source is refused", () => {
 test("a legacy publishedEmailUrl is read as the email source", () => {
   const card = {
     ...canadaCard,
-    consent: { ...checked, publishedEmailUrl: "https://northwind.example/team" },
+    consent: { ...checked, publishedEmailUrl: "https://northwind.example/team", ...stamp },
   };
   assert.equal(consentSendRefusal(card), "");
   const line = consentDesk(card).lines.find((item) => item.label === "emailSource");
@@ -111,7 +112,7 @@ test("a United States card still requires a state and ignores the Canadian sourc
   const place = { place: "Denver, Colorado, United States", city: "Elsewhere" };
   assert.equal(consentSendRefusal(place), "Missing: state");
   assert.equal(consentDesk(place).lines[0]?.text, "Missing: state");
-  const ready = { ...place, consent: { country: "United States" as const, state: "Colorado" } };
+  const ready = { ...place, consent: { country: "United States" as const, state: "Colorado", ...stamp } };
   assert.equal(consentSendRefusal(ready), "");
   assert.equal(consentDesk(ready).lines[0]?.text, "State: Colorado");
   const written = readConsentWrite(place, { country: "United States", state: "co" });
@@ -120,6 +121,46 @@ test("a United States card still requires a state and ignores the Canadian sourc
   const canadianShape = readConsentWrite(place, { ...checked, emailSource: "Apollo" });
   assert.equal(canadianShape.ok, false);
   if (!canadianShape.ok) assert.equal(canadianShape.field, "country");
+});
+
+test("a legacy unstamped card is refused even when the legal fields are complete", () => {
+  const canada = { ...canadaCard, consent: { ...checked, emailSource: "Apollo" } };
+  assert.equal(consentSendRefusal(canada), CONSENT_LEGACY_UNSTAMPED);
+  assert.equal(consentDesk(canada).recorded, true);
+  assert.equal(consentDesk(canada).complete, false);
+  const writerOnly = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", writer: "desk@unearthself.xyz" } };
+  assert.equal(consentSendRefusal(writerOnly), CONSENT_LEGACY_UNSTAMPED);
+  const timeOnly = { ...canadaCard, consent: { ...checked, emailSource: "Apollo", recordedAt: stamp.recordedAt } };
+  assert.equal(consentSendRefusal(timeOnly), CONSENT_LEGACY_UNSTAMPED);
+  const united = { place: "Denver, Colorado, United States", city: "Elsewhere", consent: { country: "United States" as const, state: "Colorado" } };
+  assert.equal(consentSendRefusal(united), CONSENT_LEGACY_UNSTAMPED);
+  const none = consentDesk(canadaCard);
+  assert.equal(none.recorded, false);
+  assert.equal(none.complete, false);
+  const full = consentDesk({ ...canadaCard, consent: { ...checked, emailSource: "Apollo", ...stamp } });
+  assert.equal(full.recorded, true);
+  assert.equal(full.complete, true);
+});
+
+test("narrows is true for a no-unsolicited statement, an unpublished source, or an opt-out, and false otherwise", () => {
+  const finding = {
+    country: "Canada" as const,
+    emailSource: "https://northwind.example/team",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes" as const,
+    roleFit,
+  };
+  const prior = "https://northwind.example/team";
+  assert.equal(consentFindingNarrows({ finding, priorEmailSource: prior }), false);
+  assert.equal(
+    consentFindingNarrows({ finding: { ...finding, noUnsolicitedStatement: "no" }, priorEmailSource: prior }),
+    true,
+  );
+  assert.equal(consentFindingNarrows({ finding, noUnsolicitedNotice: false, priorEmailSource: prior }), true);
+  assert.equal(consentFindingNarrows({ finding, cardFlags: ["No unsolicited email"], priorEmailSource: prior }), true);
+  assert.equal(consentFindingNarrows({ finding, priorEmailSource: "https://other.example/team" }), true);
+  assert.equal(consentFindingNarrows({ finding, priorEmailSource: prior, optedOut: true }), true);
+  assert.equal(consentFindingNarrows({ finding, priorEmailSource: "Apollo", optedOut: false }), false);
 });
 
 test("an unknown country and any other country are refused", () => {

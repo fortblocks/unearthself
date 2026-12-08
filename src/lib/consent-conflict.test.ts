@@ -6,19 +6,29 @@ import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  appendConfirmation,
+  appendConflict,
   conflictFromFinding,
   conflictStatus,
   consentFacts,
   consentHashPayload,
   consentMigrationWriteRefused,
   consentRecordHash,
+  CONSENT_REASON_MAX,
   differingConsentFields,
+  legacyUnstamped,
+  readConsentConflicts,
   scanConsentMigration,
   sendBlockedByConflict,
 } from "./consent-conflict.ts";
-import { ConsentConflictPanel, deskDate } from "./consent-conflict-view.ts";
+import { ConsentConflictPanel, deskDate, OPT_OUT_DNC_LINE, skippedConsentCardsLine } from "./consent-conflict-view.ts";
 import { resolveLeadConsentConflict } from "./lead-consent-desk-server.ts";
-import { resolveConsentConflictRecord } from "./lead-consent-write.ts";
+import {
+  CONSENT_STAFF_RECORD,
+  resolveConsentConflictRecord,
+  useConsentClockForTests,
+  writeStampedCardConsent,
+} from "./lead-consent-write.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import type { Company, LeadConsent } from "./lead-score.ts";
 import { evalBookScript, redisLockStore } from "./redis-fake.ts";
@@ -109,6 +119,7 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
   const previous = process.env.STAFF_SESSION_SECRET;
   afterEach(() => {
     useRedisClientForTests(null);
+    useConsentClockForTests(null);
     if (previous == null) delete process.env.STAFF_SESSION_SECRET;
     else process.env.STAFF_SESSION_SECRET = previous;
   });
@@ -230,6 +241,7 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
       writer: STAFF_EMAIL,
     });
     assert.equal(again.ok, false);
+    assert.equal(again.ok ? "" : again.error, "Already resolved.");
     const still = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     assert.equal(still?.companies[0]?.consentConflicts?.[0]?.events.length, 1);
     assert.equal(still?.companies[0]?.consent?.history, undefined);
@@ -309,7 +321,7 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
       consentConflicts: [conflict(["emailSource"], false)],
     };
     const html = renderToStaticMarkup(createElement(ConsentConflictPanel, { company, onResolved: () => undefined }));
-    assert.match(html, /Northwind: Sending blocked: consent conflict/);
+    assert.match(html, /Northwind: Send blocked: consent conflict/);
     assert.match(html, /Sending is blocked because the human record and the Archer finding disagree/);
     assert.match(html, /Human record/);
     assert.match(html, /Archer finding/);
@@ -459,6 +471,191 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
     assert.deepEqual(opened.conflict?.fields, ["optOut"]);
     assert.equal(opened.conflict?.human?.optOut, true);
     assert.equal(opened.conflict?.finding?.optOut, false);
+  });
+
+  test("N8 an unknown resolution is refused", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [{ ...card(human), consentConflicts: [conflict(["emailSource"], false)] }] });
+    const unknown = await resolveConsentConflictRecord({
+      cardId: "ada",
+      conflictId: "c1",
+      resolution: "force",
+      reason: "Because.",
+      writer: STAFF_EMAIL,
+    });
+    assert.deepEqual(unknown, { ok: false, error: "Unknown resolution." });
+    const stored = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(stored?.companies[0]?.consentConflicts?.[0]?.events.length, 0);
+    assert.deepEqual(stored?.companies[0]?.consent, human);
+  });
+
+  test("append keeps the earlier conflict and the earlier confirmation", () => {
+    const first = conflict(["emailSource"], false);
+    const second = { ...conflict(["state"], true), id: "c2" };
+    const conflicts = appendConflict({ ...card(human), consentConflicts: [first] }, second);
+    assert.equal(conflicts.length, 2);
+    assert.equal(conflicts[0]?.id, "c1");
+    assert.equal(conflicts[1]?.id, "c2");
+    const earlier = {
+      id: "k1",
+      cardId: "ada",
+      at: "2026-12-04T18:00:00.000Z",
+      findingId: "p0",
+      humanRecordedAt: human.recordedAt ?? "",
+      humanHash: consentRecordHash(human),
+    };
+    const later = { ...earlier, id: "k2", findingId: "p9" };
+    const confirmations = appendConfirmation({ ...card(human), consentConfirmations: [earlier] }, later);
+    assert.equal(confirmations.length, 2);
+    assert.equal(confirmations[0]?.id, "k1");
+    assert.equal(confirmations[1]?.id, "k2");
+  });
+
+  test("a blank reason and an unknown resolution do not resolve a conflict", () => {
+    const staff = { resolvedBy: STAFF_EMAIL, resolvedAt: "2026-12-04T18:00:00.000Z" };
+    assert.equal(conflictStatus({ events: [{ ...staff, resolution: "keep human record", reason: "   " }] }), "open");
+    assert.equal(conflictStatus({ events: [{ ...staff, resolution: "force", reason: "Because." }] }), "open");
+    assert.equal(conflictStatus({ events: [{ ...staff, resolution: "keep human record", reason: "Because." }] }), "resolved");
+  });
+
+  test("a conflict list that is not an array fails closed at the read", () => {
+    assert.throws(() => readConsentConflicts({ consentConflicts: "x" }), /unreadable/);
+    assert.equal(sendBlockedByConflict({ consentConflicts: { length: 1 } }), true);
+    assert.deepEqual(readConsentConflicts({}), []);
+    assert.deepEqual(readConsentConflicts({ consentConflicts: undefined }), []);
+  });
+
+  test("legacy unstamped is each missing half, and a full stamp is not legacy", () => {
+    const { recordedAt, writer, ...fields } = human;
+    assert.equal(legacyUnstamped(undefined), false);
+    assert.equal(legacyUnstamped({ ...fields, writer }), true);
+    assert.equal(legacyUnstamped({ ...fields, recordedAt }), true);
+    assert.equal(legacyUnstamped({ ...fields, recordedAt: "", writer }), true);
+    assert.equal(legacyUnstamped({ ...fields, recordedAt, writer: "" }), true);
+    assert.equal(legacyUnstamped(human), false);
+  });
+
+  test("a reason longer than 500 characters is refused and 500 is kept", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [{ ...card(human), consentConflicts: [conflict(["emailSource"], false)] }] });
+    const tooLong = await resolveConsentConflictRecord({
+      cardId: "ada",
+      conflictId: "c1",
+      resolution: "keep human record",
+      reason: "a".repeat(CONSENT_REASON_MAX + 1),
+      writer: STAFF_EMAIL,
+    });
+    assert.deepEqual(tooLong, { ok: false, error: "Reason is too long." });
+    const capped = "b".repeat(CONSENT_REASON_MAX);
+    const kept = await resolveConsentConflictRecord({
+      cardId: "ada",
+      conflictId: "c1",
+      resolution: "keep human record",
+      reason: capped,
+      writer: STAFF_EMAIL,
+    });
+    assert.equal(kept.ok, true);
+    const stored = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(stored?.companies[0]?.consentConflicts?.[0]?.events[0]?.reason, capped);
+  });
+
+  test("repeating an unresolved identical finding does not open another conflict or pending entry", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card(human)] });
+    const finding = { ...human, emailSource: "https://other.example/team" };
+    const write = () =>
+      writeStampedCardConsent({
+        cardId: "ada",
+        writer: "archer",
+        expectedRecordedAt: null,
+        consentFor: () => ({ ok: true, consent: finding }),
+        pendingReview: {
+          sourceUrl: "https://other.example/team",
+          quote: "The same sentence.",
+          checkedOn: "2026-12-04",
+          narrows: true,
+        },
+        conflict: { findingOptedOut: false, humanOptedOut: false, narrows: true },
+      });
+    const first = await write();
+    assert.equal(first.ok, false);
+    assert.equal("reason" in first ? first.reason : "", CONSENT_STAFF_RECORD);
+    const opened = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const openedCard = opened?.companies[0];
+    assert.equal(openedCard?.consentConflicts?.length, 1);
+    assert.equal(openedCard?.consentPendingReview?.length, 1);
+    const openId = openedCard?.consentConflicts?.[0]?.id;
+    const second = await write();
+    assert.equal(second.ok, false);
+    const stored = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const saved = stored?.companies[0];
+    assert.equal(saved?.consentConflicts?.length, 1);
+    assert.equal(saved?.consentConflicts?.[0]?.id, openId);
+    assert.equal(saved?.consentPendingReview?.length, 1);
+    assert.deepEqual(saved?.consent, human);
+    const changed = conflictFromFinding(
+      saved ?? card(human),
+      {
+        findingId: "other",
+        finding,
+        findingOptedOut: false,
+        humanOptedOut: false,
+        narrows: true,
+        sourceUrl: "https://other.example/team",
+        quote: "A different sentence.",
+      },
+      "2026-12-05T18:00:00.000Z",
+    );
+    assert.equal(changed.duplicateOpen, undefined);
+    assert.ok(changed.conflict);
+    useConsentClockForTests(null);
+  });
+
+  test("an opt-out conflict on a DNC card does not read as a dispute over the opt-out", () => {
+    const facts = consentFacts(human, true);
+    const finding = consentFacts(human, false);
+    const company = {
+      ...card(human),
+      consentPendingReview: [
+        {
+          id: "p-dnc",
+          sourceUrl: "https://northwind.example/team",
+          quote: "Still listed.",
+          checkedOn: "2026-12-04",
+          recordedAt: "2026-12-04T18:00:00.000Z",
+          writer: "archer" as const,
+          narrows: false,
+        },
+      ],
+      consentConflicts: [
+        {
+          ...conflict(["optOut"], false),
+          id: "c-dnc",
+          findingId: "p-dnc",
+          fields: ["optOut"],
+          human: facts,
+          finding,
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(ConsentConflictPanel, { company, onResolved: () => undefined }));
+    assert.match(html, /Northwind: Send blocked: consent conflict/);
+    assert.equal(OPT_OUT_DNC_LINE, "Opt-out on file (DNC). Archer's finding does not check opt-out.");
+    assert.match(html, /Opt-out on file \(DNC\)\. Archer(?:'|&#x27;)s finding does not check opt-out\./);
+    assert.equal(html.includes(">Yes<"), false);
+    assert.equal(html.includes(">No<"), false);
+    assert.equal(
+      skippedConsentCardsLine(1, ["Northwind"]),
+      "1 card skipped: Northwind. Resolve the consent conflict on each card, then send again.",
+    );
+    assert.equal(
+      skippedConsentCardsLine(2, ["Northwind", "Range"]),
+      "2 cards skipped: Northwind, Range. Resolve the consent conflict on each card, then send again.",
+    );
   });
 
   test("the migration runner only prints the dry-run counts", () => {

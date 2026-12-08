@@ -19,7 +19,7 @@ import {
 } from "./google-oauth.ts";
 import { HUMAN_SEND_HALT_KEY, HUMAN_SEND_LOG_KEY, HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { dncField, makeDncEntry } from "./hunter-phase.ts";
-import { CONSENT_CONFLICT_OPEN } from "./consent-conflict.ts";
+import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED } from "./consent-conflict.ts";
 import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
@@ -874,5 +874,36 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     const gmail = readFileSync(new URL("./desk-gmail.ts", import.meta.url), "utf8");
     assert.match(gmail, /runSendDeskOutreach\(/);
     assert.match(gmail, /runSendDeskOutreachAll\(/);
+  });
+
+  test("Send All counts a legacy unstamped refusal in the blocked ids", async () => {
+    useConsentSendingHeldForTests(null);
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [legacy, held] = await readyCards(redis, [
+      { id: "legacy-card", org: "Legacy Co" },
+      { id: "held-card", org: "Held Co" },
+    ]);
+    assert.ok(legacy?.consent && held);
+    const unstamped = { ...legacy.consent };
+    delete unstamped.recordedAt;
+    delete unstamped.writer;
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, {
+      ...(book ?? { companies: [] }),
+      companies: (book?.companies ?? []).map((item) => (item.id === legacy.id ? { ...item, consent: unstamped } : item)),
+    });
+    const bulk = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [legacy.id, held.id], csrfToken: issued.token }),
+    );
+    assert.equal(bulk.blockedCount, 1);
+    assert.deepEqual(bulk.blockedIds, [legacy.id]);
+    assert.equal(bulk.results.find((item) => item.cardId === legacy.id)?.reason, CONSENT_LEGACY_UNSTAMPED);
+    assert.equal(bulk.results.find((item) => item.cardId === held.id)?.reason, CONSENT_SENDING_HELD_REASON);
+    assert.equal(gmailPosts.length, 0);
   });
 });

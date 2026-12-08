@@ -5,7 +5,7 @@
  * HUMAN_SEND_MODE is live. A checked letter can go to the address on the card.
  * Switch back by setting HUMAN_SEND_MODE to "test-only" (only chris@unearthself.xyz) or "off" (no send).
  * The send-halt key unearth:hunter:send-halt:v1 also stops sends. An operator sets that Redis key. There is no button.
- * OUTREACH_SEND_ENABLED stays false and does not govern human sends.
+ * OUTREACH_SEND_ENABLED is true. A human send still passes every gate in assessOutreachSend.
  * This file never calls a mail host.
  */
 
@@ -735,6 +735,17 @@ export async function sendOutreachNow(input: {
   entry.gmailId = sent.id.trim();
   entry.threadId = sent.threadId.trim();
 
+  // The message already went. A conflict written during sendRaw is recorded as open. This does not unsend.
+  let conflictOpen = false;
+  try {
+    const afterSend = await loadBook();
+    const after =
+      afterSend.storage === "redis" ? afterSend.book.companies.find((item) => item.id === input.cardId) : undefined;
+    if (after) conflictOpen = openConflicts(consentConflictsForSend(after)).length > 0;
+  } catch {
+    conflictOpen = true;
+  }
+
   const recorded = await recordHumanOutreachSend({
     redis,
     company: sendingCompany,
@@ -745,7 +756,7 @@ export async function sendOutreachNow(input: {
     threadId: input.touch > 1 && record?.threadId ? record.threadId : entry.threadId,
     consentRecordedAt: sendingCompany.consent?.recordedAt ?? "",
     consentHash: consentRecordHash(sendingCompany.consent),
-    conflictOpen: openConflicts(sendingCompany.consentConflicts).length > 0,
+    conflictOpen,
   });
   if (!recorded.ok) return finish("sent", `record:${recorded.error}`);
   return finish("sent", "");

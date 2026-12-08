@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { SignJWT } from "jose";
 import { saveLeadConsentRecord } from "./lead-consent-desk-server.ts";
 import { readConsentWrite } from "./lead-consent.ts";
+import fengari, { type LuaState } from "fengari";
 import {
+  CONSENT_FENCE_SCRIPT,
   CONSENT_NOT_SAVED,
   CONSENT_STAFF_RECORD,
   useBeforeConsentCommitForTests,
@@ -36,10 +38,20 @@ function memoryRedis() {
   const values = new Map<string, unknown>();
   const lock = redisLockStore(values);
   let writes = 0;
+  let bookReads = 0;
+  let tamper: ((book: LeadsBook) => LeadsBook) | null = null;
   return {
     writes: () => writes,
+    tamperReadBack(fn: (book: LeadsBook) => LeadsBook) {
+      bookReads = 0;
+      tamper = fn;
+    },
     async get<T>(key: string): Promise<T | null> {
       if (!lock.unexpired(key)) return null;
+      if (key === LEADS_KEY && tamper) {
+        bookReads += 1;
+        if (bookReads > 1) return tamper(values.get(key) as LeadsBook) as T;
+      }
       return (values.get(key) as T) ?? null;
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
@@ -643,6 +655,54 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
     assert.notEqual(consent?.recordedAt, storedAt);
   });
 
+  test("read-back refuses a pending entry whose writer is not archer", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const staff: LeadConsent = {
+      country: "Canada",
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: STAFF_EMAIL,
+    };
+    await redis.set(LEADS_KEY, book([card("ada", { consent: staff })]));
+    redis.tamperReadBack((stored) => ({
+      ...stored,
+      companies: stored.companies.map((company) =>
+        company.id === "ada"
+          ? {
+              ...company,
+              consentPendingReview: (company.consentPendingReview ?? []).map((entry, index, list) =>
+                index === list.length - 1 ? { ...entry, writer: "desk" as "archer" } : entry,
+              ),
+            }
+          : company,
+      ),
+    }));
+    const result = await writeStampedCardConsent({
+      cardId: "ada",
+      writer: "archer",
+      expectedRecordedAt: null,
+      consentFor: (company) =>
+        readConsentWrite(company, {
+          country: "Canada",
+          emailSource: "https://other.example/team",
+          checkedOn: "2026-12-01",
+          noUnsolicitedStatement: "no",
+          roleFit: "People Lead books team offsites.",
+        }),
+      pendingReview: {
+        sourceUrl: "https://other.example/team",
+        quote: "The page says no unsolicited email.",
+        checkedOn: "2026-12-01",
+        narrows: true,
+      },
+    });
+    assert.deepEqual(result, { ok: false, error: CONSENT_NOT_SAVED });
+  });
+
   test("M5 a commit whose lock token was replaced does not write the book", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
@@ -841,5 +901,65 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
     assert.equal(saved?.consentPendingReview?.[1]?.quote, "Second source quote.");
     assert.equal(saved?.consentPendingReview?.[0]?.recordedAt, "2026-12-04T18:00:00.000Z");
     assert.equal(saved?.consentPendingReview?.[1]?.recordedAt, "2026-12-04T18:00:00.001Z");
+  });
+
+  test("the consent fence Lua writes the book only while the lock token matches", () => {
+    const store = new Map<string, string>();
+    store.set("lock", "held-token");
+    store.set("book", "original-book");
+    const { lua, lauxlib, lualib, to_jsstring, to_luastring } = fengari;
+
+    function redisCall(state: LuaState) {
+      const count = lua.lua_gettop(state);
+      const args: string[] = [];
+      for (let index = 1; index <= count; index += 1) {
+        if (lua.lua_type(state, index) === lua.LUA_TNIL) args.push("");
+        else args.push(to_jsstring(lua.lua_tostring(state, index)));
+      }
+      const [command, key, value] = args;
+      if (command === "get") {
+        const stored = store.get(key ?? "");
+        if (stored === undefined) lua.lua_pushnil(state);
+        else lua.lua_pushliteral(state, stored);
+        return 1;
+      }
+      if (command === "set") {
+        store.set(key ?? "", value ?? "");
+        lua.lua_pushliteral(state, "OK");
+        return 1;
+      }
+      throw new Error(`unexpected redis command ${command ?? ""}`);
+    }
+
+    function run(token: string, book: string) {
+      const state = lauxlib.luaL_newstate();
+      lualib.luaL_openlibs(state);
+      lua.lua_newtable(state);
+      lua.lua_pushjsfunction(state, redisCall);
+      lua.lua_setfield(state, -2, to_luastring("call"));
+      lua.lua_setglobal(state, to_luastring("redis"));
+      function pushList(name: string, values: string[]) {
+        lua.lua_newtable(state);
+        values.forEach((item, index) => {
+          lua.lua_pushliteral(state, item);
+          lua.lua_rawseti(state, -2, index + 1);
+        });
+        lua.lua_setglobal(state, to_luastring(name));
+      }
+      pushList("KEYS", ["lock", "book"]);
+      pushList("ARGV", [token, book]);
+      const loaded = lauxlib.luaL_loadstring(state, to_luastring(CONSENT_FENCE_SCRIPT));
+      if (loaded !== lua.LUA_OK) throw new Error(to_jsstring(lua.lua_tostring(state, -1)));
+      const ran = lua.lua_pcall(state, 0, 1, 0);
+      if (ran !== lua.LUA_OK) throw new Error(to_jsstring(lua.lua_tostring(state, -1)));
+      const result = lua.lua_tointeger(state, -1);
+      lua.lua_close(state);
+      return result;
+    }
+
+    assert.equal(run("stolen-token", "replacement-book"), 0);
+    assert.equal(store.get("book"), "original-book");
+    assert.equal(run("held-token", "replacement-book"), 1);
+    assert.equal(store.get("book"), "replacement-book");
   });
 });

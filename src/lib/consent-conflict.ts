@@ -386,10 +386,10 @@ function sameFields(left: readonly string[], right: readonly string[]) {
 }
 
 /**
- * A repeat of a resolved conflict's finding, against an unchanged governing record, confirms that resolution.
- * Any change in the differing facts, the source, the quote, or the governing record opens a new conflict.
+ * A repeat of the same differing finding, source, and quote, against an unchanged governing record.
+ * A resolved match confirms that resolution. An open match is the same conflict again and must not be reopened.
  */
-function resolvedFindingMatch(
+function findingMatch(
   company: Company,
   draft: ConflictDraft,
   fields: string[],
@@ -397,10 +397,11 @@ function resolvedFindingMatch(
   findingFacts: ConflictFacts,
   humanRecordedAt: string,
   humanHash: string,
+  status: "open" | "resolved",
 ): ConsentConflict | undefined {
   let match: ConsentConflict | undefined;
   for (const conflict of company.consentConflicts ?? []) {
-    if (conflictStatus(conflict) !== "resolved") continue;
+    if (conflictStatus(conflict) !== status) continue;
     if (conflict.humanRecordedAt !== humanRecordedAt || conflict.humanHash !== humanHash) continue;
     if (!conflict.finding || !conflict.human) continue;
     if (!sameFields(conflict.fields, fields)) continue;
@@ -416,15 +417,19 @@ export function conflictFromFinding(
   company: Company,
   draft: ConflictDraft,
   nowIso: string,
-): { conflict?: ConsentConflict; confirmation?: ConsentConfirmation } {
+): { conflict?: ConsentConflict; confirmation?: ConsentConfirmation; duplicateOpen?: true } {
   const human = company.consent;
   const humanFacts = consentFacts(human, draft.humanOptedOut);
   const findingFacts = consentFacts(draft.finding, draft.findingOptedOut);
   const fields = differingConsentFields(humanFacts, findingFacts);
   const humanRecordedAt = human?.recordedAt ?? "";
   const humanHash = consentRecordHash(human);
+  const open = fields.length
+    ? findingMatch(company, draft, fields, humanFacts, findingFacts, humanRecordedAt, humanHash, "open")
+    : undefined;
+  if (open) return { duplicateOpen: true };
   const linked = fields.length
-    ? resolvedFindingMatch(company, draft, fields, humanFacts, findingFacts, humanRecordedAt, humanHash)
+    ? findingMatch(company, draft, fields, humanFacts, findingFacts, humanRecordedAt, humanHash, "resolved")
     : undefined;
   if (fields.length === 0 || linked) {
     return {

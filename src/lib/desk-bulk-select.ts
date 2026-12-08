@@ -4,7 +4,9 @@
  */
 
 import { createElement, type ReactNode } from "react";
+import { CONSENT_CONFLICT_OPEN, sendBlockedByConflict } from "./consent-conflict.ts";
 import {
+  CONSENT_LEGACY_UNSTAMPED,
   consentDesk,
   consentSendRefusal,
   consentSendingHeld,
@@ -38,6 +40,7 @@ export type BulkCard = {
   place?: string | null;
   city?: string | null;
   consent?: LeadConsent | null;
+  consentConflicts?: unknown;
 };
 
 export function sendAllLabel(count: number) {
@@ -78,7 +81,12 @@ export type BulkConsentSplit = {
 };
 
 type LetterCard = Pick<BulkCard, "cocoDraft" | "touch" | "subject" | "body">;
-type ConsentFields = Pick<BulkCard, "place" | "city" | "consent">;
+type ConsentFields = Pick<BulkCard, "place" | "city" | "consent" | "consentConflicts">;
+
+function sendRefusal(card: ConsentFields) {
+  if (sendBlockedByConflict(card)) return CONSENT_CONFLICT_OPEN;
+  return consentSendRefusal(card);
+}
 
 /** Coco checked, a touch still open, and a letter. Consent is a separate check. */
 function letterChoice(card: LetterCard) {
@@ -90,11 +98,13 @@ function letterChoice(card: LetterCard) {
 
 /** Missing consent-desk lines. A refusal with no missing line keeps the desk line that explains it. */
 function consentGapFields(card: ConsentFields) {
+  if (sendBlockedByConflict(card)) return [CONSENT_CONFLICT_OPEN];
   const lines = consentDesk(card).lines;
   const missing = lines.filter((line) => line.missing).map((line) => line.text);
   if (missing.length) return missing;
   const refusal = consentSendRefusal(card);
   if (refusal === "") return [];
+  if (refusal === CONSENT_LEGACY_UNSTAMPED) return [refusal];
   const statement = lines.find((line) => line.label === "noUnsolicitedStatement");
   return statement ? [statement.text] : [refusal];
 }
@@ -106,7 +116,7 @@ function consentGapFields(card: ConsentFields) {
 export function bulkSendChoice(card: LetterCard & ConsentFields) {
   const letter = letterChoice(card);
   if (!letter.sendable) return letter;
-  const refusal = consentSendRefusal(card);
+  const refusal = sendRefusal(card);
   if (refusal !== "") return { sendable: false, reason: refusal };
   return { sendable: true, reason: "" };
 }
@@ -119,7 +129,7 @@ export function splitBulkConsent(cards: readonly BulkCard[]): BulkConsentSplit {
   const passIds: string[] = [];
   const leftOut: BulkLeftOut[] = [];
   for (const card of cards) {
-    if (consentSendRefusal(card) === "") {
+    if (sendRefusal(card) === "") {
       passIds.push(card.id);
       continue;
     }
@@ -154,7 +164,7 @@ export function decideBulkSendClick(snapshotIds: readonly string[], cards: reado
     const card = byId.get(id);
     return card ? [card] : [];
   });
-  const passing = present.filter((card) => consentSendRefusal(card) === "").map((card) => card.id);
+  const passing = present.filter((card) => sendRefusal(card) === "").map((card) => card.id);
   if (snapshotIds.length > 0 && passing.length === snapshotIds.length) return { send: true, ids: passing };
   const split = splitBulkConsent(present);
   const missing = snapshotIds.length - present.length;
@@ -165,6 +175,38 @@ export function decideBulkSendClick(snapshotIds: readonly string[], cards: reado
     return { send: false, split: { ...split, n, k, passIds: [], line: BULK_NOTHING_LINE, nothingToSend: true } };
   }
   return { send: false, split: { ...split, n, k, line: bulkLeftOutLine(k, n), nothingToSend: false } };
+}
+
+/** Send All's confirm opens only when sending is not held. The other checks stay. */
+export function openLeadBulkConfirm(input: {
+  held: boolean;
+  selectionLocked: boolean;
+  googleConnected: boolean;
+  cards: readonly BulkCard[];
+  selected: ReadonlySet<string>;
+}): { opened: false } | { opened: true; split: BulkConsentSplit } {
+  if (input.held) return { opened: false };
+  if (input.selectionLocked || !input.googleConnected) return { opened: false };
+  const split = bulkConfirmSelection(input.cards, input.selected);
+  if (split.n === 0) return { opened: false };
+  return { opened: true, split };
+}
+
+/** Send these does nothing while sending is held. A changed snapshot revises the confirm instead of sending. */
+export function confirmLeadBulkSend(input: {
+  held: boolean;
+  sending: boolean;
+  items: readonly { id: string }[] | null;
+  cards: readonly BulkCard[];
+}): { kind: "blocked" } | { kind: "revise"; split: BulkConsentSplit } | { kind: "send"; ids: string[] } {
+  if (input.held) return { kind: "blocked" };
+  if (!input.items || input.sending) return { kind: "blocked" };
+  const decision = decideBulkSendClick(
+    input.items.map((item) => item.id),
+    input.cards,
+  );
+  if (!decision.send) return { kind: "revise", split: decision.split };
+  return { kind: "send", ids: decision.ids };
 }
 
 export function bulkSendableIds(cards: readonly BulkCard[]) {
@@ -319,7 +361,9 @@ export function LeadBulkBar({
           className: sendDisabled ? buttonDisabledClass : buttonClass,
           disabled: sendDisabled,
           "aria-disabled": sendDisabled ? "true" : "false",
-          ...(selectionHeld ? { "aria-describedby": "send-all-hold" } : {}),
+          ...(selectionHeld
+            ? { "aria-describedby": "send-all-hold", "aria-label": `${SEND_ALL_HELD_LABEL}. ${sendAllLabel(selectedCount)}` }
+            : {}),
           title,
           onClick: selectionHeld ? undefined : onOpenConfirm,
         },

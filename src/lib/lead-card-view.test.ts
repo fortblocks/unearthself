@@ -20,7 +20,7 @@ import {
   skipReasonLines,
 } from "./lead-card-view.ts";
 import type { CocoJoin, CocoStage } from "./hunter-outreach.ts";
-import { consentDesk, consentSendRefusal } from "./lead-consent.ts";
+import { consentDesk, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { scoreCompany, type Company } from "./lead-score.ts";
 import { deskScoreRank } from "./leads-table.ts";
 
@@ -790,6 +790,8 @@ test("the staff test card shows each missing consent field above Send now", () =
     checkedOn: "2026-12-01",
     noUnsolicitedStatement: "yes",
     roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "desk@unearthself.xyz",
   };
   const apolloHtml = renderToStaticMarkup(
     createElement(LeadCardActions, {
@@ -822,6 +824,8 @@ test("the staff test card shows each missing consent field above Send now", () =
     checkedOn: "2026-12-01",
     noUnsolicitedStatement: "yes",
     roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "desk@unearthself.xyz",
   };
   const ready = renderToStaticMarkup(
     createElement(LeadCardActions, {
@@ -862,6 +866,8 @@ test("the staff test card shows each missing consent field above Send now", () =
     checkedOn: "2026-12-01",
     noUnsolicitedStatement: "yes",
     roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "desk@unearthself.xyz",
   };
   const linked = renderToStaticMarkup(
     createElement(LeadCardActions, {
@@ -884,4 +890,45 @@ test("the staff test card shows each missing consent field above Send now", () =
     consentSendRefusal({ place: "Berlin, Germany", city: "Elsewhere" }),
     "This card is outside Canada and the United States.",
   );
+});
+
+test("a sendable card stays disabled with one hold banner while sending is held", () => {
+  const card = deskCard({ id: "held-send", place: "Calgary, Alberta, Canada", city: "Calgary" });
+  card.consent = {
+    country: "Canada",
+    emailSource: "Apollo",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "desk@unearthself.xyz",
+  };
+  const coco = emptyCoco({ stage: "draft-ready", touch: 1, subject: "A note", body: "Hello from Drumheller.", canWithdraw: true });
+  const held = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: card.id,
+      coco,
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      sendEnabled: true,
+      consent: consentDesk(card),
+    }),
+  );
+  assert.equal((held.match(/data-send-hold="true"/g) ?? []).length, 1);
+  assert.match(held, /id="send-now-held-send"[^>]*disabled/);
+  useConsentSendingHeldForTests(false);
+  const released = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: card.id,
+      coco,
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      sendEnabled: true,
+      consent: consentDesk(card),
+    }),
+  );
+  useConsentSendingHeldForTests(null);
+  assert.equal(released.includes('data-send-hold="true"'), false);
+  const button = released.match(/<button id="send-now-held-send"[^>]*>/)?.[0] ?? "";
+  assert.equal(button.includes('disabled=""'), false);
 });
