@@ -8,6 +8,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { HUNTER_SIGNALS } from "../data/hunter-profile.ts";
+import { consentDesk } from "./lead-consent.ts";
 import { getRedisClient, loadBook } from "./leads-book.ts";
 import { edmontonToday, type Company, type PackMeta } from "./lead-score.ts";
 import { isStoredJudgment } from "./buyer-judgment.ts";
@@ -249,6 +250,8 @@ function snapshotCard(company: Company) {
     score: company.hunterScore ?? null,
     filedOn: shownFiledOn(company),
     pipeline: company.pipeline ?? "",
+    place: company.place ?? "",
+    consentGaps: consentDesk(company).lines.filter((line) => line.missing).map((line) => line.label),
     ...readCardFields(company),
   };
 }

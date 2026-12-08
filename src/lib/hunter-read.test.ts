@@ -819,6 +819,7 @@ async function withBook(run: (companies: StoredCard[]) => Promise<void>) {
 
 const CARD_KEYS = [
   "briefSegment",
+  "consentGaps",
   "contactStatus",
   "domain",
   "filedOn",
@@ -826,6 +827,7 @@ const CARD_KEYS = [
   "id",
   "org",
   "pipeline",
+  "place",
   "profileHits",
   "queue",
   "reason",
@@ -1103,6 +1105,8 @@ test("a read card id is accepted by POST /api/hunter/archer, and a test card fil
       score: 40,
       filedOn: today,
       pipeline: "",
+      place: "",
+      consentGaps: ["country"],
       reason: "",
       fitBand: "",
       segment: "",

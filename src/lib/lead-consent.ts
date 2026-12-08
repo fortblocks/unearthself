@@ -17,7 +17,7 @@
  */
 
 import { companyCountry, type PhaseOneCountry } from "../data/hunter-profile.ts";
-import { edmontonToday, type LeadConsent } from "./lead-score.ts";
+import { edmontonToday, type CanadaConsent, type LeadConsent, type UnitedStatesConsent } from "./lead-score.ts";
 
 export const CONSENT_UNKNOWN_COUNTRY = "The card's country is unknown.";
 export const CONSENT_OUTSIDE_COUNTRY = "This card is outside Canada and the United States.";
@@ -32,6 +32,29 @@ const UNITED_STATES_KEYS = new Set(["country", "state"]);
 export const APOLLO_EMAIL_SOURCE = "Apollo";
 /** Desk line for an Apollo email source. The wording is fixed. */
 export const APOLLO_DESK_LINE = "Email source: Apollo (risk accepted by Chris, 1 Dec)";
+/** Flag when Apollo's organization object has no usable US state. The words are the signal. */
+export const APOLLO_STATE_UNKNOWN = "State unknown (source: Apollo)";
+/** Muted line under a Hunter-written US state. Not a chip. */
+export const HUNTER_BOT_LINE = "Hunter (bot), not a human check";
+/** Hunter's writer on a stamped consent record. */
+export const HUNTER_CONSENT_WRITER = "hunter";
+
+const PULLED_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Desk date for a stored ISO calendar date. `2026-12-04` is `4 Dec 2026`. */
+export function formatConsentPulledDate(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!match) return "";
+  const month = PULLED_MONTHS[Number(match[2]) - 1];
+  const day = Number(match[3]);
+  if (!month || day < 1 || day > 31) return "";
+  return `${day} ${month} ${match[1]}`;
+}
+
+/** Visible US line. The state is the full name. The date is the human form. The org id stays on the line. */
+export function hunterApolloStateLine(state: string, orgId: string, pulledOn: string): string {
+  return `Company state per Apollo: ${state} (${orgId}, ${formatConsentPulledDate(pulledOn)})`;
+}
 
 const US_STATE_NAMES = [
   "Alabama",
@@ -154,6 +177,7 @@ export type ConsentCard = {
   place?: string | null;
   city?: string | null;
   consent?: LeadConsent | null;
+  cardFlags?: readonly string[] | null;
 };
 
 export type ConsentDeskLine = {
@@ -161,6 +185,11 @@ export type ConsentDeskLine = {
   text: string;
   missing: boolean;
   href?: string;
+  /** Warn chip instead of the red missing line. The refusal still uses `text`. */
+  chip?: "warn";
+  chipText?: string;
+  /** Muted detail under the line. Not a chip. */
+  detail?: string;
 };
 
 export type ConsentDesk = {
@@ -275,9 +304,22 @@ function canadaLines(consent: LeadConsent | null | undefined): ConsentDeskLine[]
   ];
 }
 
-function unitedStatesLine(consent: LeadConsent | null | undefined): ConsentDeskLine {
+function unitedStatesLine(consent: LeadConsent | null | undefined, flags: readonly string[]): ConsentDeskLine {
   const state = consent?.country === "United States" ? canonicalUsState(consent.state) : "";
-  if (!state) return missingLine("state", "state");
+  if (!state) {
+    if (flags.includes(APOLLO_STATE_UNKNOWN)) {
+      return { label: "state", text: "Missing: state", missing: true, chip: "warn", chipText: APOLLO_STATE_UNKNOWN };
+    }
+    return missingLine("state", "state");
+  }
+  if (consent?.country === "United States" && consent.writer === HUNTER_CONSENT_WRITER) {
+    return {
+      label: "state",
+      text: hunterApolloStateLine(state, consent.apolloId || consent.source || "", consent.pulledOn ?? ""),
+      missing: false,
+      detail: HUNTER_BOT_LINE,
+    };
+  }
   return { label: "state", text: `State: ${state}`, missing: false };
 }
 
@@ -290,7 +332,7 @@ export function consentDesk(company: ConsentCard): ConsentDesk {
 function consentView(company: ConsentCard): Pick<ConsentDesk, "country" | "lines"> {
   const country = companyCountry({ place: company.place, city: company.city });
   if (country === "Canada") return { country, lines: canadaLines(company.consent) };
-  if (country === "United States") return { country, lines: [unitedStatesLine(company.consent)] };
+  if (country === "United States") return { country, lines: [unitedStatesLine(company.consent, company.cardFlags ?? [])] };
   const text = country === "unknown" ? CONSENT_UNKNOWN_COUNTRY : CONSENT_OUTSIDE_COUNTRY;
   return { country, lines: [{ label: "country", text, missing: true }] };
 }
@@ -370,6 +412,52 @@ export function consentFindingNarrows(input: {
   return statement || unpublished || input.optedOut === true;
 }
 
+type ConsentStamp = {
+  country?: "Canada" | "United States";
+  state?: string;
+  emailSource?: string;
+  publishedEmailUrl?: string;
+  checkedOn?: string;
+  noUnsolicitedStatement?: string;
+  roleFit?: string;
+  writer?: string;
+  wrote?: string[];
+};
+
+function stampWrote(entry: ConsentStamp, field: string): boolean {
+  if (Array.isArray(entry.wrote)) return entry.wrote.includes(field);
+  if (field === "state") return entry.country === "United States" && Boolean(entry.state);
+  if (field === "emailSource") return Boolean(canadaEmailSource(entry));
+  if (field === "checkedOn") return Boolean(entry.checkedOn);
+  if (field === "noUnsolicitedStatement") return Boolean(entry.noUnsolicitedStatement);
+  if (field === "roleFit") return Boolean(entry.roleFit);
+  return false;
+}
+
+/**
+ * Who wrote one legal field. History is oldest first, then the current stamp.
+ * A stamp with `wrote` owns only those fields. An older stamp owns each field that has a value.
+ */
+export function consentFieldOwner(consent: LeadConsent | undefined, field: string): string {
+  if (!consent) return "";
+  const entries: ConsentStamp[] = [...(consent.history ?? []), consent];
+  let owner = "";
+  for (const entry of entries) {
+    if (stampWrote(entry, field)) owner = entry.writer ?? "";
+  }
+  return owner;
+}
+
+/** True when a person other than Hunter or Archer owns any filled legal field. */
+export function consentHasHumanField(consent: LeadConsent | undefined): boolean {
+  if (!consent) return false;
+  const fields = consent.country === "United States" ? ["state"] : ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"];
+  return fields.some((field) => {
+    const owner = consentFieldOwner(consent, field);
+    return owner !== "" && owner !== "archer" && owner !== HUNTER_CONSENT_WRITER;
+  });
+}
+
 function unexpectedKey(row: Record<string, unknown>, allowed: Set<string>): string {
   for (const key of Object.keys(row)) {
     if (!allowed.has(key)) return key;
@@ -377,22 +465,86 @@ function unexpectedKey(row: Record<string, unknown>, allowed: Set<string>): stri
   return "";
 }
 
-function readCanadaConsent(row: Record<string, unknown>): ConsentWrite {
+type OptionalField<T> = { ok: true; value: T } | { ok: false; field: string };
+
+function readOptionalDate(row: Record<string, unknown>, key: string, existing: string | undefined): OptionalField<string> {
+  if (!(key in row)) {
+    const kept = isoDate(existing);
+    return kept && kept <= edmontonToday() ? { ok: true, value: kept } : { ok: true, value: "" };
+  }
+  const date = isoDate(row[key]);
+  if (!date || date > edmontonToday()) return { ok: false, field: key };
+  return { ok: true, value: date };
+}
+
+function readOptionalYesNo(
+  row: Record<string, unknown>,
+  key: string,
+  existing: string | undefined,
+): OptionalField<"yes" | "no" | ""> {
+  if (!(key in row)) {
+    const kept = yesNo(existing);
+    return { ok: true, value: kept };
+  }
+  const value = yesNo(row[key]);
+  if (!value) return { ok: false, field: key };
+  return { ok: true, value };
+}
+
+function readOptionalRole(row: Record<string, unknown>, existing: string | undefined): OptionalField<string> {
+  if (!("roleFit" in row)) {
+    const kept = roleFitLine(existing);
+    return { ok: true, value: kept };
+  }
+  const value = roleFitLine(row.roleFit);
+  if (!value) return { ok: false, field: "roleFit" };
+  return { ok: true, value };
+}
+
+/**
+ * A partial Canadian record is valid.
+ * Hunter may send only emailSource. Archer may send the other three and omit emailSource when the card already has one.
+ * A key that is present and invalid is refused. A key that is absent is copied from the stored record.
+ * Send still requires all four. This function does not.
+ */
+function readCanadaConsent(row: Record<string, unknown>, existing: CanadaConsent | null): ConsentWrite {
   const extra = unexpectedKey(row, CANADA_KEYS);
   if (extra) return { ok: false, field: extra };
-  const emailSource = writtenEmailSource(row.emailSource);
-  if (!emailSource) return { ok: false, field: "emailSource" };
-  const checkedOn = isoDate(row.checkedOn);
-  if (!checkedOn) return { ok: false, field: "checkedOn" };
-  if (checkedOn > edmontonToday()) return { ok: false, field: "checkedOn" };
-  const noUnsolicitedStatement = yesNo(row.noUnsolicitedStatement);
-  if (!noUnsolicitedStatement) return { ok: false, field: "noUnsolicitedStatement" };
-  const roleFit = roleFitLine(row.roleFit);
-  if (!roleFit) return { ok: false, field: "roleFit" };
-  return {
-    ok: true,
-    consent: { country: "Canada", emailSource, checkedOn, noUnsolicitedStatement, roleFit },
-  };
+  let emailSource = "";
+  if ("emailSource" in row || "publishedEmailUrl" in row) {
+    emailSource = writtenEmailSource(row.emailSource);
+    if (!emailSource) return { ok: false, field: "emailSource" };
+  } else {
+    emailSource = existing ? canadaEmailSource(existing) : "";
+    if (!emailSource) return { ok: false, field: "emailSource" };
+  }
+  const checked = readOptionalDate(row, "checkedOn", existing?.checkedOn);
+  if (!checked.ok) return checked;
+  const statement = readOptionalYesNo(row, "noUnsolicitedStatement", existing?.noUnsolicitedStatement);
+  if (!statement.ok) return statement;
+  const role = readOptionalRole(row, existing?.roleFit);
+  if (!role.ok) return role;
+  const consent: CanadaConsent = { country: "Canada", emailSource };
+  if (checked.value) consent.checkedOn = checked.value;
+  if (statement.value) consent.noUnsolicitedStatement = statement.value;
+  if (role.value) consent.roleFit = role.value;
+  if (
+    emailSource === APOLLO_EMAIL_SOURCE &&
+    existing &&
+    canadaEmailSource(existing) === APOLLO_EMAIL_SOURCE &&
+    !("emailSource" in row)
+  ) {
+    if (existing.apolloId) consent.apolloId = existing.apolloId;
+    if (existing.pulledOn) consent.pulledOn = existing.pulledOn;
+    if (existing.source) consent.source = existing.source;
+  }
+  const wrote: string[] = [];
+  if ("emailSource" in row || "publishedEmailUrl" in row) wrote.push("emailSource");
+  if ("checkedOn" in row) wrote.push("checkedOn");
+  if ("noUnsolicitedStatement" in row) wrote.push("noUnsolicitedStatement");
+  if ("roleFit" in row) wrote.push("roleFit");
+  if (wrote.length) consent.wrote = wrote;
+  return { ok: true, consent };
 }
 
 function readUnitedStatesConsent(row: Record<string, unknown>): ConsentWrite {
@@ -400,7 +552,8 @@ function readUnitedStatesConsent(row: Record<string, unknown>): ConsentWrite {
   if (extra) return { ok: false, field: extra };
   const state = canonicalUsState(row.state);
   if (!state) return { ok: false, field: "state" };
-  return { ok: true, consent: { country: "United States", state } };
+  const consent: UnitedStatesConsent = { country: "United States", state, wrote: ["state"] };
+  return { ok: true, consent };
 }
 
 /**
@@ -415,6 +568,7 @@ export function readConsentWrite(company: ConsentCard, value: unknown): ConsentW
   if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, field: "consent" };
   const row = value as Record<string, unknown>;
   if (row.country !== country) return { ok: false, field: "country" };
-  if (country === "Canada") return readCanadaConsent(row);
+  const existing = company.consent?.country === country ? company.consent : null;
+  if (country === "Canada") return readCanadaConsent(row, existing?.country === "Canada" ? existing : null);
   return readUnitedStatesConsent(row);
 }
