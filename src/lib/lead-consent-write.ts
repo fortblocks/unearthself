@@ -230,6 +230,16 @@ async function keepStaffRecord(
         recordedAt,
       )
     : {};
+  if (compared.duplicateOpen) {
+    console.warn(
+      JSON.stringify({
+        consent: CONSENT_STAFF_RECORD,
+        cardId: company.id,
+        writer: gate?.writer ?? "",
+      }),
+    );
+    return { ok: false, reason: CONSENT_STAFF_RECORD };
+  }
   const conflicts = compared.conflict ? appendConflict(company, compared.conflict) : company.consentConflicts;
   const confirmations = compared.confirmation
     ? appendConfirmation(company, compared.confirmation)

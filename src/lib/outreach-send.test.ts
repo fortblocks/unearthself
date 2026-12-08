@@ -33,7 +33,7 @@ import {
   unsubscribeUrl,
 } from "./hunter-outreach.ts";
 import { dncField, makeDncEntry, reserveCounter, resetMayTouch } from "./hunter-phase.ts";
-import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED, consentRecordHash, useConsentConflictReadForTests } from "./consent-conflict.ts";
+import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED, consentFacts, consentRecordHash, useConsentConflictReadForTests } from "./consent-conflict.ts";
 import { resolveConsentConflictRecord } from "./lead-consent-write.ts";
 import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
@@ -1956,7 +1956,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(CONSENT_SENDING_HELD, true);
   });
 
-  test("N8 a conflict written after the first check and before sendRaw is refused", async () => {
+  test("a conflict written after the first check and before sendRaw is refused", async () => {
     useConsentSendingHeldForTests(false);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
@@ -2004,5 +2004,164 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const refused = await sendReady(redis, card, mail);
     assert.equal(refused.result.reason, CONSENT_CONFLICT_OPEN);
     assert.equal(mail.sent.length, 0);
+  });
+
+  test("a missing card at the re-read before sendRaw is refused", async () => {
+    useConsentSendingHeldForTests(false);
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "missing-reread" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    useBeforeOutreachSendRawForTests(async () => {
+      const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+      await redis.set(LEADS_KEY, {
+        ...(book ?? {}),
+        companies: (book?.companies ?? []).filter((item) => item.id !== card.id),
+      });
+    });
+    const refused = await sendReady(redis, card, mail);
+    assert.equal(refused.result.reason, CONSENT_CONFLICT_OPEN);
+    assert.equal(mail.sent.length, 0);
+  });
+
+  test("a conflict written during sendRaw is recorded open and the message is not unsent", async () => {
+    useConsentSendingHeldForTests(false);
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "during-send" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender({}, async () => {
+      const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+      await redis.set(LEADS_KEY, {
+        ...(book ?? {}),
+        companies: (book?.companies ?? []).map((item) =>
+          item.id === card.id
+            ? {
+                ...item,
+                consentConflicts: [
+                  {
+                    id: "during",
+                    cardId: card.id,
+                    openedAt: "2026-12-04T18:00:00.000Z",
+                    findingId: "during-finding",
+                    humanRecordedAt: item.consent?.recordedAt ?? "",
+                    humanHash: "during",
+                    fields: ["emailSource"],
+                    narrows: false,
+                    events: [],
+                  },
+                ],
+              }
+            : item,
+        ),
+      });
+      return { id: "m-during", threadId: "thread-during" };
+    });
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(mail.sent.length, 1);
+    const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+    const record = JSON.parse(raw ?? "{}") as { events?: Array<{ type?: string; conflictOpen?: boolean }> };
+    assert.equal(record.events?.find((item) => item.type === "sent")?.conflictOpen, true);
+  });
+
+  test("a DNC card with an Archer opt-out conflict stays refused by DNC after either resolution", async () => {
+    useConsentSendingHeldForTests(false);
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const consent = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    function optedOut(id: string, email: string, recordedAt: string) {
+      const row = company({
+        id,
+        email,
+        domain: "northwind.example",
+        consent: { ...consent, recordedAt },
+      });
+      row.consentConflicts = [
+        {
+          id: `c-${id}`,
+          cardId: id,
+          openedAt: "2026-12-04T18:00:00.000Z",
+          findingId: `p-${id}`,
+          humanRecordedAt: consent.recordedAt,
+          humanHash: consentRecordHash(consent),
+          fields: ["optOut"],
+          human: consentFacts(consent, true),
+          finding: consentFacts(consent, false),
+          narrows: false,
+          events: [],
+        },
+      ];
+      return row;
+    }
+    const keep = optedOut("dnc-keep", "ada@northwind.example", consent.recordedAt);
+    const checked = optedOut("dnc-check", "bea@northwind.example", "2026-12-05T18:00:00.000Z");
+    const keepLetter = passingLetter(keep);
+    const checkLetter = passingLetter(checked);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [keep, checked] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [keep.id]: JSON.stringify({
+        cardId: keep.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: keepLetter.subject, body: keepLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+      [checked.id]: JSON.stringify({
+        cardId: checked.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: checkLetter.subject, body: checkLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    const keepEntry = makeDncEntry({ domain: keep.domain, email: keep.email, reason: "unsubscribe", today: edmontonToday() });
+    const checkEntry = makeDncEntry({
+      domain: checked.domain,
+      email: checked.email,
+      reason: "unsubscribe",
+      today: edmontonToday(),
+    });
+    await redis.hset(HUNTER_DNC_KEY, {
+      [dncField(keepEntry)]: JSON.stringify(keepEntry),
+      [dncField(checkEntry)]: JSON.stringify(checkEntry),
+    });
+    const beforeKeep = await redis.hget(HUNTER_DNC_KEY, dncField(keepEntry));
+    const beforeCheck = await redis.hget(HUNTER_DNC_KEY, dncField(checkEntry));
+    const kept = await resolveConsentConflictRecord({
+      cardId: keep.id,
+      conflictId: `c-${keep.id}`,
+      resolution: "keep human record",
+      reason: "The do-not-contact entry stays.",
+      writer: "desk@unearthself.xyz",
+    });
+    assert.equal(kept.ok, true, kept.ok ? "" : kept.error);
+    const fresh = await resolveConsentConflictRecord({
+      cardId: checked.id,
+      conflictId: `c-${checked.id}`,
+      resolution: "new staff check",
+      reason: "A new staff check is on the card.",
+      writer: "desk@unearthself.xyz",
+    });
+    assert.equal(fresh.ok, true, fresh.ok ? "" : fresh.error);
+    const mail = sender();
+    const keepSent = await sendReady(redis, keep, mail);
+    const checkSent = await sendReady(redis, checked, mail);
+    assert.equal(keepSent.result.reason, "do-not-contact");
+    assert.equal(checkSent.result.reason, "do-not-contact");
+    assert.equal(mail.sent.length, 0);
+    assert.equal(await redis.hget(HUNTER_DNC_KEY, dncField(keepEntry)), beforeKeep);
+    assert.equal(await redis.hget(HUNTER_DNC_KEY, dncField(checkEntry)), beforeCheck);
+    const facts = readFileSync(new URL("./archer-facts.ts", import.meta.url), "utf8");
+    assert.match(facts, /findingOptedOut:\s*false/);
   });
 });

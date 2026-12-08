@@ -152,11 +152,9 @@ export type SaveBookOptions = {
   /** New cards this write claims. Logged when the read-back does not contain them. */
   filed?: readonly FiledCardRef[];
   /**
-   * Empty-book import. Legal fields are still validated, then stamped with server time and the staff writer.
-   * The client's recordedAt, writer, and history are ignored, including a future stamp.
+   * Writer stamped onto a new card's validated consent. Staff session email, or "staff".
+   * Empty-book import uses this same stamp. Client recordedAt, writer, and history are ignored.
    */
-  restoreConsentStamps?: boolean;
-  /** Writer stamped onto a new card's validated consent. Staff session email, or "staff". */
   consentWriter?: string;
 };
 
@@ -202,7 +200,7 @@ export function mergeSavedCompanies(
   current: readonly Company[],
   desired: readonly Company[],
   removed: readonly RemovedCard[],
-  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds" | "restoreConsentStamps" | "consentWriter"> = {},
+  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds" | "consentWriter"> = {},
 ): { companies: Company[]; removed: RemovedCard[] } {
   const release = new Set(options.releaseArchiveIds ?? []);
   const remove = new Set((options.removeIds ?? []).filter((id) => id.trim()));
@@ -400,7 +398,7 @@ export function consentWithoutClientStamp(company: Company): Company {
  */
 function settleNewCardConsent(
   company: Company,
-  options: Pick<SaveBookOptions, "restoreConsentStamps" | "consentWriter">,
+  options: Pick<SaveBookOptions, "consentWriter">,
 ): Company {
   const stripped = withoutClientPending(consentWithoutClientStamp(company));
   if (!company.consent) return stripped;
@@ -499,5 +497,5 @@ export async function importLeadsCompaniesBook(companies: Company[], writer = "s
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
   if (loaded.book.companies.length > 0) return loaded.book;
   const next: LeadsBook = { ...loaded.book, companies };
-  return (await saveBook(next, { restoreConsentStamps: true, consentWriter: writer.trim() || "staff" })).book;
+  return (await saveBook(next, { consentWriter: writer.trim() || "staff" })).book;
 }

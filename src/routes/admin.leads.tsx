@@ -29,7 +29,7 @@ import {
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
 import { consentDesk, consentSendingHeld } from "@/lib/lead-consent";
-import { ConsentConflictPanel } from "@/lib/consent-conflict-view";
+import { ConsentConflictPanel, skippedConsentCardsLine } from "@/lib/consent-conflict-view";
 import {
   clampMorningCount,
   DESK_STORAGE_KEY,
@@ -570,9 +570,10 @@ function LeadsPage() {
           <>
           {conflictSkip.length > 0 ? (
             <p className="mb-3 text-sm text-coal" data-conflict-skipped={String(conflictSkip.length)}>
-              {conflictSkip.length} cards skipped:{" "}
-              {conflictSkip.map((id) => rows?.find((company) => company.id === id)?.org ?? id).join(", ")}. Resolve
-              the consent conflict on each card, then send again.
+              {skippedConsentCardsLine(
+                conflictSkip.length,
+                conflictSkip.map((id) => rows?.find((company) => company.id === id)?.org ?? id),
+              )}
             </p>
           ) : null}
           <CompanyList
@@ -646,6 +647,7 @@ function bulkCard(company: Company, coco: CocoJoin | undefined): BulkCard {
     place: company.place,
     city: company.city,
     consent: company.consent,
+    consentConflicts: company.consentConflicts,
   };
 }
 

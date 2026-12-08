@@ -4,6 +4,7 @@
  */
 
 import { createElement, type ReactNode } from "react";
+import { CONSENT_CONFLICT_OPEN, sendBlockedByConflict } from "./consent-conflict.ts";
 import {
   CONSENT_LEGACY_UNSTAMPED,
   consentDesk,
@@ -39,6 +40,7 @@ export type BulkCard = {
   place?: string | null;
   city?: string | null;
   consent?: LeadConsent | null;
+  consentConflicts?: unknown;
 };
 
 export function sendAllLabel(count: number) {
@@ -79,7 +81,12 @@ export type BulkConsentSplit = {
 };
 
 type LetterCard = Pick<BulkCard, "cocoDraft" | "touch" | "subject" | "body">;
-type ConsentFields = Pick<BulkCard, "place" | "city" | "consent">;
+type ConsentFields = Pick<BulkCard, "place" | "city" | "consent" | "consentConflicts">;
+
+function sendRefusal(card: ConsentFields) {
+  if (sendBlockedByConflict(card)) return CONSENT_CONFLICT_OPEN;
+  return consentSendRefusal(card);
+}
 
 /** Coco checked, a touch still open, and a letter. Consent is a separate check. */
 function letterChoice(card: LetterCard) {
@@ -91,6 +98,7 @@ function letterChoice(card: LetterCard) {
 
 /** Missing consent-desk lines. A refusal with no missing line keeps the desk line that explains it. */
 function consentGapFields(card: ConsentFields) {
+  if (sendBlockedByConflict(card)) return [CONSENT_CONFLICT_OPEN];
   const lines = consentDesk(card).lines;
   const missing = lines.filter((line) => line.missing).map((line) => line.text);
   if (missing.length) return missing;
@@ -108,7 +116,7 @@ function consentGapFields(card: ConsentFields) {
 export function bulkSendChoice(card: LetterCard & ConsentFields) {
   const letter = letterChoice(card);
   if (!letter.sendable) return letter;
-  const refusal = consentSendRefusal(card);
+  const refusal = sendRefusal(card);
   if (refusal !== "") return { sendable: false, reason: refusal };
   return { sendable: true, reason: "" };
 }
@@ -121,7 +129,7 @@ export function splitBulkConsent(cards: readonly BulkCard[]): BulkConsentSplit {
   const passIds: string[] = [];
   const leftOut: BulkLeftOut[] = [];
   for (const card of cards) {
-    if (consentSendRefusal(card) === "") {
+    if (sendRefusal(card) === "") {
       passIds.push(card.id);
       continue;
     }
@@ -156,7 +164,7 @@ export function decideBulkSendClick(snapshotIds: readonly string[], cards: reado
     const card = byId.get(id);
     return card ? [card] : [];
   });
-  const passing = present.filter((card) => consentSendRefusal(card) === "").map((card) => card.id);
+  const passing = present.filter((card) => sendRefusal(card) === "").map((card) => card.id);
   if (snapshotIds.length > 0 && passing.length === snapshotIds.length) return { send: true, ids: passing };
   const split = splitBulkConsent(present);
   const missing = snapshotIds.length - present.length;
