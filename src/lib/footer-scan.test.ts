@@ -23,6 +23,7 @@ import {
   OUTREACH_SOLICITATION_LINE,
   setBadlandsFooterChoiceForTests,
   unsubscribeBlock,
+  unsubscribeHtml,
   unsubscribePlain,
   unsubscribeUrl,
   type OutreachRecord,
@@ -507,4 +508,162 @@ test("a save that lands after the scan read is kept", async () => {
   assert.equal(report.skippedChanged, 1);
   const kept = JSON.parse(hashes.get(HUNTER_OUTREACH_KEY)?.["C-1113"] ?? "{}") as OutreachRecord;
   assert.equal(kept.drafts?.["1"]?.body, savedLetter);
+});
+
+test("a leftover signatory after the sign-off is refused, and the same words above it are not", () => {
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const text = letter.body;
+  assert.equal(text.endsWith("Kind regards,\nChris"), true);
+  const close = "\nKind regards,\nChris";
+
+  function ended(tail: string) {
+    return `${text}${tail.startsWith("\n") ? "" : "\n"}${tail}`;
+  }
+
+  const plain = [
+    "Christopher Mair",
+    "Founding Partner",
+    "+1 (403) 823 0506",
+    "unearthself.xyz",
+    "chris@badlandsbootcamp.com",
+  ].join("\n");
+  const alone = [
+    "Christopher Mair",
+    "Chris Mair",
+    "Christopher Mair, Founding Partner",
+    "Founding Partner",
+    "+1 (403) 823 0506",
+    "+1 403 823 0506",
+    "403-823-0506",
+    "Phone: +1 403 823 0506",
+    "phone: +1 (403) 823 0506",
+    "tel:+14038230506",
+    "unearthself.xyz",
+    "https://unearthself.xyz",
+    "https://www.unearthself.xyz",
+    "WWW.UNEARTHself.XYZ",
+    "chris@badlandsbootcamp.com",
+    "Email: chris@badlandsbootcamp.com",
+  ];
+  for (const line of [plain, ...alone]) {
+    const body = ended(line);
+    assert.equal(storedFooterReason(body), STORED_FOOTER_REASON, line.slice(0, 60));
+  }
+  const phoneLabel = ended("Phone: +1 403 823 0506");
+  assert.equal(footerIsShaped(phoneLabel), true);
+  const barePhone = ended("+1 (403) 823 0506");
+  assert.equal(footerIsShaped(barePhone), false);
+  assert.equal(storedFooterReason(barePhone), STORED_FOOTER_REASON);
+
+  const spaced = ended(
+    "\n  CHRISTOPHER   MAIR  \n\tfounding   partner\n  PHONE:  +1  (403)  823-0506  \n  HTTPS://WWW.UNEARTHself.XYZ/ \n  Chris@BadlandsBootcamp.com",
+  );
+  assert.equal(footerIsShaped(spaced), false);
+  assert.equal(storedFooterReason(spaced), STORED_FOOTER_REASON);
+  const nbsp = ended("Christopher&nbsp;Mair");
+  assert.equal(storedFooterReason(nbsp), STORED_FOOTER_REASON);
+  const shouted = ended("kind regards,\nCHRIS\n\nchristopher mair").replace(close, "");
+  assert.equal(footerIsShaped(shouted), false);
+  assert.equal(storedFooterReason(shouted), STORED_FOOTER_REASON);
+
+  const html = ended("<p>Christopher Mair</p><p>Founding Partner</p><p>+1 (403) 823 0506</p><p>unearthself.xyz</p>");
+  assert.equal(footerIsShaped(html), false);
+  assert.equal(storedFooterReason(html), STORED_FOOTER_REASON);
+  const htmlCase = ended("<DIV>CHRISTOPHER MAIR</DIV><DIV> founding partner </DIV>");
+  assert.equal(footerIsShaped(htmlCase), false);
+  assert.equal(storedFooterReason(htmlCase), STORED_FOOTER_REASON);
+  const htmlBreaks = ended('Christopher Mair<br>Founding Partner<br><a href="https://unearthself.xyz">unearthself.xyz</a>');
+  assert.equal(footerIsShaped(htmlBreaks), true);
+  assert.equal(storedFooterReason(htmlBreaks), STORED_FOOTER_REASON);
+
+  assert.equal(storedFooterReason(text), null);
+  assert.equal(storedFooterReason(`${text}\n`), null);
+  assert.equal(storedFooterReason(text.replace(close, "\nKind regards,\nChristopher\n\n---")), null);
+  assert.equal(storedFooterReason(text.replace(close, "\nKind regards,\nChristopher\nFounding Partner")), null);
+  assert.equal(storedFooterReason(text.replace(close, "\nChristopher\nFounding Partner")), null);
+  assert.equal(storedFooterReason(text.replace(close, "\nKind regards,\nChristopher\nFounding  Partner")), STORED_FOOTER_REASON);
+  assert.equal(storedFooterReason(`${text}\n\nI can do Tuesday.`), null);
+  assert.equal(storedFooterReason(`${text}\n\nThe evenings end at Basecamp.`), null);
+
+  const above = [
+    ["phone", "Phone: +1 403 823 0506"],
+    ["url", "https://northwind.example/offsite"],
+    ["title", "Founding Partner"],
+    ["basecamp", "Basecamp"],
+    ["site", "https://unearthself.xyz"],
+  ] as const;
+  for (const [name, line] of above) {
+    const body = text.replace(close, `\n${line}${close}`);
+    assert.equal(line.length > 0, true, name);
+    assert.equal(footerIsShaped(body), false, name);
+    assert.equal(storedFooterReason(body), null, name);
+  }
+});
+
+test("every historical footer and the current footer are still refused", () => {
+  const link = unsubscribeUrl("C-1113");
+  assert.ok(link);
+  const letter = noHookLetter(company("C-1113"));
+  assert.ok(letter);
+  const formats = historicalFooters(link);
+  assert.equal(formats.length, 64);
+  for (const format of formats) {
+    assert.equal(storedFooterReason(`${letter.body}\n\n${format.text}`), STORED_FOOTER_REASON, format.id);
+  }
+  for (const current of [unsubscribePlain(link), unsubscribeHtml(link), unsubscribeBlock(link)]) {
+    assert.equal(storedFooterReason(`${letter.body}\n\n${current}`), STORED_FOOTER_REASON);
+  }
+});
+
+test("dry run lists signatory-only card ids, and write mode leaves them and omits the field", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const letter = noHookLetter(company("C-clean"));
+  assert.ok(letter);
+  const link = unsubscribeUrl("C-old");
+  const bothLink = unsubscribeUrl("C-both");
+  assert.ok(link);
+  assert.ok(bothLink);
+  const signatory = `${letter.body}\n\nChristopher Mair\n+1 (403) 823 0506\nunearthself.xyz`;
+  const html = `${letter.body}\n<p>Christopher Mair</p><p>chris@badlandsbootcamp.com</p>`;
+  const above = letter.body.replace("\nKind regards,\nChris", "\n+1 (403) 823 0506\nhttps://unearthself.xyz\nFounding Partner\nBasecamp\n\nKind regards,\nChris");
+  const fields: Record<string, string> = {
+    "C-clean": JSON.stringify(record("C-clean", letter.body)),
+    "C-above": JSON.stringify(record("C-above", above)),
+    "C-sign": JSON.stringify(record("C-sign", signatory)),
+    "C-html": JSON.stringify(record("C-html", html)),
+    "C-old": JSON.stringify(record("C-old", `${letter.body}\n\n${unsubscribeBlock(link)}`)),
+    "C-edit-clean": JSON.stringify(record("C-edit-clean", signatory, letter.body)),
+    "C-edit-dirty": JSON.stringify(record("C-edit-dirty", letter.body, signatory)),
+    "C-both": JSON.stringify(record("C-both", `${letter.body}\n\n${unsubscribeBlock(bothLink)}`, html)),
+  };
+  await redis.hset(HUNTER_OUTREACH_KEY, fields);
+  const before = await redis.hgetall(HUNTER_OUTREACH_KEY);
+  const listed = await runFooterScan({ mode: "dry-run", listSignatoryOnly: true });
+  assert.equal(listed.wrote, false);
+  assert.deepEqual(await redis.hgetall(HUNTER_OUTREACH_KEY), before);
+  assert.deepEqual(listed.signatoryOnly, { count: 4, cardIds: ["C-both", "C-edit-dirty", "C-html", "C-sign"] });
+  assert.equal(JSON.stringify(listed.signatoryOnly).includes("Christopher"), false);
+  assert.equal(JSON.stringify(listed.signatoryOnly).includes("403"), false);
+  assert.equal(listed.matches.some((item) => item.cardId === "C-sign"), false);
+  assert.equal(listed.matches.some((item) => item.cardId === "C-old"), true);
+  assert.equal(listed.matches.some((item) => item.cardId === "C-both" && item.field === "body"), true);
+
+  const hidden = await runFooterScan({ mode: "dry-run" });
+  assert.equal("signatoryOnly" in hidden, false);
+
+  const written = await runFooterScan({ mode: "write", listSignatoryOnly: true });
+  assert.equal("signatoryOnly" in written, false);
+  assert.deepEqual(Object.keys(written), ["mode", "wrote", "matches", "applied", "skippedChanged"]);
+  assert.equal(written.mode, "write");
+  const signKept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-sign")) ?? "{}") as OutreachRecord;
+  assert.equal(signKept.drafts?.["1"]?.body, signatory);
+  const htmlKept = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-html")) ?? "{}") as OutreachRecord;
+  assert.equal(htmlKept.drafts?.["1"]?.body, html);
+  const oldSaved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-old")) ?? "{}") as OutreachRecord;
+  assert.equal(oldSaved.drafts?.["1"]?.body, letter.body);
+  const bothSaved = JSON.parse((await redis.hget(HUNTER_OUTREACH_KEY, "C-both")) ?? "{}") as OutreachRecord;
+  assert.equal(bothSaved.drafts?.["1"]?.body, letter.body);
+  assert.equal(bothSaved.drafts?.["1"]?.editedBody, html);
 });
