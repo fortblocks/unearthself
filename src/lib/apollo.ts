@@ -302,6 +302,21 @@ export function organizationDetail(row: Record<string, unknown> | null) {
   return { city, state, country, rawAddress, industry, employees, keywords };
 }
 
+/**
+ * State and country on Apollo's organization object.
+ * A nested organization is the only source. A row with no nested organization is the organization itself.
+ * The person row, a location object, a raw address, and the company site are not used.
+ */
+export function apolloOrganizationConsentLocation(row: Record<string, unknown> | null): { state: string; country: string } {
+  if (!row) return { state: "", country: "" };
+  const nested = asRecord(row.organization);
+  const source = nested ?? row;
+  return {
+    state: firstText(source.state, source.organization_state),
+    country: firstText(source.country, source.organization_country),
+  };
+}
+
 function factsFromOrganization(org: Record<string, unknown> | null): { industry: string; headcount: string; employeeRange: string } {
   const detail = organizationDetail(org);
   const headcount = detail.employees == null ? "" : String(detail.employees);
@@ -756,6 +771,10 @@ export type ApolloOrganization = {
   website: string;
   place: string;
   country: string;
+  /** State on the organization object. Blank when Apollo did not send one. */
+  state: string;
+  /** Country on that same organization object. Not the person row and not the search country. */
+  orgCountry: string;
   industry: string;
   employees: number | null;
   revenue: number | null;
@@ -787,6 +806,7 @@ export function readApolloOrganization(raw: unknown, searchedCountry?: "Canada" 
   const id = text(row.id) || text(row.organization_id) || text(nested?.id);
   if (!name || !domain || !id) return null;
   const detail = organizationDetail(row);
+  const consentLocation = apolloOrganizationConsentLocation(row);
   // The search country is not this organization's country. A blank stays blank.
   void searchedCountry;
   const country = detail.country || "";
@@ -799,6 +819,8 @@ export function readApolloOrganization(raw: unknown, searchedCountry?: "Canada" 
     website: text(row.website_url) || text(row.website) || (domain ? `https://${domain}` : ""),
     place,
     country,
+    state: consentLocation.state,
+    orgCountry: consentLocation.country,
     industry: detail.industry,
     employees: detail.employees,
     revenue: numberOrNull(row.organization_revenue) ?? numberOrNull(row.annual_revenue),
@@ -847,6 +869,8 @@ function mergeOrganizations(rows: ApolloOrganization[]): ApolloOrganization[] {
       employees: have.employees ?? org.employees,
       place: have.place.length >= org.place.length ? have.place : org.place,
       country: have.country || org.country,
+      state: have.state || org.state,
+      orgCountry: have.orgCountry || org.orgCountry,
       keywords: [...new Set([...have.keywords, ...org.keywords])],
       technologies: have.technologies.length ? have.technologies : org.technologies,
       website: have.website || org.website,

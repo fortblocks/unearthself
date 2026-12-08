@@ -133,6 +133,8 @@ function org(over: Partial<ApolloOrganization> = {}): ApolloOrganization {
     website: "https://northwind.example",
     place: "Calgary, Alberta, Canada",
     country: "Canada",
+    state: "",
+    orgCountry: "",
     industry: "information technology & services",
     employees: 18,
     revenue: null,

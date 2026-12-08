@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { createElement, useState, type ReactElement } from "react";
 import { countryHoldReason } from "../data/hunter-profile.ts";
 import { isClearBuyer, isStoredJudgment } from "./buyer-judgment.ts";
 import type { CocoJoin, DraftSource } from "./hunter-outreach.ts";
@@ -23,6 +23,7 @@ import {
   type ConsentDesk,
 } from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
+import { StatusChip } from "../components/desk/StatusChip.ts";
 import { isTestCard } from "./test-card.ts";
 import { hasUsableEmail } from "./usable-email.ts";
 
@@ -55,6 +56,8 @@ const kickerClass = "text-xs font-semibold tracking-widest text-[#7A5B2B] upperc
 /** A gap in the consent record. Tied to line.missing, so a missing line is red. */
 export const CONSENT_MISSING_LINE_CLASS = "mt-1 text-sm text-red-600";
 const consentLineClass = "mt-1 text-sm text-coal";
+const consentWrapClass = "max-w-full text-pretty break-words";
+const consentDetailClass = "mt-1 text-sm text-pretty text-muted";
 
 /** The named contact's published email. Blank and whitespace count as none. */
 export function hasPublishedEmail(company: { email?: string | null }) {
@@ -213,33 +216,49 @@ function consentPanel(consent?: ConsentDesk) {
       "data-consent-country": consent.country,
     },
     createElement("p", { className: kickerClass }, "Consent"),
-    ...consent.lines.map((line) =>
-      createElement(
-        "p",
-        {
-          key: line.label,
-          className: line.missing ? CONSENT_MISSING_LINE_CLASS : consentLineClass,
-          "data-consent-line": line.label,
-          "data-consent-missing": line.missing ? "true" : "false",
-        },
-        line.href
-          ? createElement(
-              "span",
-              null,
-              "Published email URL: ",
-              createElement(
-                "a",
-                {
-                  href: line.href,
-                  rel: "noopener noreferrer",
-                  className: "font-semibold text-coal underline underline-offset-2",
-                },
-                line.href,
-              ),
-            )
-          : line.text,
-      ),
-    ),
+    ...consent.lines.flatMap((line) => {
+      const warn = line.chip === "warn";
+      const tone = warn ? "mt-1 text-sm" : line.missing ? CONSENT_MISSING_LINE_CLASS : consentLineClass;
+      const nodes: ReactElement[] = [
+        createElement(
+          "p",
+          {
+            key: line.label,
+            className: `${tone} ${consentWrapClass}`,
+            "data-consent-line": line.label,
+            "data-consent-missing": line.missing ? "true" : "false",
+          },
+          line.href
+            ? createElement(
+                "span",
+                null,
+                "Published email URL: ",
+                createElement(
+                  "a",
+                  {
+                    href: line.href,
+                    rel: "noopener noreferrer",
+                    className: "font-semibold text-coal underline underline-offset-2",
+                  },
+                  line.href,
+                ),
+              )
+            : warn
+              ? createElement(StatusChip, { tone: "warn", children: line.chipText ?? line.text })
+              : line.text,
+        ),
+      ];
+      if (line.detail) {
+        nodes.push(
+          createElement(
+            "p",
+            { key: `${line.label}-detail`, className: consentDetailClass, "data-consent-detail": line.label },
+            line.detail,
+          ),
+        );
+      }
+      return nodes;
+    }),
   );
 }
 

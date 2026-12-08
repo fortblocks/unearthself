@@ -16,6 +16,7 @@ import {
   CONSENT_RESOLUTIONS,
   type ConsentResolution,
 } from "./consent-conflict.ts";
+import { consentHasHumanField } from "./lead-consent.ts";
 import { consentNowIso, nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import {
   LEADS_KEY,
@@ -134,7 +135,7 @@ export async function writeStampedCardConsent(input: {
     if (beforeConsentCommit) await beforeConsentCommit();
 
     const recordedAt = nextRecordedAt(company.consent?.recordedAt, consentNowIso());
-    const consent = stampConsent(written.consent, company.consent, recordedAt, input.writer);
+    const consent = stampConsentRecord(written.consent, company.consent, recordedAt, input.writer);
     // Patch this card's consent on the book just read. Do not write a snapshot from before the lock.
     const companies = current.companies.map((item) => (item.id === cardId ? { ...item, consent } : item));
     const next: LeadsBook = { ...current, companies };
@@ -178,7 +179,7 @@ function latestRecordedAt(company: Company): string | undefined {
 }
 
 function staffConsentPresent(consent: LeadConsent | undefined) {
-  return Boolean(consent) && consent?.writer !== "archer";
+  return consentHasHumanField(consent);
 }
 
 /**
@@ -200,7 +201,7 @@ async function keepStaffRecord(
     id: crypto.randomUUID(),
     sourceUrl: draft?.sourceUrl ?? "",
     quote: draft?.quote ?? "",
-    checkedOn: draft?.checkedOn || (finding.country === "Canada" ? finding.checkedOn : ""),
+    checkedOn: draft?.checkedOn || (finding.country === "Canada" ? finding.checkedOn : "") || "",
     recordedAt,
     writer: "archer",
     narrows: draft?.narrows === true,
@@ -291,23 +292,28 @@ function priorEntries(consent: LeadConsent | undefined): ConsentHistoryEntry[] {
   return [...history];
 }
 
+function copyStampMeta(entry: ConsentHistoryEntry, consent: LeadConsent) {
+  if (consent.recordedAt) entry.recordedAt = consent.recordedAt;
+  if (consent.writer) entry.writer = consent.writer;
+  if (consent.source) entry.source = consent.source;
+  if (consent.apolloId) entry.apolloId = consent.apolloId;
+  if (consent.pulledOn) entry.pulledOn = consent.pulledOn;
+  if (consent.wrote?.length) entry.wrote = [...consent.wrote];
+}
+
 function historySnapshot(consent: LeadConsent): ConsentHistoryEntry {
   if (consent.country === "Canada") {
-    const entry: ConsentHistoryEntry = {
-      country: "Canada",
-      checkedOn: consent.checkedOn,
-      noUnsolicitedStatement: consent.noUnsolicitedStatement,
-      roleFit: consent.roleFit,
-    };
+    const entry: ConsentHistoryEntry = { country: "Canada" };
     if (consent.emailSource) entry.emailSource = consent.emailSource;
     if (consent.publishedEmailUrl) entry.publishedEmailUrl = consent.publishedEmailUrl;
-    if (consent.recordedAt) entry.recordedAt = consent.recordedAt;
-    if (consent.writer) entry.writer = consent.writer;
+    if (consent.checkedOn) entry.checkedOn = consent.checkedOn;
+    if (consent.noUnsolicitedStatement) entry.noUnsolicitedStatement = consent.noUnsolicitedStatement;
+    if (consent.roleFit) entry.roleFit = consent.roleFit;
+    copyStampMeta(entry, consent);
     return entry;
   }
   const entry: ConsentHistoryEntry = { country: "United States", state: consent.state };
-  if (consent.recordedAt) entry.recordedAt = consent.recordedAt;
-  if (consent.writer) entry.writer = consent.writer;
+  copyStampMeta(entry, consent);
   return entry;
 }
 
@@ -404,7 +410,7 @@ export async function resolveConsentConflictRecord(input: {
  * Appends the stored record and stamps recordedAt and writer from the server.
  * History is append-only and unbounded. Nothing here caps or trims it.
  */
-function stampConsent(next: LeadConsent, previous: LeadConsent | undefined, recordedAt: string, writer: string): LeadConsent {
+export function stampConsentRecord(next: LeadConsent, previous: LeadConsent | undefined, recordedAt: string, writer: string): LeadConsent {
   const history = priorEntries(previous);
   if (previous) history.push(historySnapshot(previous));
   if (next.country === "Canada") {

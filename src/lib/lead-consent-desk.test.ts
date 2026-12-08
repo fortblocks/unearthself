@@ -469,7 +469,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
       "People Lead books the Edmonton offsite.",
       "People Lead books the Red Deer offsite.",
     ];
-    const winner = consent?.country === "Canada" ? consent.roleFit : "";
+    const winner = consent?.country === "Canada" ? (consent.roleFit ?? "") : "";
     assert.equal(fits.includes(winner), true);
     assert.equal(consent?.recordedAt, times[0]);
     assert.equal(consent?.history?.length, 2);

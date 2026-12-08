@@ -812,6 +812,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
       consent?: typeof canada & {
         writer?: string;
         recordedAt?: string;
+        wrote?: string[];
         history?: Array<{ noUnsolicitedStatement?: string; writer?: string }>;
       };
     };
@@ -825,6 +826,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     delete savedLegal.writer;
     delete savedLegal.recordedAt;
     delete savedLegal.history;
+    delete savedLegal.wrote;
     assert.deepEqual(savedLegal, canada);
     const us = await post("consent-us", { country: "United States", state: "co" }, ARCHER_TOKEN);
     assert.equal(us.status, 200);

@@ -167,7 +167,7 @@ export function consentFacts(consent: LeadConsent | undefined, optedOut: boolean
     state: "",
     emailSource: source,
     addressPublished: source.startsWith("https://"),
-    noUnsolicitedStatement: consent.noUnsolicitedStatement,
+    noUnsolicitedStatement: consent.noUnsolicitedStatement ?? "",
     optOut: optedOut,
   };
 }

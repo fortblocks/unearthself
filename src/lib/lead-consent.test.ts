@@ -21,7 +21,13 @@ test("an Apollo email source passes and the desk line is exact", () => {
   assert.equal(line?.text, "Email source: Apollo (risk accepted by Chris, 1 Dec)");
   const written = readConsentWrite(canadaCard, { ...checked, emailSource: " Apollo " });
   assert.equal(written.ok, true);
-  if (written.ok) assert.deepEqual(written.consent, { ...checked, emailSource: "Apollo" });
+  if (written.ok) {
+    assert.deepEqual(written.consent, {
+      ...checked,
+      emailSource: "Apollo",
+      wrote: ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"],
+    });
+  }
 });
 
 test("an https email source passes and the desk line is the link", () => {
@@ -110,7 +116,7 @@ test("a United States card still requires a state and ignores the Canadian sourc
   assert.equal(consentDesk(ready).lines[0]?.text, "State: Colorado");
   const written = readConsentWrite(place, { country: "United States", state: "co" });
   assert.equal(written.ok, true);
-  if (written.ok) assert.deepEqual(written.consent, { country: "United States", state: "Colorado" });
+  if (written.ok) assert.deepEqual(written.consent, { country: "United States", state: "Colorado", wrote: ["state"] });
   const canadianShape = readConsentWrite(place, { ...checked, emailSource: "Apollo" });
   assert.equal(canadianShape.ok, false);
   if (!canadianShape.ok) assert.equal(canadianShape.field, "country");
