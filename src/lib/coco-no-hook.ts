@@ -26,9 +26,12 @@ export function noHookBodyHasRetiredOpener(body: string) {
   return body.includes(RETIRED_NO_HOOK_OPENER);
 }
 
+/** The letter close. The footer carries the full name, the title, the phone, and the site. */
+export const LETTER_SIGN_OFF = "Kind regards,\nChris";
+
 export const NO_HOOK_TEMPLATE = `Hi {first_name},
 
-I'm Christopher, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
+I'm Chris, one of the founders of Unearth Self. We run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
 ${NO_HOOK_CAME_ACROSS_LINE}
 
@@ -38,10 +41,7 @@ The days follow PACE, a retreat concept we built around Play, Adaptability, Conn
 
 We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
 
-Kind regards,
-Christopher
-
----`;
+${LETTER_SIGN_OFF}`;
 
 /** Same letter. A missing company reason does not change paragraph 2. */
 export const NO_HOOK_FALLBACK = NO_HOOK_TEMPLATE;

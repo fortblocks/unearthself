@@ -1347,20 +1347,20 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     const notice = "Don't want these emails? Unsubscribe here and we won't contact you again.";
     const solicitation = "This is a business solicitation from Unearth Self.";
     const plainLines = [
-      "Christopher Mair, Founding Partner",
-      "+1 403 823 0506",
+      "Christopher Mair",
+      "Founding Partner",
+      "+1 (403) 823 0506",
       "unearthself.xyz",
-      "",
       business,
       address,
       solicitation,
       notice,
     ];
     const htmlLines = [
-      "Christopher Mair, Founding Partner",
-      '<a href="tel:+14038230506">+1 403 823 0506</a>',
-      '<a href="https://www.unearthself.xyz">unearthself.xyz</a>',
-      "",
+      "Christopher Mair",
+      "Founding Partner",
+      '<a href="tel:+14038230506">+1 (403) 823 0506</a>',
+      '<a href="https://unearthself.xyz">unearthself.xyz</a>',
       business,
       address,
       solicitation,
@@ -1372,12 +1372,13 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(html.includes(sender), false);
     assert.equal(text.includes(business), true);
     assert.equal(html.includes(business), true);
-    assert.equal(text.split("\n")[1], "+1 403 823 0506");
-    assert.equal(text.split("\n")[2], "unearthself.xyz");
-    assert.equal(html.includes('href="https://www.unearthself.xyz"'), true);
-    assert.equal(html.includes('href="https://unearthself.xyz"'), false);
+    assert.equal(text.split("\n")[2], "+1 (403) 823 0506");
+    assert.equal(text.split("\n")[3], "unearthself.xyz");
+    assert.equal(html.includes('href="https://unearthself.xyz"'), true);
     assert.equal(html.includes('href="tel:+14038230506"'), true);
     assert.equal(html.includes(">unearthself.xyz</a>"), true);
+    assert.equal(html.includes("https://unearthself.xyz"), true);
+    assert.equal(text.includes("unearthself.xyz"), true);
     assert.equal(text.includes("https://unearthself.xyz"), false);
     assert.equal(text.includes("Phone:"), false);
     assert.equal(html.includes("Phone:"), false);
@@ -1397,10 +1398,10 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(text.includes(`${address}\n${solicitation}\n${notice}\n${link}`), true);
     assert.equal(html.includes(`${address}<br>${solicitation}<br>Don't want these emails? <a href="${link}">Unsubscribe here</a>`), true);
     const choiceB = [
-      "Christopher Mair, Founding Partner",
-      "+1 403 823 0506",
+      "Christopher Mair",
+      "Founding Partner",
+      "+1 (403) 823 0506",
       "unearthself.xyz",
-      "",
       address,
       solicitation,
       notice,
@@ -1423,13 +1424,16 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(sample.text.includes("alex.rivera@northwind.example"), true);
     assert.equal((html.match(/<a /g) ?? []).length, 3);
     assert.equal((sample.html.match(/<a /g) ?? []).length, 3);
+    assert.equal(html.includes('href="tel:+14038230506"'), true);
+    assert.equal(text.includes("tel:"), false);
   });
 
   test("the phone gate accepts only the unlabeled number on its own line", () => {
-    assert.equal(OUTREACH_PHONE_LINE, "+1 403 823 0506");
+    assert.equal(OUTREACH_PHONE_LINE, "+1 (403) 823 0506");
     assert.equal(plainFooterHasPhoneLine(`Hello\n${OUTREACH_PHONE_LINE}\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada`), true);
     assert.equal(plainFooterHasPhoneLine("Phone: +1 403 823 0506"), false);
-    assert.equal(plainFooterHasPhoneLine("+1 403 823 0506 extra"), false);
+    assert.equal(plainFooterHasPhoneLine("+1 403 823 0506"), false);
+    assert.equal(plainFooterHasPhoneLine(`${OUTREACH_PHONE_LINE} extra`), false);
     assert.equal(plainFooterHasPhoneLine("a letter with no number"), false);
     const link = "https://www.unearthself.xyz/u/example-not-a-live-link";
     assert.equal(plainFooterHasPhoneLine(unsubscribePlain(link)), true);

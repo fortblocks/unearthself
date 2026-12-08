@@ -11,6 +11,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { letterVoiceReference } from "./coco-letter.ts";
+import { storedFooterReason, STORED_FOOTER_REASON } from "./footer-scan.ts";
 import { NO_HOOK_TEMPLATE_DRIFT, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import type { GmailSender } from "./gmail-sender.ts";
 import { humanizerCheck } from "./humanizer.ts";
@@ -105,6 +106,7 @@ export type OutreachPreview = {
   html: string;
   text: string;
   contentHash: string;
+  warning?: string;
 };
 
 export type OutreachSendResult = {
@@ -373,6 +375,16 @@ async function assessOutreachSend(input: {
   const linkForDrift = unsubscribeUrl(company.id);
   const driftKey = String(input.touch) as "1" | "2" | "3";
   const driftDraft = input.touch === 1 || input.touch === 2 || input.touch === 3 ? record?.drafts?.[driftKey] : undefined;
+  const storedBody = driftDraft?.editedBody ?? driftDraft?.body ?? "";
+  if (storedFooterReason(storedBody)) {
+    return {
+      ok: false,
+      reason: STORED_FOOTER_REASON,
+      rules: [],
+      recipient,
+      subject: (driftDraft?.editedSubject ?? driftDraft?.subject ?? "").replace(/[\r\n]+/g, " ").trim(),
+    };
+  }
   if (driftDraft?.noHook === true && noHookSlotsAllowPreClear(company)) {
     const driftSubject = driftDraft.editedSubject ?? driftDraft.subject ?? "";
     const driftBody = driftDraft.editedBody ?? driftDraft.body ?? "";
@@ -548,7 +560,8 @@ export async function outreachSendRefusal(input: {
 
 /** What would be sent. The footer is appended here even while OUTREACH_SEND_ENABLED is false. */
 export async function previewOutreach(cardId: string, touch: number): Promise<OutreachPreview> {
-  const { rendered } = await loadSendable(cardId, touch);
+  const { rendered, copy } = await loadSendable(cardId, touch);
+  const warning = storedFooterReason(copy.body);
   return {
     to: rendered.to,
     from: rendered.from,
@@ -556,6 +569,7 @@ export async function previewOutreach(cardId: string, touch: number): Promise<Ou
     html: rendered.html,
     text: rendered.text,
     contentHash: outreachContentHash(rendered),
+    ...(warning ? { warning } : {}),
   };
 }
 

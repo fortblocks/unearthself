@@ -53,12 +53,17 @@ function escapeHtml(value: string) {
   });
 }
 
+/** Links the brand name as it is written. A hostname such as unearthself.xyz is left alone. */
+function linkBrand(escaped: string) {
+  return escaped.replace(/(?<![/\w@.-])Unearth\s*self(?!\.[\w-])/gi, (match) => `<a href="https://unearthself.xyz">${match}</a>`);
+}
+
 function letterHtml(letter: string, footerHtml: string) {
   const paragraphs = letter
     .split(/\n{2,}/)
     .map((part) => part.trim())
     .filter(Boolean)
-    .map((part) => `<p>${escapeHtml(part).replace(/\n/g, "<br>\n")}</p>`);
+    .map((part) => `<p>${linkBrand(escapeHtml(part)).replace(/\n/g, "<br>\n")}</p>`);
   const footer = footerHtml
     .split("<br><br>")
     .map((part) => part.trim())

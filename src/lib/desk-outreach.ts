@@ -35,6 +35,7 @@ export type DeskOutreachPreview =
       touch: number;
       sendRefusal: string;
       sendRules: string[];
+      warning?: string;
     }
   | { ok: false; reason: string };
 

@@ -12,8 +12,8 @@ import {
 
 test("the run summary logs Apollo counts without a name or an email", () => {
   const lines: string[] = [];
-  const original = console.log;
-  console.log = (line?: unknown) => {
+  const original = console.warn;
+  console.warn = (line?: unknown) => {
     lines.push(String(line ?? ""));
   };
   try {
@@ -33,14 +33,15 @@ test("the run summary logs Apollo counts without a name or an email", () => {
       apollo: { searches: 4, reveals: 2, verifiedEmails: 1, contactReady: 1, failures: { unverified: 1, "http-429": 1 } },
     });
   } finally {
-    console.log = original;
+    console.warn = original;
   }
-  const logged = JSON.parse(lines[0] ?? "{}") as { hunterRun?: { apollo?: { searches: number; reveals: number; verifiedEmails: number; contactReady: number; failures: Record<string, number> } } };
+  const logged = JSON.parse(lines[0] ?? "{}") as { hunterRun?: { apollo?: { searches: number; reveals: number; verifiedEmails: number; contactReady: number; failures: Record<string, number>; note?: string } } };
   assert.equal(logged.hunterRun?.apollo?.searches, 4);
   assert.equal(logged.hunterRun?.apollo?.reveals, 2);
   assert.equal(logged.hunterRun?.apollo?.verifiedEmails, 1);
   assert.equal(logged.hunterRun?.apollo?.contactReady, 1);
   assert.equal(logged.hunterRun?.apollo?.failures.unverified, 1);
+  assert.equal(logged.hunterRun?.apollo?.note, "Apollo email not verified Apollo request failed: HTTP 429");
   assert.equal(lines[0]?.includes("@"), false);
 });
 

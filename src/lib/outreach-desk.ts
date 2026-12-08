@@ -14,24 +14,19 @@ export const UNSUBSCRIBE_NOTICE = "Don't want these emails? Unsubscribe here and
 /** Previous footer opener. A stored draft can still end with this sentence. */
 export const OUTREACH_SENDER_LINE = "Sent by Christopher Mair on behalf of Unearth Self, a trading name of RA Hamilton Limited.";
 
-/** Same sentence. letterWithoutUnsubscribe cuts a stored draft here. */
+/** Same sentence. A stored draft may still contain it. Send does not search for it. */
 export const RETIRED_SENDER_LINE = OUTREACH_SENDER_LINE;
 
 export const OUTREACH_SIGNATORY_NAME = "Christopher Mair";
 export const OUTREACH_SIGNATORY_TITLE = "Founding Partner";
-/** Name and title on one footer line. The letter sign-off above the separator is only "Christopher". */
-export const OUTREACH_SIGNATORY_LINE = `${OUTREACH_SIGNATORY_NAME}, ${OUTREACH_SIGNATORY_TITLE}`;
-/** The phone number on its own footer line. No "Phone:" label. */
-export const OUTREACH_PHONE_LINE = "+1 403 823 0506";
+/** The four-line block prints this. The previous footer said "Phone: +1 403 823 0506", the same number. */
+export const OUTREACH_PHONE_LINE = "+1 (403) 823 0506";
 /** HTML only. The visible line stays OUTREACH_PHONE_LINE. */
 export const OUTREACH_PHONE_TEL = "tel:+14038230506";
 
-/**
- * Hostname on its own footer line, in plain text and as the HTML link text. No "Website:" label.
- * The anchor uses the canonical host. Apex unearthself.xyz redirects there, and /u/ is served on the same host.
- */
+/** Hostname shown as the link text. Plain text uses the same hostname, not the https URL. */
 export const OUTREACH_FOOTER_SITE_LABEL = "unearthself.xyz";
-export const OUTREACH_FOOTER_SITE_URL = "https://www.unearthself.xyz";
+export const OUTREACH_FOOTER_SITE_URL = "https://unearthself.xyz";
 
 /** The postal address already printed in the email, without the site or mailbox that used to share the line. */
 export const OUTREACH_EMAIL_ADDRESS = "356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada";
@@ -68,12 +63,10 @@ export function escapeHtml(value: string) {
 
 /**
  * The lines of the footer, without the unsubscribe URL.
- * `site` is the HTML anchor or the bare hostname.
- * An empty line separates the signature (name, phone, site) from the compliance block.
- * Choice A puts the business line first in that block. The address, solicitation line, and unsubscribe line follow it.
+ * `site` is the HTML anchor or the plain hostname. Choice A inserts the business line under the site.
  */
 function outreachFooterLines(site: string, choice: BadlandsFooterChoice): string[] {
-  const lines = [OUTREACH_SIGNATORY_LINE, OUTREACH_PHONE_LINE, site, ""];
+  const lines = [OUTREACH_SIGNATORY_NAME, OUTREACH_SIGNATORY_TITLE, OUTREACH_PHONE_LINE, site];
   if (choice === "A") lines.push(BADLANDS_BUSINESS_LINE);
   lines.push(OUTREACH_EMAIL_ADDRESS, OUTREACH_SOLICITATION_LINE, UNSUBSCRIBE_NOTICE);
   return lines;
@@ -88,7 +81,7 @@ export function footerSiteHtml() {
   return `<a href="${escapeHtml(OUTREACH_FOOTER_SITE_URL)}">${escapeHtml(OUTREACH_FOOTER_SITE_LABEL)}</a>`;
 }
 
-function footerPhoneHtml() {
+export function footerPhoneHtml() {
   return `<a href="${OUTREACH_PHONE_TEL}">${escapeHtml(OUTREACH_PHONE_LINE)}</a>`;
 }
 
@@ -96,10 +89,7 @@ function unsubscribeNoticeHtml(link: string) {
   return `Don't want these emails? <a href="${escapeHtml(link)}">Unsubscribe here</a> and we won't contact you again.`;
 }
 
-/**
- * HTML footer. The phone, the site, and "Unsubscribe here" are links.
- * A blank line separates the signature from the compliance block.
- */
+/** HTML footer. The phone, the site, and "Unsubscribe here" are links. Choice A puts the business line under the site. */
 export function unsubscribeHtml(link: string, choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE) {
   return outreachFooterLines(footerSiteHtml(), choice)
     .map((line) => {
@@ -110,7 +100,7 @@ export function unsubscribeHtml(link: string, choice: BadlandsFooterChoice = BAD
     .join("<br>");
 }
 
-/** Plain-text footer. A blank line separates the signature from the compliance block. The unsubscribe URL is the last line. */
+/** Plain-text footer. The site line is the hostname. The unsubscribe URL is the last line. */
 export function unsubscribePlain(link: string, choice: BadlandsFooterChoice = BADLANDS_FOOTER_CHOICE) {
   return `${outreachFooterPlainLines(choice).join("\n")}\n${link}`;
 }
@@ -121,9 +111,13 @@ export function sendingOffDeskLine(error: string): string | null {
   return "Sending is off. Nothing was sent.";
 }
 
-/** Muted card preview. Plain text for choice A, with no HTML anchor. */
-export function outreachFooterPreview(): string {
-  return `Email footer (added automatically):\n${outreachFooterPlainLines(BADLANDS_FOOTER_CHOICE).join("\n")}`;
+/**
+ * The read-only card preview. The words are the plain-text footer Send appends.
+ * A card link is included when the desk has one.
+ */
+export function outreachFooterPreview(link?: string | null): string {
+  const footer = link ? unsubscribePlain(link) : outreachFooterPlainLines(BADLANDS_FOOTER_CHOICE).join("\n");
+  return `Email footer (added automatically):\n${footer}`;
 }
 
 export function unsubscribeBlock(link: string) {
@@ -131,56 +125,16 @@ export function unsubscribeBlock(link: string) {
 }
 
 /**
- * Append the HTML anchor and the plain-text fallback when the draft does not already contain the URL.
- * A body that already contains the URL is left as it was.
+ * Does not append a footer. The letter is stored as the body, and Send adds the footer.
+ * The return shape stays so older callers keep compiling.
  */
-export function ensureUnsubscribeLink(body: string, link: string): { body: string; appended: boolean } {
-  if (body.includes(link)) return { body, appended: false };
-  const block = unsubscribeBlock(link);
-  const trimmed = body.replace(/\s+$/g, "");
-  if (!trimmed) return { body: block, appended: true };
-  return { body: `${trimmed}\n\n${block}`, appended: true };
+export function ensureUnsubscribeLink(body: string, _link: string): { body: string; appended: boolean } {
+  return { body, appended: false };
 }
 
-/** The letter without the unsubscribe footer, so the desk can show the anchor instead of the raw URL. */
-export function letterWithoutUnsubscribe(body: string, link: string | null) {
-  if (!link) return body;
-  let next = body;
-  const blocks = [unsubscribeBlock(link)];
-  for (const choice of ["A", "B"] as const) {
-    blocks.unshift(`${unsubscribeHtml(link, choice)}\n${unsubscribePlain(link, choice)}`);
-  }
-  let stripped = false;
-  for (const footer of blocks) {
-    const block = `\n\n${footer}`;
-    if (next.endsWith(block)) {
-      next = next.slice(0, -block.length);
-      stripped = true;
-      break;
-    }
-  }
-  if (!stripped) {
-    for (const choice of ["A", "B"] as const) {
-      next = next.split(unsubscribeHtml(link, choice)).join("");
-      next = next.split(unsubscribePlain(link, choice)).join("");
-    }
-    next = next.split(unsubscribeHtml(link)).join("");
-    next = next.split(unsubscribePlain(link)).join("");
-    const trailing = `\n\n${link}`;
-    if (next.endsWith(trailing)) next = next.slice(0, -trailing.length);
-    else if (next.trim() === link) next = "";
-  }
-  const legacyHtml = `<a href="${escapeHtml(link)}">unsubscribe</a>`;
-  const legacyPlain = `unsubscribe: ${link}`;
-  const previousHtml = `Don't want these emails? <a href="${escapeHtml(link)}">Unsubscribe here</a> and we won't contact you again.`;
-  const previousPlain = `Don't want these emails? Unsubscribe here: ${link} and we won't contact you again.`;
-  next = next.split(legacyHtml).join("");
-  next = next.split(legacyPlain).join("");
-  next = next.split(previousHtml).join("");
-  next = next.split(previousPlain).join("");
-  const retired = next.indexOf(RETIRED_SENDER_LINE);
-  if (retired >= 0) next = next.slice(0, retired);
-  return next.replace(/[ \t]+$/g, "").replace(/\n{3,}/g, "\n\n").replace(/\s+$/g, "");
+/** The letter body, unchanged. Sending appends the footer itself. */
+export function letterWithoutUnsubscribe(body: string, _link: string | null) {
+  return body;
 }
 
 export function draftEditWarnings(subject: string, body: string) {

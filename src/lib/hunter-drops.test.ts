@@ -36,6 +36,9 @@ test("each reason uses its own label and a zero count stays hidden", () => {
   for (const reason of DROP_REASONS) {
     const other: DropReason = reason === "duplicate" ? "no-mx" : "duplicate";
     const drops: Partial<Record<DropReason, number>> = { [reason]: 1, [other]: 0 };
-    assert.equal(formatFunnelDrops({ drops }), `Dropped: 1 ${DROP_LABELS[reason]}`);
+    const expected = reason === "merged-existing"
+      ? `Merged: 1 ${DROP_LABELS[reason]}`
+      : `Dropped: 1 ${DROP_LABELS[reason]}`;
+    assert.equal(formatFunnelDrops({ drops }), expected);
   }
 });
