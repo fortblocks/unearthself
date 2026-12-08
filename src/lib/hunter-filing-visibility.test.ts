@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { APOLLO_QUEUE_EMPTY, buyerTitlesAtCompany, enrichHunterContacts, type ApolloOrganization } from "./apollo.ts";
 import { useBuyerJudgeForTests } from "./buyer-judgment-server.ts";
-import { acceptPage, freshCampaign, HUNTER_CAMPAIGN_KEY } from "./hunter-campaign.ts";
+import { acceptPage, CAMPAIGN_PAGES_PER_REGION, freshCampaign, HUNTER_CAMPAIGN_KEY, type CampaignState } from "./hunter-campaign.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { formatFunnelDrops } from "./hunter-drops.ts";
 import { logHunterRunLine, type HunterRunStages } from "./hunter-runs.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
-import { emptyBook, LEADS_KEY, useRedisClientForTests } from "./leads-book.ts";
+import { emptyBook, LEADS_KEY, parseBook, useRedisClientForTests } from "./leads-book.ts";
 import {
   fileHunterCards,
   runHunterBatch,
@@ -1042,10 +1042,321 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
       assert.equal(result.ok, true);
       const lines = requeueLines(consoles.info);
       assert.equal(lines.length, 1);
-      assert.equal(lines[0]?.count, 2);
+      // Cities, the empty Canada pass falling through to that same row, then cities again.
+      assert.equal(lines[0]?.count, 3);
     } finally {
       consoles.restore();
       restoreRun(previousFetch, env);
     }
   });
+
+  test("an empty cities pass draws Canada-wide and the cards stay region Canada", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const wide = org({ id: "wide-1", name: "Wide Co", domain: "wide.example", website: "https://wide.example" });
+    const south = org({ id: "south-1", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = acceptPage(acceptPage(freshCampaign(today), "canada", [wide], today, 4).state, "us", [south], today, 4).state;
+    const searches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const run = await runOneCampaignPass(seeded);
+    assert.equal(run.result.ok, true);
+    const pass = run.pass;
+    assert.ok(pass);
+    assert.equal(pass.queue, "canada");
+    assert.equal(pass.fallThrough, true);
+    assert.equal(pass.drawn > 0, true);
+    assert.equal(run.book.companies.length, 1);
+    assert.equal(run.book.companies[0]?.domain, "wide.example");
+    assert.equal(run.book.companies[0]?.hunterRegion, "canada");
+    assert.equal(run.book.companies[0]?.lineage?.query.includes("queue:canada"), true);
+    assert.equal(run.campaign.drawCursor, 1);
+    assert.equal(run.campaign.pagesPulled.cities, 1);
+    assert.equal(run.campaign.pagesPulled.canada, seeded.pagesPulled.canada);
+    assert.equal(run.campaign.pagesPulled.us, seeded.pagesPulled.us);
+    assert.equal(run.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
+    assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
+    assert.equal(searches.some((call) => call.locations?.includes("Edmonton, Alberta, Canada")), true);
+  });
+
+  test("an empty Canada-wide pass draws the city queue and the cards stay region Canada", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const city = org({ id: "city-1", name: "City Co", domain: "city.example", website: "https://city.example" });
+    const south = org({ id: "south-2", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = acceptPage(acceptPage(freshCampaign(today), "cities", [city], today, 4).state, "us", [south], today, 4).state;
+    const searches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const run = await runOneCampaignPass({ ...seeded, drawCursor: 1 });
+    assert.equal(run.result.ok, true);
+    const pass = run.pass;
+    assert.ok(pass);
+    assert.equal(pass.queue, "cities");
+    assert.equal(pass.fallThrough, true);
+    assert.equal(pass.drawn > 0, true);
+    assert.equal(run.book.companies[0]?.domain, "city.example");
+    assert.equal(run.book.companies[0]?.hunterRegion, "canada");
+    assert.equal(run.campaign.drawCursor, 2);
+    assert.equal(run.campaign.pagesPulled.canada, 1);
+    assert.equal(run.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
+    assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
+    assert.deepEqual(searches[0]?.locations, ["Canada"]);
+  });
+
+  test("both Canada queues empty ends the pass with no United States draw", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const south = org({ id: "south-3", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = acceptPage(freshCampaign(today), "us", [south], today, 4).state;
+    const searches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const run = await runOneCampaignPass(seeded);
+    assert.equal(run.result.ok, true);
+    if (run.result.ok) assert.equal("filed" in run.result ? run.result.filed : 0, 0);
+    const pass = run.pass;
+    assert.ok(pass);
+    assert.equal(pass.drawn, 0);
+    assert.equal(pass.queue, "canada");
+    assert.equal(pass.fallThrough, true);
+    assert.equal(pass.why, "queue is empty");
+    assert.equal(run.book.companies.length, 0);
+    assert.equal(run.campaign.drawCursor, 1);
+    assert.equal(run.campaign.pagesPulled.cities, 1);
+    assert.equal(run.campaign.pagesPulled.canada, 1);
+    assert.equal(run.campaign.pagesPulled.us, seeded.pagesPulled.us);
+    assert.equal(run.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
+    assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
+    assert.equal(searches.length, 2);
+  });
+
+  test("a United States pass draws its own queue and never falls through", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const wide = org({ id: "wide-2", name: "Wide Co", domain: "wide.example", website: "https://wide.example" });
+    const city = org({ id: "city-2", name: "City Co", domain: "city.example", website: "https://city.example" });
+    const south = org({ id: "south-4", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = acceptPage(
+      acceptPage(acceptPage(freshCampaign(today), "canada", [wide], today, 4).state, "cities", [city], today, 4).state,
+      "us",
+      [south],
+      today,
+      4,
+    ).state;
+    const searches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const drawn = await runOneCampaignPass({ ...seeded, drawCursor: 4 });
+    assert.equal(drawn.result.ok, true);
+    const pass = drawn.pass;
+    assert.ok(pass);
+    assert.equal(pass.queue, "us");
+    assert.equal(pass.fallThrough, false);
+    assert.equal(pass.drawn > 0, true);
+    assert.equal(drawn.book.companies.length, 1);
+    assert.equal(drawn.book.companies[0]?.domain, "south.example");
+    assert.equal(drawn.book.companies[0]?.hunterRegion, "us");
+    assert.equal(drawn.campaign.drawCursor, 5);
+    assert.equal(drawn.campaign.queued.find((row) => row.domain === "wide.example")?.status, "queued");
+    assert.equal(drawn.campaign.queued.find((row) => row.domain === "city.example")?.status, "queued");
+    assert.equal(searches.length, 0);
+
+    const emptyUs = acceptPage(acceptPage(freshCampaign(today), "canada", [wide], today, 4).state, "cities", [city], today, 4).state;
+    const emptySearches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        emptySearches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const missed = await runOneCampaignPass({ ...emptyUs, drawCursor: 4 });
+    const emptyPass = missed.pass;
+    assert.ok(emptyPass);
+    assert.equal(emptyPass.queue, "us");
+    assert.equal(emptyPass.fallThrough, false);
+    assert.equal(emptyPass.drawn, 0);
+    assert.equal(missed.book.companies.length, 0);
+    assert.equal(missed.campaign.drawCursor, 5);
+    assert.equal(missed.campaign.queued.find((row) => row.domain === "wide.example")?.status, "queued");
+    assert.equal(missed.campaign.queued.find((row) => row.domain === "city.example")?.status, "queued");
+    assert.deepEqual(emptySearches.map((call) => call.country), ["United States"]);
+    assert.equal(emptySearches.some((call) => call.locations?.includes("Canada") || call.locations?.includes("Edmonton, Alberta, Canada")), false);
+  });
+
+  test("the pass stage log includes the drawn queue and the fall-through flag", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const wide = org({ id: "wide-3", name: "Wide Co", domain: "wide.example", website: "https://wide.example" });
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async () => ({ organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const }),
+    });
+    const fell = await runOneCampaignPass(acceptPage(freshCampaign(today), "canada", [wide], today, 4).state);
+    const fellLine = fell.raw.find((line) => line.includes("\"hunterRun\""));
+    assert.ok(fellLine);
+    assert.match(fellLine, /"queue":"canada"/);
+    assert.match(fellLine, /"fallThrough":true/);
+    assert.equal(fell.pass?.queue, "canada");
+    assert.equal(fell.pass?.fallThrough, true);
+
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async () => {
+        throw new Error("company search should not run");
+      },
+    });
+    const own = await runOneCampaignPass({
+      ...acceptPage(freshCampaign(today), "cities", [org()], today, 4).state,
+      exhausted: { cities: true, canada: true, us: true },
+    });
+    const ownLine = own.raw.find((line) => line.includes("\"hunterRun\""));
+    assert.ok(ownLine);
+    assert.match(ownLine, /"queue":"cities"/);
+    assert.match(ownLine, /"fallThrough":false/);
+    assert.equal(own.pass?.fallThrough, false);
+    assert.equal(own.pass?.queue, "cities");
+  });
+
+  test("a fall-through page counts toward that queue's weekly cap", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const capped = {
+      ...freshCampaign(today),
+      pagesPulled: { cities: 0, canada: CAMPAIGN_PAGES_PER_REGION, us: 0 },
+      nextPage: { cities: 1, canada: CAMPAIGN_PAGES_PER_REGION + 1, us: 1 },
+    };
+    const searches: { locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const run = await runOneCampaignPass(capped);
+    assert.equal(run.pass?.fallThrough, true);
+    assert.equal(run.pass?.queue, "canada");
+    assert.equal(run.pass?.drawn, 0);
+    assert.equal(run.campaign.pagesPulled.cities, 1);
+    assert.equal(run.campaign.pagesPulled.canada, CAMPAIGN_PAGES_PER_REGION);
+    assert.equal(run.campaign.pagesPulled.us, 0);
+    assert.equal(searches.some((call) => call.locations?.includes("Canada") && !call.locations.includes("Edmonton, Alberta, Canada")), false);
+    assert.equal(searches.some((call) => call.locations?.includes("United States")), false);
+  });
+
+  test("a failed partner search ends the pass, advances the cursor, and the next run reaches the United States", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const south = org({ id: "south-w2", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = {
+      ...acceptPage(freshCampaign(today), "us", [south], today, 4).state,
+      drawCursor: 3,
+      exhausted: { cities: false, canada: true, us: true },
+    };
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async () => ({ failure: "Apollo HTTP 503" }),
+    });
+    const failed = await runOneCampaignPass(seeded, "2");
+    assert.equal(failed.passes.length, 1);
+    assert.equal(failed.passes[0]?.queue, "cities");
+    assert.equal(failed.passes[0]?.fallThrough, true);
+    assert.equal(failed.passes[0]?.drawn, 0);
+    assert.equal(failed.passes[0]?.why, "Apollo request failed: http-503");
+    assert.equal(failed.campaign.drawCursor, 4);
+    assert.equal(failed.campaign.planNote.includes("Apollo HTTP 503"), true);
+    assert.equal((failed.line?.apollo?.failures?.["http-503"] ?? 0) >= 1, true);
+    assert.match(failed.line?.apollo?.note ?? "", /Apollo company search failed/);
+    assert.equal(failed.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
+
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async () => {
+        throw new Error("the United States pass should draw its own queue");
+      },
+    });
+    const next = await runOneCampaignPass(failed.campaign);
+    assert.equal(next.pass?.queue, "us");
+    assert.equal(next.pass?.fallThrough, false);
+    assert.equal((next.pass?.drawn ?? 0) > 0, true);
+    assert.equal(next.campaign.drawCursor, 5);
+  });
+
+  test("an empty partner page does not stop the run before the United States slot", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const south = org({ id: "south-w3", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = {
+      ...acceptPage(freshCampaign(today), "us", [south], today, 4).state,
+      drawCursor: 3,
+      exhausted: { cities: false, canada: true, us: true },
+    };
+    const searches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const run = await runOneCampaignPass(seeded, "2");
+    assert.equal(run.passes.length, 2);
+    assert.equal(run.passes[0]?.queue, "cities");
+    assert.equal(run.passes[0]?.fallThrough, true);
+    assert.equal(run.passes[0]?.drawn, 0);
+    assert.equal(run.passes[0]?.why, "queue is empty");
+    assert.equal(run.passes[1]?.queue, "us");
+    assert.equal(run.passes[1]?.fallThrough, false);
+    assert.equal((run.passes[1]?.drawn ?? 0) > 0, true);
+    assert.equal(run.campaign.drawCursor, 5);
+    assert.equal(run.campaign.planNote.includes("out of Apollo results"), false);
+    assert.equal(searches.length, 1);
+    assert.equal(searches[0]?.locations?.includes("Edmonton, Alberta, Canada"), true);
+    assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
+  });
 });
+
+async function runOneCampaignPass(state: CampaignState, passes = "1") {
+  const redis = memoryRedis();
+  const env = holdEnv(["HUNTER_KILL_SWITCH", "HUNTER_COMPANY_SOURCE", "HUNTER_CALLS_PER_RUN"]);
+  delete process.env.HUNTER_KILL_SWITCH;
+  delete process.env.HUNTER_COMPANY_SOURCE;
+  process.env.HUNTER_CALLS_PER_RUN = passes;
+  const previousFetch = installRun(redis);
+  await redis.set(LEADS_KEY, emptyBook());
+  await redis.set(
+    HUNTER_CAMPAIGN_KEY,
+    JSON.stringify({
+      ...state,
+      canadaSize: state.canadaSize ?? 12,
+      usSize: state.usSize ?? 40,
+    }),
+  );
+  const consoles = captureConsoles();
+  try {
+    const result = await runHunterBatch(HUNT_AT);
+    const raw = [...consoles.logged, ...consoles.warned, ...consoles.erred];
+    const line = hunterRuns(raw)[0];
+    const saved = await redis.get<string>(HUNTER_CAMPAIGN_KEY);
+    const campaign = (typeof saved === "string" ? JSON.parse(saved) : saved) as CampaignState;
+    const stages = line?.stages?.passes ?? [];
+    return { result, pass: stages[0], passes: stages, line, book: parseBook(await redis.get(LEADS_KEY)), campaign, raw };
+  } finally {
+    consoles.restore();
+    restoreRun(previousFetch, env);
+  }
+}

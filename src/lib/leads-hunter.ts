@@ -16,6 +16,7 @@ import {
   applyBuyerTitleBoost,
   CAMPAIGN_COMPANIES_PER_PASS,
   collectRegion,
+  THREE_CITY_LOCATIONS,
   companySource,
   holdFilingRows,
   rejectedDomainsForFiling,
@@ -36,8 +37,10 @@ import {
   signedSegment,
   stampSearchIndustry,
   withMondaySuggestion,
+  type CampaignQueue,
   type CampaignState,
   type OutcomeRow,
+  type RankedCompany,
 } from "./hunter-campaign.ts";
 import { buyerCheckInput, isClearBuyer, isStoredJudgment, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
 import { judgeBuyerFit } from "./buyer-judgment-server.ts";
@@ -1880,6 +1883,21 @@ async function confirmCampaignAfterPersist(
   await saveCampaign(redis, settleFiledRows(state, pending, presentDomains, rejectedDomains, requeueTally));
 }
 
+function campaignQueueTarget(queue: CampaignQueue): { tier: "three-city" | "canada" | "us"; locations: string[]; name: string } {
+  if (queue === "cities") {
+    return { tier: "three-city", locations: [...THREE_CITY_LOCATIONS], name: "Edmonton, Calgary, and Red Deer" };
+  }
+  if (queue === "us") return { tier: "us", locations: ["United States"], name: "the United States" };
+  return { tier: "canada", locations: ["Canada"], name: "Canada" };
+}
+
+/** Cities and Canada-wide only. A United States queue has no partner. */
+function otherCanadaQueue(queue: CampaignQueue): "cities" | "canada" | null {
+  if (queue === "cities") return "canada";
+  if (queue === "canada") return "cities";
+  return null;
+}
+
 async function prepareCampaignDrafts(
   redis: { get<T>(key: string): Promise<T | null>; set(key: string, value: unknown): Promise<unknown>; incrby?: (key: string, amount: number) => Promise<number> },
   input: { today: string; known: Set<string>; companies: Company[]; timeLeft: () => number },
@@ -1894,6 +1912,8 @@ async function prepareCampaignDrafts(
   emptyWhy: string;
   apolloFailures: Record<string, number>;
   apolloFailureNote: string;
+  queue: CampaignQueue;
+  fallThrough: boolean;
 }> {
   let state = await readCampaign(redis, input.today);
   const reviewedBySegment: Record<string, number> = {};
@@ -1959,95 +1979,121 @@ async function prepareCampaignDrafts(
   }
   const draw = searchDraw(state.drawCursor, state.split);
   const region = draw.region;
-  const queue = draw.queue;
   const briefDerivation = await loadBriefDerivation(redis);
-  const lineageQuery = lineageQueryForCampaign({ segmentId: segment.id, queue }, briefDerivation);
-  const queueName = queue === "cities" ? "Edmonton, Calgary, and Red Deer" : queue === "us" ? "the United States" : "Canada";
-  let collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
-  state = collected.state;
-  let taken = collected.taken;
-  let pulledPage = false;
-  if (taken.length === 0 && needsAnotherPage(state, queue) && key && input.timeLeft() > 5_000) {
-    const searched = await searchCompanies({
-      country: queue === "us" ? "United States" : "Canada",
-      locations: draw.locations,
-      industries: segment.industries,
-      employeeRanges: campaignEmployeeRanges(state.employeeRange),
-      page: state.nextPage[queue],
-      perPage: 100,
-      apiKey: key,
-      sleep: async () => {},
-      timeoutMs: Math.min(20_000, input.timeLeft()),
-    });
-    if ("failure" in searched) {
-      noteApolloFailure(searched.failure, "Apollo company search failed");
-      const note = runNoteFor([searched.failure]);
-      await saveCampaign(redis, { ...state, planNote: note });
-      return {
-        drafts: [],
-        query: lineageQuery,
-        regionId: region,
-        note,
-        alarm: "",
-        pendingFile: [],
-        source: "none" as const,
-        emptyWhy: `Apollo request failed: ${apolloFailureCode(searched.failure)}`,
-        apolloFailures,
-        apolloFailureNote: failureNotes.join(" "),
-      };
-    }
-    const month = input.today.slice(0, 7);
-    if (redis.incrby) {
-      await redis.incrby(apolloCreditKey(month), searched.credits);
-      await redis.incrby(apolloCreditKey(input.today), searched.credits);
-    }
-    const accepted = acceptPage(
-      state,
-      queue,
-      searched.organizations.map((org) => stampSearchIndustry(org, segment.industries)),
-      input.today,
-      searched.totalPages,
-    );
-    state = accepted.state;
-    pulledPage = true;
-    const dropNote = pageDropNote(accepted);
-    console.info(JSON.stringify({ hunter: "campaign-page", region, queue, tier: draw.tier, returned: accepted.returned, seen: accepted.seen, outOfRegion: accepted.outOfRegion, rerouted: accepted.rerouted, added: accepted.added }));
-    lines.push(dropNote);
-    if (accepted.added > 0 && input.timeLeft() > 8_000) {
-      const top = [...state.queued].filter((row) => (row.queue ?? row.region) === queue && row.page === state.nextPage[queue] - 1).sort((a, b) => b.score - a.score).slice(0, 5);
-      const titles: Record<string, string[]> = {};
-      for (const row of top) {
-        if (input.timeLeft() < 2_000) break;
-        const found = await buyerTitlesAtCompany({ domain: row.domain, org: row.name, apiKey: key, sleep: async () => {}, timeoutMs: Math.min(8_000, input.timeLeft()) });
-        if (found.failure) {
-          noteApolloFailure(found.failure, "Apollo buyer title lookup failed");
-          titles[row.domain] = [];
-        } else {
-          titles[row.domain] = found.titles;
-        }
-      }
-      state = { ...state, queued: applyBuyerTitleBoost(state.queued, titles, state.weights) };
-    }
-    if (accepted.exhausted && accepted.returned === 0) lines.push(`${queueName} is out of Apollo results.`);
-    else if (accepted.exhausted && accepted.state.pagesPulled[queue] >= CAMPAIGN_PAGES_PER_REGION) lines.push(`${queueName} reached the weekly page cap of ${CAMPAIGN_PAGES_PER_REGION}.`);
-    collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
+  let drawnQueue = draw.queue;
+  let fallThrough = false;
+  let taken: RankedCompany[] = [];
+  let pulledForTaken = false;
+  const fillQueue = async (queue: CampaignQueue, ownQueue: boolean): Promise<string | null> => {
+    const target = campaignQueueTarget(queue);
+    let collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
     state = collected.state;
     taken = collected.taken;
-  } else if (taken.length === 0 && !key) {
-    lines.push("Apollo key is not set, so no company page was pulled.");
-  } else if (taken.length === 0 && state.exhausted[queue]) {
-    lines.push(`The signed list has no queued companies left in ${queueName}. Hunter keeps the signed segment and does not pick a new one.`);
-  } else if (taken.length === 0 && !needsAnotherPage(state, queue)) {
-    lines.push(`The signed list is thin in ${queueName}. Hunter keeps the signed segment and pulls no further pages this week.`);
+    let pulledThis = false;
+    if (taken.length === 0 && needsAnotherPage(state, queue) && key && input.timeLeft() > 5_000) {
+      const searched = await searchCompanies({
+        country: queue === "us" ? "United States" : "Canada",
+        locations: target.locations,
+        industries: segment.industries,
+        employeeRanges: campaignEmployeeRanges(state.employeeRange),
+        page: state.nextPage[queue],
+        perPage: 100,
+        apiKey: key,
+        sleep: async () => {},
+        timeoutMs: Math.min(20_000, input.timeLeft()),
+      });
+      if ("failure" in searched) {
+        noteApolloFailure(searched.failure, "Apollo company search failed");
+        return searched.failure;
+      }
+      const month = input.today.slice(0, 7);
+      if (redis.incrby) {
+        await redis.incrby(apolloCreditKey(month), searched.credits);
+        await redis.incrby(apolloCreditKey(input.today), searched.credits);
+      }
+      const accepted = acceptPage(
+        state,
+        queue,
+        searched.organizations.map((org) => stampSearchIndustry(org, segment.industries)),
+        input.today,
+        searched.totalPages,
+      );
+      state = accepted.state;
+      pulledThis = true;
+      const dropNote = pageDropNote(accepted);
+      console.info(JSON.stringify({ hunter: "campaign-page", region, queue, tier: target.tier, returned: accepted.returned, seen: accepted.seen, outOfRegion: accepted.outOfRegion, rerouted: accepted.rerouted, added: accepted.added }));
+      lines.push(dropNote);
+      if (accepted.added > 0 && input.timeLeft() > 8_000) {
+        const top = [...state.queued].filter((row) => (row.queue ?? row.region) === queue && row.page === state.nextPage[queue] - 1).sort((a, b) => b.score - a.score).slice(0, 5);
+        const titles: Record<string, string[]> = {};
+        for (const row of top) {
+          if (input.timeLeft() < 2_000) break;
+          const found = await buyerTitlesAtCompany({ domain: row.domain, org: row.name, apiKey: key, sleep: async () => {}, timeoutMs: Math.min(8_000, input.timeLeft()) });
+          if (found.failure) {
+            noteApolloFailure(found.failure, "Apollo buyer title lookup failed");
+            titles[row.domain] = [];
+          } else {
+            titles[row.domain] = found.titles;
+          }
+        }
+        state = { ...state, queued: applyBuyerTitleBoost(state.queued, titles, state.weights) };
+      }
+      if (accepted.exhausted && accepted.returned === 0) {
+        // The scheduled queue keeps this sentence. A fall-through page must not: the run stops when the note contains "Apollo".
+        if (ownQueue) lines.push(`${target.name} is out of Apollo results.`);
+      } else if (accepted.exhausted && accepted.state.pagesPulled[queue] >= CAMPAIGN_PAGES_PER_REGION) lines.push(`${target.name} reached the weekly page cap of ${CAMPAIGN_PAGES_PER_REGION}.`);
+      collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
+      state = collected.state;
+      taken = collected.taken;
+    } else if (taken.length === 0 && !key) {
+      const missingKey = "Apollo key is not set, so no company page was pulled.";
+      if (!lines.includes(missingKey)) lines.push(missingKey);
+    } else if (taken.length === 0 && state.exhausted[queue]) {
+      lines.push(`The signed list has no queued companies left in ${target.name}. Hunter keeps the signed segment and does not pick a new one.`);
+    } else if (taken.length === 0 && !needsAnotherPage(state, queue)) {
+      lines.push(`The signed list is thin in ${target.name}. Hunter keeps the signed segment and pulls no further pages this week.`);
+    }
+    if (taken.length > 0) pulledForTaken = pulledThis;
+    return null;
+  };
+  const abandon = async (failure: string, queue: CampaignQueue, fell: boolean) => {
+    const note = runNoteFor([failure]);
+    await saveCampaign(redis, { ...state, planNote: note });
+    return {
+      drafts: [],
+      query: lineageQueryForCampaign({ segmentId: segment.id, queue }, briefDerivation),
+      regionId: region,
+      note,
+      alarm: "",
+      pendingFile: [],
+      source: "none" as const,
+      emptyWhy: `Apollo request failed: ${apolloFailureCode(failure)}`,
+      apolloFailures,
+      apolloFailureNote: failureNotes.join(" "),
+      queue,
+      fallThrough: fell,
+    };
+  };
+  const primaryFailure = await fillQueue(draw.queue, true);
+  if (primaryFailure) return abandon(primaryFailure, draw.queue, false);
+  const partner = otherCanadaQueue(draw.queue);
+  let partnerFailure: string | null = null;
+  if (taken.length === 0 && partner) {
+    fallThrough = true;
+    drawnQueue = partner;
+    partnerFailure = await fillQueue(partner, false);
   }
-  const note = runNoteFor();
+  // A failed partner search drew nothing. Finish the pass and advance the cursor, as an empty pass does.
+  // Abandoning here would leave the cycle on this slot. The failure stays on the note, the pass reason, and the Apollo counts.
+  const note = runNoteFor(partnerFailure ? [partnerFailure] : []);
   const pendingFile = taken.map((row) => ({ orgId: row.id, domain: normalizeDomain(row.domain) }));
-  const source = taken.length === 0 ? "none" as const : pulledPage ? "new-page" as const : "campaign-queue" as const;
+  const source = taken.length === 0 ? "none" as const : pulledForTaken ? "new-page" as const : "campaign-queue" as const;
   let emptyWhy = "";
   if (taken.length === 0) {
-    if (!key) emptyWhy = "queue is empty: no Apollo key";
-    else if (state.exhausted[queue]) emptyWhy = "queue is empty";
-    else if (!needsAnotherPage(state, queue)) emptyWhy = "queue is empty: weekly page cap";
+    if (partnerFailure) emptyWhy = `Apollo request failed: ${apolloFailureCode(partnerFailure)}`;
+    else if (!key) emptyWhy = "queue is empty: no Apollo key";
+    else if (state.exhausted[drawnQueue]) emptyWhy = "queue is empty";
+    else if (!needsAnotherPage(state, drawnQueue)) emptyWhy = "queue is empty: weekly page cap";
     else if (input.timeLeft() <= 5_000) emptyWhy = "queue is empty: not enough time to pull a page";
     else emptyWhy = "queue is empty";
   }
@@ -2056,7 +2102,7 @@ async function prepareCampaignDrafts(
   const monthCredits = Number(await redis.get<string | number>(apolloCreditKey(input.today.slice(0, 7)))) || 0;
   return {
     drafts: draftsFromRanked(taken, input.today),
-    query: lineageQuery,
+    query: lineageQueryForCampaign({ segmentId: segment.id, queue: drawnQueue }, briefDerivation),
     regionId: region,
     note,
     alarm: creditAlarm(monthCredits),
@@ -2065,6 +2111,8 @@ async function prepareCampaignDrafts(
     emptyWhy,
     apolloFailures,
     apolloFailureNote: failureNotes.join(" "),
+    queue: drawnQueue,
+    fallThrough,
   };
 }
 
@@ -2267,6 +2315,8 @@ export async function runHunterBatch(
       const stage: HunterPassStage = {
         pass: pass + 1,
         source: "none",
+        queue: "",
+        fallThrough: false,
         drawn: 0,
         verifyInput: 0,
         modelCalls: 0,
@@ -2340,6 +2390,8 @@ export async function runHunterBatch(
           return false;
         });
         stage.source = batch.source;
+        stage.queue = batch.queue;
+        stage.fallThrough = batch.fallThrough;
         stage.drawn = drawn;
         if (drawn === 0) stage.why = batch.emptyWhy || "queue is empty";
         else if (drafts.length === 0) stage.why = "verification was skipped: every candidate was already on the book";

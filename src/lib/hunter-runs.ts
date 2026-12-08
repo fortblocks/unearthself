@@ -171,6 +171,10 @@ export type HunterStageSource = "campaign-queue" | "new-page" | "xai" | "none";
 export type HunterPassStage = {
   pass: number;
   source: HunterStageSource;
+  /** Campaign queue this pass drew. Empty when the pass did not draw a campaign queue. */
+  queue: "cities" | "canada" | "us" | "";
+  /** True when a Canada pass drew the other Canada queue after its own was empty. */
+  fallThrough: boolean;
   drawn: number;
   verifyInput: number;
   modelCalls: number;
