@@ -51,8 +51,8 @@ import {
   LeadBulkBar,
   LeadBulkCheckbox,
   LeadBulkResult,
-  bulkConfirmSelection,
-  decideBulkSendClick,
+  confirmLeadBulkSend,
+  openLeadBulkConfirm,
   bulkSelectionState,
   bulkSendChoice,
   bulkSendableIds,
@@ -752,21 +752,27 @@ function CompanyList({
             setSelected((current) => toggleBulkSelectAll(sendableIds, current));
           }}
           onOpenConfirm={() => {
-            if (consentSendingHeld()) return;
-            if (selectionLocked || !bulk.googleConnected) return;
-            const split = bulkConfirmSelection(cards, selected);
-            if (split.n === 0) return;
-            setConfirmState({ split, items: confirmItemsFor(split.passIds) });
+            const opened = openLeadBulkConfirm({
+              held: consentSendingHeld(),
+              selectionLocked,
+              googleConnected: bulk.googleConnected,
+              cards,
+              selected,
+            });
+            if (!opened.opened) return;
+            setConfirmState({ split: opened.split, items: confirmItemsFor(opened.split.passIds) });
           }}
           onConfirm={() => {
-            if (consentSendingHeld()) return;
-            if (!confirmState || sendingRef.current || bulk.sending) return;
-            const decision = decideBulkSendClick(
-              confirmState.items.map((item) => item.id),
+            const decision = confirmLeadBulkSend({
+              held: consentSendingHeld(),
+              sending: sendingRef.current || bulk.sending,
+              items: confirmState?.items ?? null,
               cards,
-            );
-            if (!decision.send) {
-              setConfirmState({ split: decision.split, items: confirmItemsFor(decision.split.passIds) });
+            });
+            if (decision.kind !== "send") {
+              if (decision.kind === "revise") {
+                setConfirmState({ split: decision.split, items: confirmItemsFor(decision.split.passIds) });
+              }
               return;
             }
             sendingRef.current = true;
@@ -873,7 +879,7 @@ function CompanyRow({
         >
         <span
           className={`size-2.5 shrink-0 rounded-full ${sendable ? "bg-ember" : "bg-line"}`}
-          aria-label={sendable ? "On the list" : "Not on the list"}
+          aria-label={sendable ? "Ready" : "Not ready"}
         />
         <span className="min-w-0 flex-1 font-semibold">
           {company.org}

@@ -24,7 +24,15 @@ import {
 import { handleHunterRead } from "./hunter-read.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED, type OutreachRecord, type WakeFetch } from "./hunter-outreach.ts";
-import { LEADS_KEY, emptyBook, useNoRedisForTests, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
+import {
+  LEADS_KEY,
+  LEADS_LOCK_KEY,
+  emptyBook,
+  useBookLockAttemptsForTests,
+  useNoRedisForTests,
+  useRedisClientForTests,
+  type LeadsRedis,
+} from "./leads-book.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { STAFF_EMAIL } from "./staff.ts";
 import { evalBookScript, redisLockStore } from "./redis-fake.ts";
@@ -870,6 +878,38 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(storedApollo?.history?.length, 2);
     assert.equal(storedApollo?.country === "Canada" ? storedApollo.emailSource : "", "Apollo");
     assert.deepEqual(calls, []);
+  });
+
+  test("a busy consent write maps to 503", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    useBookLockAttemptsForTests(1);
+    try {
+      await seed(redis, [company({ id: "consent-ca", filedOn: TODAY })]);
+      await redis.set(LEADS_LOCK_KEY, "other-writer");
+      const response = await handleArcherFacts(
+        new Request("https://www.unearthself.xyz/api/hunter/archer", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ARCHER_TOKEN}` },
+          body: JSON.stringify({
+            cardId: "consent-ca",
+            consent: {
+              country: "Canada",
+              emailSource: "https://northwind.example/team",
+              checkedOn: "2026-12-01",
+              noUnsolicitedStatement: "yes",
+              roleFit: "People Lead books team offsites.",
+            },
+          }),
+        }),
+      );
+      assert.equal(response.status, 503);
+      const body = (await response.json()) as { error?: string; retryable?: boolean };
+      assert.equal(body.error, "Unavailable");
+      assert.equal(body.retryable, true);
+    } finally {
+      useBookLockAttemptsForTests(null);
+    }
   });
 
   test("Archer over a staff record is refused, keeps the gate record, and appends a pending entry", async () => {
