@@ -5,7 +5,7 @@
 **Status:** Spec. Live on main as of 19th November 2026.  
 **Date:** 18th November 2026  
 **Updated:** 20th November 2026, on Christopher's approval. 48 contact-ready cards a day is the target. The run still stops at 48, so the day does not go past it. The monthly xAI cap is settled at $60 US a month of known xAI spend (Christopher, 20th November 2026). There is no daily model-call cap.  
-**Updated:** 24th November 2026 to match `31_HUNTER_STANDING_BRIEF.md`, on Christopher's approval. Hunter picks and switches segments without sign-off, and conversion is the yardstick.  
+**Updated:** 3rd December 2026. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3). Conversion is the yardstick.  
 **Owner:** Christopher  
 **Builds on:** `07_WS_SALES_MARKETING.md`, `26_LEADS_PRODUCT_EVOLUTION.md`, `27_LEADS_SAMPLE_EMAILS.md`, `28_LEADS_OPEN_ITEMS.md`  
 **Code this spec describes, and does not change:** `src/lib/leads-scout.ts` (Hunter's nightly run; the file name stays), `src/lib/leads-hunter.ts`, `src/lib/lead-score.ts`, `src/lib/leads-book.ts`, `src/routes/admin.leads.tsx`, `src/routes/admin.bots.tsx`, `src/data/bots.ts`
@@ -52,7 +52,7 @@ Big technology companies are the first signed segment. Phase one files a company
 
 There is no master recipient list, no blacklist, and no no-call list. The only standing exclusions are the do-not-contact list, opt-outs, and keeping Geolab Studio out.
 
-Each signal is something a public page can show, or an Apollo funding, hiring, or headcount-growth fact with Apollo named as the source and the pull date. A keyword tag counts only when the company's own site prints it. The profile is stored as data, not buried in a prompt, so a partner can change it without code. The default search split is Canada 70 and the United States 30, Canada first. Hunter may change that split for one segment when the segment clearly leans one way, and the plan note records the split and the reason. Travel weights inside a filed card stay a soft score, reviewed monthly.
+Each signal is something a public page can show, or an Apollo funding, hiring, or headcount-growth fact with Apollo named as the source and the pull date. A keyword tag counts only when the company's own site prints it. The profile is stored as data, not buried in a prompt, so a partner can change it without code. The default search split is 80 percent Canada and 20 percent the United States, Canada first, with no Europe for now. Hunter may change that split for one segment when the segment clearly leans one way, and the plan note records the split and the reason. Travel weights inside a filed card stay a soft score, reviewed monthly.
 
 ### Open questions
 
@@ -61,7 +61,7 @@ Each signal is something a public page can show, or an Apollo funding, hiring, o
 
 ## 2. Geography
 
-Phase one, changed 20th November 2026 on Christopher's approval. Hunter searches and files Canada and the United States only. Canada is the majority: 70 percent of the search slots are Canadian and those slots run first, and 30 percent are the United States. The split is `HUNTER_REGION_SPLIT` in `src/data/hunter-profile.ts`. Apollo people search is limited to those two countries as well.
+Phase one, changed 20th November 2026 on Christopher's approval. Hunter searches and files Canada and the United States only. Canada is the majority: 80 percent of the search slots are Canadian and those slots run first, and 20 percent are the United States, with no Europe for now. The split is `HUNTER_REGION_SPLIT` in `src/data/hunter-profile.ts`. Apollo people search is limited to those two countries as well.
 
 A card's country is its own Apollo or organization country. Hunter does not fill a blank from the country it searched. A card whose own country is blank, unknown, or not Canada or the United States is stored and held with reason `country-unconfirmed`. It stays out of Coco's draft route and predraft, out of the `/admin` lead lists and counts, and Send refuses it. An Apollo page still counts a printed other country as outOfRegion and does not queue that row. Europe and Mexico are not searched.
 
@@ -250,9 +250,9 @@ Per Chris, 18th November. The Hunter follows this strategy and proposes the best
 
 ### 1. One segment a week, weighted by place
 
-- Hunter picks and switches Apollo industry segments itself, without sign-off. At the start of each week it presents its chosen segments and the rationale for visibility, not for sign-off, and it can change course mid-week when the evidence says so (`31_HUNTER_STANDING_BRIEF.md`). The first segment was technology companies, Canada and the United States, with no headcount cap, signed off with the build on 20th November 2026.
+- Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3) (`31_HUNTER_STANDING_BRIEF.md`). The first segment was technology companies, Canada and the United States, with no headcount cap, signed off with the build on 20th November 2026.
 - There is no headcount filter. A company of 6 to 24 people ranks higher. A larger company stays on the list and ranks lower. Size is never a reason to drop a company.
-- Phase one files Canada and the United States only. The default draw is 70 percent Canada and 30 percent the United States, Canada first. Hunter may change that split for a segment that clearly leans one way, and logs the split and the reason. Europe and Mexico are not searched. Travel weights inside a filed card are reviewed monthly, as in section 2.
+- Phase one files Canada and the United States only. The default draw is 80 percent Canada and 20 percent the United States, Canada first, with no Europe for now. Hunter may change that split for a segment that clearly leans one way, and logs the split and the reason. Europe and Mexico are not searched. Travel weights inside a filed card are reviewed monthly, as in section 2.
 
 ### 2. Existing budgets first
 
@@ -290,7 +290,7 @@ Each day, the aim is 48 contact-ready cards, highest-converting first. The run s
 ### Learning from results
 
 - The strategy is a living document. Conversion is the yardstick. The Hunter reviews it once a month against how its leads convert: cards reviewed, approved, sent, replied, and booked, and which sectors respond, by industry, signal, region, and company size. It optimizes toward leads that convert, not a volume of random companies. The day still stops at 48. Region weights are part of that review. The fit band is one of the splits.
-- From that review the Hunter applies its own dated revision: which signals and regions to weight up or down, and why, with the numbers behind it. Weekly ranking weights apply on their own once 30 cards have been reviewed, and the plan note records each change. They do not wait for sign-off. The weekly segment pick does not wait for sign-off either (`31_HUNTER_STANDING_BRIEF.md`). Rex keeps oversight.
+- From that review the Hunter applies its own dated revision: which signals and regions to weight up or down, and why, with the numbers behind it. Weekly ranking weights apply on their own once 30 cards have been reviewed, and the plan note records each change. They do not wait for sign-off. Hunter picks weekly from the segment list in the December 2026 targeting brief (section 3). Compass owns that list, and Christopher approves any change to it (December brief, section 7.3) (`31_HUNTER_STANDING_BRIEF.md`). Rex keeps oversight.
 - A revision can only change weights, signals, industries, regions, and sequencing. It cannot change the hard rules, the guardrails below, the 48 a day target (the day still stops at 48), the monthly dollar cap, or the two-phase job of finding and filing, then enrichment. At most three changes a month. Hunter's own segment choices are not counted in that limit (`31_HUNTER_STANDING_BRIEF.md`).
 - Rex, the Chief of Staff, keeps ongoing oversight of the Hunter's performance and strategy outcomes as part of running Unearth Self. Rex reviews the results and each revision and flags anything that needs human attention. The Hunter's monthly self-adjustments do not wait for that review.
 - Opens are not an outcome. Cards reviewed, approved, sent, replied, and booked count, and so does which sectors respond. The number of cards filed is volume, not conversion. Read nothing until at least 20 sends. Compare only groups with at least 10 sends each. Put the count beside every rate. Read noes separately from silences. With too few sends to read, the Hunter says so and changes nothing.
@@ -379,6 +379,8 @@ Settings Chris has not set, with the defaults in code:
 
 ## Changelog
 
+- 2026-12-03 — O1. Current split text is 80/20 Canada/US, with no Europe for now. The 55-call budget is not a current setting.
+- 3 Dec 2026: Christopher approved the 80/20 Canada/US split, in effect from 1 Dec 2026; no Europe for now.
 - 1st December 2026. Bots draft only. A bearer write of sent, followup_sent, send_approved, or send_withdrawn is refused. Chris records a send from /admin.
 - 19th November 2026. Phase one hardening, per Chris. 48 is a ceiling. Working hours, the kill switch, the atomic lock, the do-not-contact list, response checks, alarms, the funnel, CASL and MX notes, card lineage, desk outcomes, and the fixture dry run are described above. The Hunter score is stored again. The Partner column stays off. No booking-link service. Monthly strategy stays self-executing, with Rex overseeing. Not deployed. The same day, after review: every fetched page is checked, permanent do-not-contact entries do not expire, the desk saves one card at a time, a run saves after each pass and keeps a pause, xAI ticks are read at the published rate, and alarms from the last 24 hours are kept for Rex. `HUNTER_ALARM_WEBHOOK_URL` is unset.
 
@@ -428,7 +430,7 @@ Built 18th November 2026 on main, after Chris asked for it on the call.
 
 - The profile is data in `src/data/hunter-profile.ts`. Signals, regions, and travel weights can change without editing the prompt. There is no partnership lane in that profile.
 - `src/lib/leads-hunter.ts` works the signed Apollo campaign. xAI reads a fetched page and does not search for new companies unless `HUNTER_COMPANY_SOURCE` is `xai`. A name, title, or email is kept only when that exact text is on the fetched page. Apollo funding, hiring, and growth are kept with Apollo as the source. It files into the same lead book with `source: "hunter"` and lineage method `apollo-campaign`. A known domain is updated. A card whose own country is blank, unknown, or outside Canada and the United States is stored and held as `country-unconfirmed`. `lead-score.ts` still supplies the Leads table score. The lead stores the Hunter score and lineage, and no Partner value.
-- The always-on cron is `/api/cron/leads-hunter`, scheduled every 30 minutes in the Nitro config, and gated to working hours in America/Edmonton. The aim is 48 contact-ready cards. The run still stops at 48 contact-ready cards, or at 48 total cards filed, or when the quality floor drops a weak card, or when the monthly dollar cap is reached. The monthly xAI cap is settled at $60 US a month of known xAI spend (Christopher, 20th November 2026). There is no daily model-call cap. The nightly cron is removed. The route stays as a stopped no-op. The campaign draw defaults to 70 percent Canada and 30 percent the United States. Pause and the kill switch stop the hunt. `/admin/leads` shows Company, Place, Size, and Score, and filters by All, Hunter nightly, Hunter, or Hand. The stored source value for a nightly card stays `scout`. The Hunter score and lineage are stored on the card. The Partner column stays off. A named contact is filed only when Hunter's judgement says that person is a clear buyer for a Drumheller hotel spa team retreat. There is no fixed title list.
+- The always-on cron is `/api/cron/leads-hunter`, scheduled every 30 minutes in the Nitro config, and gated to working hours in America/Edmonton. The aim is 48 contact-ready cards. The run still stops at 48 contact-ready cards, or at 48 total cards filed, or when the quality floor drops a weak card, or when the monthly dollar cap is reached. The monthly xAI cap is settled at $60 US a month of known xAI spend (Christopher, 20th November 2026). There is no daily model-call cap. The nightly cron is removed. The route stays as a stopped no-op. The campaign draw defaults to 80 percent Canada and 20 percent the United States, with no Europe for now. Pause and the kill switch stop the hunt. `/admin/leads` shows Company, Place, Size, and Score, and filters by All, Hunter nightly, Hunter, or Hand. The stored source value for a nightly card stays `scout`. The Hunter score and lineage are stored on the card. The Partner column stays off. A named contact is filed only when Hunter's judgement says that person is a clear buyer for a Drumheller hotel spa team retreat. There is no fixed title list.
 
 Left:
 
