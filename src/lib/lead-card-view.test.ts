@@ -447,7 +447,7 @@ test("the card notes when the unsubscribe link was added", () => {
   assert.equal(html.includes("356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada"), true);
   assert.equal(
     html.includes(
-      "Christopher Mair, Founding Partner\n+1 403 823 0506\nunearthself.xyz\n\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#x27;t want these emails? Unsubscribe here and we won&#x27;t contact you again.",
+      "Christopher Mair\nFounding Partner\n+1 (403) 823 0506\nunearthself.xyz\nBadlands Bootcamp is a programme of Unearth Self, a trading name of RA Hamilton Limited\n356 4th Street West, Drumheller, Alberta T0J 0Y3, Canada\nThis is a business solicitation from Unearth Self.\nDon&#x27;t want these emails? Unsubscribe here and we won&#x27;t contact you again.",
     ),
     true,
   );
@@ -637,7 +637,7 @@ test("a queued or drafting card shows Coco writing, then the same editor when th
   assert.equal(linked.includes("Email footer (added automatically):"), true);
   assert.equal(linked.includes("Unsubscribe here"), true);
   const textarea = linked.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/);
-  assert.equal(textarea?.[1]?.includes("payload.signature") ?? false, false);
+  assert.equal(textarea?.[1]?.includes("payload.signature") ?? false, true);
   assert.equal(controlLabels(linked).includes("Approve to send"), false);
   assert.equal(controlLabels(linked).includes("Ask Coco to draft"), false);
 

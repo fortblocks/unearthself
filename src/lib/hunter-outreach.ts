@@ -27,6 +27,7 @@ import {
   NEEDS_RESEARCH_REASON,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
+import { normalizeIntro, normalizeSignOff } from "./letter-wording.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
@@ -43,29 +44,16 @@ import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.t
 import { isTestCard } from "./test-card.ts";
 import { countHeldNoEmail, hasUsableEmail } from "./usable-email.ts";
 import {
-  BADLANDS_BUSINESS_LINE,
   BADLANDS_FOOTER_CHOICE,
-  OUTREACH_EMAIL_ADDRESS,
-  OUTREACH_FOOTER_SITE_LABEL,
-  OUTREACH_FOOTER_SITE_URL,
   OUTREACH_PHONE_LINE,
-  OUTREACH_SENDER_LINE,
-  OUTREACH_SIGNATORY_NAME,
-  OUTREACH_SOLICITATION_LINE,
-  RETIRED_SENDER_LINE,
   SEND_DISABLED,
   SEND_IMPOSSIBLE_COPY,
-  UNSUBSCRIBE_NOTICE,
   cocoBlockCopy,
   draftEditWarnings,
   draftRejectionCheck,
   draftRejectionReason,
   emailableLead,
-  ensureUnsubscribeLink,
   escapeHtml,
-  footerSiteHtml,
-  letterWithoutUnsubscribe,
-  outreachFooterPlainLines,
   unsubscribeHtml,
   unsubscribePlain,
   type BadlandsFooterChoice,
@@ -482,41 +470,6 @@ export function outreachFooterError(body: string): OutreachFooterError | null {
   return null;
 }
 
-/**
- * The letter plus the HTML footer and the plain-text footer.
- * Does not read OUTREACH_SEND_ENABLED. Approve-to-send still goes through withOutreachFooter.
- */
-export function composeLetterWithFooter(body: string, link: string): string | null {
-  const choice = effectiveBadlandsChoice();
-  const letter = letterWithoutUnsubscribe(body, link);
-  const html = unsubscribeHtml(link, choice);
-  const text = unsubscribePlain(link, choice);
-  const block = `${html}\n${text}`;
-  const trimmed = letter.replace(/\s+$/g, "");
-  const next = trimmed ? `${trimmed}\n\n${block}` : block;
-  if (next.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return null;
-  if (!next.includes(html) || !next.includes(text)) return null;
-  if (!block.includes(OUTREACH_SIGNATORY_NAME) || !plainFooterHasPhoneLine(text) || !block.includes(OUTREACH_PHONE_LINE) || !block.includes(OUTREACH_EMAIL_ADDRESS)) return null;
-  if (!block.includes(footerSiteHtml()) || !block.includes(OUTREACH_FOOTER_SITE_URL)) return null;
-  if (!block.includes(`<a href="${escapeHtml(link)}">Unsubscribe here</a>`)) return null;
-  if (!block.includes(`${UNSUBSCRIBE_NOTICE}\n${link}`)) return null;
-  if (block.includes("mailto:") || block.includes("http://") || block.includes("chris@badlandsbootcamp.com")) return null;
-  if (block.includes(OUTREACH_SENDER_LINE)) return null;
-  if (!text.startsWith(`${outreachFooterPlainLines(choice).join("\n")}\n`)) return null;
-  if (!html.includes(`${OUTREACH_EMAIL_ADDRESS}<br>${OUTREACH_SOLICITATION_LINE}<br>`)) return null;
-  if (!text.includes(`${OUTREACH_EMAIL_ADDRESS}\n${OUTREACH_SOLICITATION_LINE}\n${UNSUBSCRIBE_NOTICE}\n`)) return null;
-  if (choice === "A" && !html.includes(`${footerSiteHtml()}<br><br>${BADLANDS_BUSINESS_LINE}<br>${OUTREACH_EMAIL_ADDRESS}`)) return null;
-  if (choice === "A" && !text.includes(`${OUTREACH_FOOTER_SITE_LABEL}\n\n${BADLANDS_BUSINESS_LINE}\n${OUTREACH_EMAIL_ADDRESS}\n`)) return null;
-  if (choice !== "A" && next.includes(BADLANDS_BUSINESS_LINE)) return null;
-  return next;
-}
-
-/** The footer stored on a send. Returns null while sending is disabled, or when the body contains the placeholder. */
-export function withOutreachFooter(body: string, link: string): string | null {
-  if (outreachFooterError(body)) return null;
-  return composeLetterWithFooter(body, link);
-}
-
 /** A sample for Legal. Not used by a route, the card, or a send. Sending stays off. */
 export function renderLegalReviewSample(link = "https://www.unearthself.xyz/u/example-not-a-live-link") {
   const letter = "Hello Alex,\n\nNorthwind Example is a made-up company, and Alex Rivera is not a real person. This note has not been sent.";
@@ -546,48 +499,19 @@ ${textFooter}
 }
 
 
-const CLIENT_FOOTER_MARKERS = [
-  OUTREACH_SIGNATORY_NAME,
-  OUTREACH_SOLICITATION_LINE,
-  UNSUBSCRIBE_NOTICE,
-  "Don't want these emails?",
-  RETIRED_SENDER_LINE,
-];
-
 /** Sign-off stored on letters drafted before Kind regards. Founding Partner now lives only in the footer. */
 export const RETIRED_SIGN_OFF = "Christopher\nFounding Partner";
 
-/** The close both letters use now. */
-export const CURRENT_SIGN_OFF = "Kind regards,\nChristopher\n\n---";
+/** The close both letters use now. The footer is not part of it. */
+export const CURRENT_SIGN_OFF = "Kind regards,\nChris";
 
 /**
- * Puts the current close on a stored letter that still ends with the retired one.
- * Preview and send both render through letterBodyForSend, so the content hash is of this text.
- * The stored draft is not rewritten. A letter that already ends with the current close is unchanged.
- */
-function withCurrentSignOff(body: string) {
-  if (!body.endsWith(RETIRED_SIGN_OFF)) return body;
-  return `${body.slice(0, -RETIRED_SIGN_OFF.length)}${CURRENT_SIGN_OFF}`;
-}
-
-/**
- * The stored letter with any footer removed, and the retired sign-off replaced.
- * letterWithoutUnsubscribe drops a canonical footer. A client-written opt-out that still
- * carries a footer marker is cut at that marker. The server footer is appended afterwards.
+ * The letter Send uses. A stored opener or close is brought to the current wording.
+ * The stored draft is not rewritten, and a footer is not removed. Send appends one.
  */
 export function letterBodyForSend(body: string, link: string | null) {
-  let next = letterWithoutUnsubscribe(body, link);
-  const markers = [...CLIENT_FOOTER_MARKERS];
-  if (link) markers.push(link);
-  let cut = -1;
-  for (const marker of markers) {
-    if (!marker) continue;
-    const at = next.indexOf(marker);
-    if (at >= 0 && (cut < 0 || at < cut)) cut = at;
-  }
-  if (cut >= 0) next = next.slice(0, cut);
-  const trimmed = next.replace(/[ \t]+$/g, "").replace(/\n{3,}/g, "\n\n").replace(/\s+$/g, "");
-  return withCurrentSignOff(trimmed);
+  void link;
+  return normalizeIntro(normalizeSignOff(body));
 }
 
 /** Name of the env var Chris sets. JSON array of { id, secret, retiredAt }. Unset or invalid is ignored. */
@@ -733,10 +657,16 @@ function asRecord(raw: unknown, cardId: string): OutreachRecord | null {
     archerWokenAt: stringOrUndefined(row.archerWokenAt),
     researchedNoFact: readResearchedNoFact(row.researchedNoFact),
     draftRejected: readDraftRejected(row.draftRejected),
-    drafts: row.drafts && typeof row.drafts === "object" ? row.drafts : undefined,
+    drafts: normalizeStoredDrafts(row.drafts),
     retiredDrafts: readRetiredDrafts(row.retiredDrafts),
     events: row.events.filter((event) => event && typeof event === "object" && typeof event.eventId === "string"),
   };
+}
+
+/** Stored letter bytes stay as they were saved. Display and send strip their own copy, so a send does not rewrite the draft. */
+function normalizeStoredDrafts(value: OutreachRecord["drafts"]): OutreachRecord["drafts"] {
+  if (!value || typeof value !== "object") return undefined;
+  return value;
 }
 
 function readRetiredDrafts(value: unknown): RetiredDraft[] | undefined {
@@ -1493,19 +1423,15 @@ async function applyCocoEvent(
     }
     const link = unsubscribeUrl(company.id);
     if (!link) return reject("no-unsubscribe");
-    const ensured = ensureUnsubscribeLink(event.body ?? "", link);
-    if (ensured.appended) {
-      console.info(JSON.stringify({ coco: "draft-missing-unsubscribe", cardId: company.id, appended: true }));
-    }
+    const body = event.body ?? "";
     drafts[key] = {
       subject: event.subject,
-      body: ensured.body,
+      body,
       variantId: event.variantId,
       experimentId: event.experimentId,
       draftedAt: event.at,
-      problems: draftProblems(ensured.body),
+      problems: draftProblems(body),
       sent: prior.sent,
-      unsubscribeAppended: ensured.appended ? true : undefined,
       ...(event.sources ? { sources: event.sources } : {}),
     };
     record.drafts = drafts;
@@ -1517,11 +1443,11 @@ async function applyCocoEvent(
   }
   if (event.type === "send_approved") {
     const link = unsubscribeUrl(company.id);
-    if (!link || !event.body?.includes(link)) return reject("unsubscribe");
-    const footerError = outreachFooterError(event.body);
+    if (!link) return reject("unsubscribe");
+    const footerError = outreachFooterError(event.body ?? "");
     if (footerError) return reject(footerError);
-    const completed = withOutreachFooter(event.body, link);
-    if (!completed) return reject("sender-identification");
+    const letter = event.body ?? "";
+    if (!letter.trim() || letter.includes(OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER)) return reject("sender-identification");
     if (record.touches >= touch) return reject("touch");
     if (record.sendApproved && record.sendApproved.touch === touch && record.touches < touch) {
       return reject("send-approved");
@@ -1530,7 +1456,7 @@ async function applyCocoEvent(
       eventId: event.eventId,
       touch,
       subject: event.subject ?? "",
-      body: completed,
+      body: letter,
       at: event.at,
     };
     record.events.push(toStoredEvent(event));
@@ -1955,7 +1881,6 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const subject = draft?.editedSubject ?? draft?.subject ?? "";
   const storedBody = draft?.editedBody ?? draft?.body ?? "";
   const link = unsubscribeUrl(company.id);
-  const shown = link && storedBody.trim() && !storedBody.includes(link) ? ensureUnsubscribeLink(storedBody, link) : { body: storedBody, appended: false };
   const blocked = cocoBlockReasons(company, record, dnc, today).map((rule) => cocoBlockCopy(rule));
   const flagged = draftFlagged(record);
   const retiredOpener = draft?.noHook === true && noHookBodyHasRetiredOpener(storedBody);
@@ -1964,7 +1889,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     : flagged
       ? draftRejectionReason(record?.draftRejected?.check ?? "rejected")
       : "";
-  const body = shown.body;
+  const body = storedBody;
   const shownSubject = subject;
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
@@ -1973,13 +1898,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const voiceReference = "hookText" in reference ? undefined : reference;
   const letterCheck = hasDraft ? draftRejectionCheck(shownSubject, body, company.org) : null;
   const greetingNote = body.startsWith("Hello,") ? "No usable first name. The greeting is Hello." : "";
-  const wordingNote = !hasDraft
-    ? ""
-    : !link
-      ? "The unsubscribe link is not available."
-      : !body.includes(link)
-        ? "The unsubscribe link is missing from the letter."
-        : "";
+  const wordingNote = !hasDraft ? "" : !link ? "The unsubscribe link is not available." : "";
   const sent = latestGmailSend(record);
   return {
     stage,
@@ -1988,12 +1907,12 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     touch,
     subject: shownSubject,
     body,
-    problems: draft?.problems ?? [],
+    problems: hasDraft ? draftProblems(body) : [],
     blocked,
     skipNote: record?.draftSkipped?.reason ?? "",
     draftRejected: record?.draftRejected ?? null,
     draftFlag,
-    unsubscribeAppended: draft?.unsubscribeAppended === true || shown.appended,
+    unsubscribeAppended: draft?.unsubscribeAppended === true,
     sources: shownDraftSources(draft),
     canApproveDraft: false,
     canApproveWording: false,
@@ -2392,7 +2311,8 @@ export async function storeBackgroundDraft(input: {
   const redis = await getRedisClient();
   if (!redis) return "unavailable";
   const link = unsubscribeUrl(input.company.id);
-  const check = draftRejectionCheck(input.subject, input.body, input.company.org);
+  const body = input.body;
+  const check = draftRejectionCheck(input.subject, body, input.company.org);
   const now = new Date().toISOString();
   const stored = await withOutreachLock(redis, input.company.id, async () => {
     const fresh = (await readOutreachRecord(redis, input.company.id)) ?? { cardId: input.company.id, touches: 0, events: [] };
@@ -2400,13 +2320,11 @@ export async function storeBackgroundDraft(input: {
     if (fresh.draftRejected?.check) return "flagged" as const;
     const prior = fresh.drafts?.["1"];
     if (prior?.subject || prior?.body || prior?.editedBody) return "skipped" as const;
-    const ensured = link && !check ? ensureUnsubscribeLink(input.body, link) : null;
-    const after = ensured ? draftRejectionCheck(input.subject, ensured.body, input.company.org) : check ?? "no-unsubscribe";
-    if (!ensured || after) {
-      fresh.draftRejected = { at: now, check: after || "draft-error" };
+    if (!link || check) {
+      fresh.draftRejected = { at: now, check: check ?? "no-unsubscribe" };
       fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
       const drafts = { ...(fresh.drafts ?? {}) };
-      drafts["1"] = { subject: input.subject, body: input.body, draftedAt: now };
+      drafts["1"] = { subject: input.subject, body, draftedAt: now };
       fresh.drafts = drafts;
       await writeOutreachRecord(redis, fresh);
       return "flagged" as const;
@@ -2416,10 +2334,9 @@ export async function storeBackgroundDraft(input: {
     const noHook = input.noHook === true && noHookSlotFilled();
     drafts["1"] = {
       subject: input.subject,
-      body: ensured.body,
+      body,
       draftedAt: now,
-      problems: draftProblems(ensured.body),
-      unsubscribeAppended: ensured.appended ? true : undefined,
+      problems: draftProblems(body),
       humanizerPass: false,
       humanizerNotes: [],
       ...(noHook ? { noHook: true } : {}),
@@ -2446,11 +2363,9 @@ export async function replaceUnsentNoHookDraft(input: {
   const redis = await getRedisClient();
   if (!redis) return false;
   const link = unsubscribeUrl(input.company.id);
-  const check = draftRejectionCheck(input.subject, input.body, input.company.org);
+  const body = input.body;
+  const check = draftRejectionCheck(input.subject, body, input.company.org);
   if (check || !link) return false;
-  const ensured = ensureUnsubscribeLink(input.body, link);
-  const after = draftRejectionCheck(input.subject, ensured.body, input.company.org);
-  if (after) return false;
   const now = new Date().toISOString();
   const stored = await withOutreachLock(redis, input.company.id, async () => {
     const fresh = await readOutreachRecord(redis, input.company.id);
@@ -2460,10 +2375,9 @@ export async function replaceUnsentNoHookDraft(input: {
     const next: OutreachDraft = {
       ...draft,
       subject: input.subject,
-      body: ensured.body,
+      body,
       draftedAt: now,
-      problems: draftProblems(ensured.body),
-      unsubscribeAppended: ensured.appended ? true : undefined,
+      problems: draftProblems(body),
       humanizerPass: false,
       humanizerNotes: [],
     };
@@ -2839,15 +2753,12 @@ export async function saveCocoDraftEdit(input: {
   if (greetingNameCheck(input.subject) || greetingNameCheck(input.body)) return { ok: false, error: "greeting-name" };
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "unavailable" };
-  const warnings = draftEditWarnings(input.subject, input.body);
+  const body = input.body;
+  const warnings = draftEditWarnings(input.subject, body);
   const link = unsubscribeUrl(input.cardId);
   if (!link) {
     console.info(JSON.stringify({ coco: "rejected", cardId: input.cardId, error: "no-unsubscribe", status: 409 }));
     return { ok: false, error: "no-unsubscribe" };
-  }
-  const ensured = ensureUnsubscribeLink(input.body, link);
-  if (ensured.appended) {
-    console.info(JSON.stringify({ coco: "draft-missing-unsubscribe", cardId: input.cardId, appended: true }));
   }
   let failed: DeskCocoResult | null = null;
   const stored = await withOutreachLock(redis, input.cardId, async () => {
@@ -2863,13 +2774,10 @@ export async function saveCocoDraftEdit(input: {
       return record;
     }
     const drafts = { ...(record.drafts ?? {}) };
-    const loaded = await loadBook();
-    const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
     drafts[key] = {
       ...draft,
       editedSubject: input.subject,
-      editedBody: ensured.body,
-      unsubscribeAppended: ensured.appended ? true : draft.unsubscribeAppended,
+      editedBody: body,
       humanizerPass: false,
       humanizerNotes: [],
     };
@@ -2911,48 +2819,6 @@ export async function withdrawWording(input: { cardId: string }): Promise<DeskCo
   return { ok: true, stage: cocoStage(company, outcome.record, Date.now(), dnc, edmontonToday()) };
 }
 
-function applyUnsubscribeToRecord(record: OutreachRecord, link: string) {
-  if (!record.drafts) return false;
-  let appended = false;
-  const drafts = { ...record.drafts };
-  for (const key of ["1", "2", "3"] as const) {
-    const draft = drafts[key];
-    if (!draft) continue;
-    const next = { ...draft };
-    let changed = false;
-    if (typeof next.body === "string" && next.body.trim() && !next.body.includes(link)) {
-      next.body = ensureUnsubscribeLink(next.body, link).body;
-      changed = true;
-    }
-    if (typeof next.editedBody === "string" && next.editedBody.trim() && !next.editedBody.includes(link)) {
-      next.editedBody = ensureUnsubscribeLink(next.editedBody, link).body;
-      changed = true;
-    }
-    if (!changed) continue;
-    next.unsubscribeAppended = true;
-    next.problems = draftProblems(next.editedBody ?? next.body ?? "");
-    drafts[key] = next;
-    appended = true;
-  }
-  if (!appended) return false;
-  record.drafts = drafts;
-  return true;
-}
-
-/** On read, add the unsubscribe block to a stored draft that lacks the URL. A second read does not write again. */
-async function persistUnsubscribe(redis: LeadsRedis, cardId: string, record: OutreachRecord): Promise<OutreachRecord> {
-  const link = unsubscribeUrl(cardId);
-  if (!link || !applyUnsubscribeToRecord({ ...record, drafts: record.drafts ? { ...record.drafts } : undefined }, link)) return record;
-  const stored = await withOutreachLock(redis, cardId, async () => {
-    const fresh = (await readOutreachRecord(redis, cardId)) ?? record;
-    if (!applyUnsubscribeToRecord(fresh, link)) return fresh;
-    await writeOutreachRecord(redis, fresh);
-    console.info(JSON.stringify({ coco: "draft-missing-unsubscribe", cardId, appended: true }));
-    return fresh;
-  });
-  return stored ?? record;
-}
-
 export async function readCocoDesk(companies: Company[]) {
   const empty: Record<string, CocoJoin> = {};
   const redis = await getRedisClient();
@@ -2962,8 +2828,7 @@ export async function readCocoDesk(companies: Company[]) {
   const today = edmontonToday();
   const now = Date.now();
   for (const company of companies) {
-    const current = records.get(company.id) ?? null;
-    const record = current ? await persistUnsubscribe(redis, company.id, current) : null;
+    const record = records.get(company.id) ?? null;
     empty[company.id] = cocoJoin(company, record, dnc, today, now);
   }
   return empty;
@@ -2979,8 +2844,7 @@ export async function readCocoCard(cardId: string): Promise<CocoJoin | null> {
   await settleStaleNoHookDraft(company);
   const freshBook = await loadBook();
   const freshCompany = freshBook.storage === "redis" ? freshBook.book.companies.find((item) => item.id === cardId) ?? company : company;
-  const existing = await readOutreachRecord(redis, cardId);
-  const record = existing ? await persistUnsubscribe(redis, cardId, existing) : null;
+  const record = await readOutreachRecord(redis, cardId);
   const dnc = await loadDoNotContact(redis);
   return cocoJoin(freshCompany, record, dnc, edmontonToday(), Date.now());
 }

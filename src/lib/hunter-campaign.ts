@@ -676,20 +676,49 @@ export function holdFilingRows(state: CampaignState, orgIds: readonly string[]):
 export type FilingRow = { orgId: string; domain: string };
 
 /**
+ * Domains this pass must not draw again.
+ * A domain missing from the in-memory book was refused.
+ * A domain dropped for an id collision was still inserted under an id the book
+ * already had, so the read-back loses it. That domain is refused too, even
+ * while the unshifted card is still in memory. Otherwise the queue puts it back.
+ */
+export function rejectedDomainsForFiling(
+  pending: readonly { domain: string }[],
+  inMemoryDomains: ReadonlySet<string>,
+  collisionDomains: ReadonlySet<string>,
+): Set<string> {
+  const collided = new Set<string>();
+  for (const domain of collisionDomains) {
+    const normalized = normalizeDomain(domain);
+    if (normalized) collided.add(normalized);
+  }
+  const rejected = new Set<string>();
+  for (const row of pending) {
+    const domain = normalizeDomain(row.domain);
+    if (!domain) continue;
+    if (collided.has(domain) || !inMemoryDomains.has(domain)) rejected.add(domain);
+  }
+  return rejected;
+}
+
+/**
  * Worked and seen only when that domain is in the book after the write.
  * A row this run refused to file is dropped and seen, so the queue moves on.
  * A row whose card is missing on the read-back stays queued and leaves seenIds.
+ * Pass id-collision domains in the rejected set. They are not put back on the queue.
  */
 export function settleFiledRows(
   state: CampaignState,
   pending: readonly FilingRow[],
   presentDomains: ReadonlySet<string>,
   rejectedDomains: ReadonlySet<string>,
+  requeueTally?: { count: number },
 ): CampaignState {
   const pendingIds = new Set(pending.map((row) => row.orgId));
   const domainById = new Map(pending.map((row) => [row.orgId, normalizeDomain(row.domain)]));
   if (pendingIds.size === 0) return state;
   const seen = new Set(state.seenIds);
+  let requeued = 0;
   const queued = state.queued.map((row) => {
     if (!pendingIds.has(row.id)) return row;
     const domain = domainById.get(row.id) || normalizeDomain(row.domain);
@@ -703,8 +732,10 @@ export function settleFiledRows(
       return { ...row, status: "dropped" as const, inputs };
     }
     seen.delete(row.id);
+    requeued += 1;
     return row.status === "queued" ? row : { ...row, status: "queued" as const };
   });
+  if (requeueTally) requeueTally.count += requeued;
   return { ...state, seenIds: [...seen], queued };
 }
 

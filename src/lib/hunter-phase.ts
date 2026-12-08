@@ -54,6 +54,9 @@ export const DROP_REASONS = [
   "outOfRegion",
   "notBuyerJudged",
   "judgmentUnavailable",
+  "empty-domain",
+  "merged-existing",
+  "id-collision",
 ] as const;
 
 export type DropReason = (typeof DROP_REASONS)[number];

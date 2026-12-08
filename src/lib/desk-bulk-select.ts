@@ -4,7 +4,14 @@
  */
 
 import { createElement, type ReactNode } from "react";
-import { consentSendingHeld, SEND_ALL_HELD_HELPER, SEND_ALL_HELD_LABEL } from "./lead-consent.ts";
+import {
+  consentDesk,
+  consentSendRefusal,
+  consentSendingHeld,
+  SEND_ALL_HELD_HELPER,
+  SEND_ALL_HELD_LABEL,
+} from "./lead-consent.ts";
+import type { LeadConsent } from "./lead-score.ts";
 
 export const BULK_UNCHECKED = "Coco has not checked this letter.";
 export const BULK_NO_LETTER = "No letter on this card.";
@@ -13,6 +20,9 @@ export const BULK_SELECT_ALL = "Select all";
 export const BULK_CONFIRM_TITLE = "Send these emails";
 export const BULK_CONFIRM_BUTTON = "Send these";
 export const BULK_CANCEL_BUTTON = "Cancel";
+export const BULK_CLOSE_BUTTON = "Close";
+export const BULK_CONSENT_LINE = "Every card has a complete consent record.";
+export const BULK_NOTHING_LINE = "Nothing to send. The selected letters are no longer ready.";
 
 export type BulkSelection = "none" | "some" | "all";
 
@@ -25,6 +35,9 @@ export type BulkCard = {
   touch: number | null;
   subject: string;
   body: string;
+  place?: string | null;
+  city?: string | null;
+  consent?: LeadConsent | null;
 };
 
 export function sendAllLabel(count: number) {
@@ -43,15 +56,115 @@ export function bulkToAddress(card: Pick<BulkCard, "email" | "buyerName">) {
   return `${name} <${email}>`;
 }
 
-/**
- * A visible card is sendable when Coco's letter is checked and that touch has not been sent.
- * Anything else stays on the list with a disabled checkbox.
- */
-export function bulkSendChoice(card: Pick<BulkCard, "cocoDraft" | "touch" | "subject" | "body">) {
+export function bulkLeftOutLine(leftOut: number, selected: number) {
+  return `${leftOut} of ${selected} left out for missing consent.`;
+}
+
+export type BulkLeftOut = {
+  id: string;
+  org: string;
+  fields: string[];
+};
+
+export type BulkConsentSplit = {
+  /** Selected letters considered for Send All. */
+  n: number;
+  /** How many of those consentSendRefusal left out. */
+  k: number;
+  passIds: string[];
+  leftOut: BulkLeftOut[];
+  line: string;
+  nothingToSend: boolean;
+};
+
+type LetterCard = Pick<BulkCard, "cocoDraft" | "touch" | "subject" | "body">;
+type ConsentFields = Pick<BulkCard, "place" | "city" | "consent">;
+
+/** Coco checked, a touch still open, and a letter. Consent is a separate check. */
+function letterChoice(card: LetterCard) {
   if (card.cocoDraft !== "checked") return { sendable: false, reason: BULK_UNCHECKED };
   if (card.touch == null) return { sendable: false, reason: BULK_ALREADY_SENT };
   if (!card.subject.trim() || !card.body.trim()) return { sendable: false, reason: BULK_NO_LETTER };
   return { sendable: true, reason: "" };
+}
+
+/** Missing consent-desk lines. A refusal with no missing line keeps the desk line that explains it. */
+function consentGapFields(card: ConsentFields) {
+  const lines = consentDesk(card).lines;
+  const missing = lines.filter((line) => line.missing).map((line) => line.text);
+  if (missing.length) return missing;
+  const refusal = consentSendRefusal(card);
+  if (refusal === "") return [];
+  const statement = lines.find((line) => line.label === "noUnsolicitedStatement");
+  return statement ? [statement.text] : [refusal];
+}
+
+/**
+ * A visible card is sendable when Coco's letter is checked, that touch has not been sent,
+ * and consentSendRefusal is empty. Anything else stays on the list with a disabled checkbox.
+ */
+export function bulkSendChoice(card: LetterCard & ConsentFields) {
+  const letter = letterChoice(card);
+  if (!letter.sendable) return letter;
+  const refusal = consentSendRefusal(card);
+  if (refusal !== "") return { sendable: false, reason: refusal };
+  return { sendable: true, reason: "" };
+}
+
+/**
+ * Split the selected letters by consentSendRefusal.
+ * Only an empty refusal passes. n is the selected count. k is how many were left out.
+ */
+export function splitBulkConsent(cards: readonly BulkCard[]): BulkConsentSplit {
+  const passIds: string[] = [];
+  const leftOut: BulkLeftOut[] = [];
+  for (const card of cards) {
+    if (consentSendRefusal(card) === "") {
+      passIds.push(card.id);
+      continue;
+    }
+    leftOut.push({ id: card.id, org: card.org, fields: consentGapFields(card) });
+  }
+  const n = cards.length;
+  const k = leftOut.length;
+  if (n > 0 && k === n) {
+    return { n, k, passIds, leftOut, line: BULK_NOTHING_LINE, nothingToSend: true };
+  }
+  if (k > 0) {
+    return { n, k, passIds, leftOut, line: bulkLeftOutLine(k, n), nothingToSend: false };
+  }
+  return { n, k, passIds, leftOut, line: BULK_CONSENT_LINE, nothingToSend: false };
+}
+
+/** Letter-ready cards in the selection, then the consent split. Checked letters that fail consent stay in n and are left out. */
+export function bulkConfirmSelection(cards: readonly BulkCard[], selected: ReadonlySet<string>) {
+  return splitBulkConsent(cards.filter((card) => selected.has(card.id) && letterChoice(card).sendable));
+}
+
+export type BulkSendClick = { send: true; ids: string[] } | { send: false; split: BulkConsentSplit };
+
+/**
+ * Click of Send these. Only snapshot ids are considered, in snapshot order.
+ * Every snapshot id must still pass consent or nothing is sent.
+ * A revised split is the fresh confirm. None left is the nothing-to-send state.
+ */
+export function decideBulkSendClick(snapshotIds: readonly string[], cards: readonly BulkCard[]): BulkSendClick {
+  const byId = new Map(cards.map((card) => [card.id, card]));
+  const present = snapshotIds.flatMap((id) => {
+    const card = byId.get(id);
+    return card ? [card] : [];
+  });
+  const passing = present.filter((card) => consentSendRefusal(card) === "").map((card) => card.id);
+  if (snapshotIds.length > 0 && passing.length === snapshotIds.length) return { send: true, ids: passing };
+  const split = splitBulkConsent(present);
+  const missing = snapshotIds.length - present.length;
+  if (missing === 0 && split.passIds.length > 0) return { send: false, split };
+  const n = snapshotIds.length;
+  const k = n - split.passIds.length;
+  if (split.passIds.length === 0) {
+    return { send: false, split: { ...split, n, k, passIds: [], line: BULK_NOTHING_LINE, nothingToSend: true } };
+  }
+  return { send: false, split: { ...split, n, k, line: bulkLeftOutLine(k, n), nothingToSend: false } };
 }
 
 export function bulkSendableIds(cards: readonly BulkCard[]) {
@@ -96,6 +209,7 @@ export function LeadBulkCheckbox({
   sendable,
   reason,
   checked,
+  locked = false,
   onToggle,
 }: {
   id: string;
@@ -103,20 +217,23 @@ export function LeadBulkCheckbox({
   sendable: boolean;
   reason: string;
   checked: boolean;
+  locked?: boolean;
   onToggle: () => void;
 }) {
+  const open = sendable && !locked;
   return createElement("input", {
     id: `lead-select-${id}`,
     type: "checkbox",
     className: "size-4 shrink-0 accent-ember",
     checked: sendable && checked,
-    disabled: !sendable,
+    disabled: !open,
     title: sendable ? `Select ${org}` : reason,
     "aria-label": sendable ? `Select ${org}` : `${org}. ${reason}`,
     "data-bulk-sendable": sendable ? "true" : "false",
+    "data-bulk-locked": locked ? "true" : "false",
     onClick: (event: { stopPropagation: () => void }) => event.stopPropagation(),
     onChange: () => {
-      if (sendable) onToggle();
+      if (open) onToggle();
     },
   });
 }
@@ -142,6 +259,7 @@ export function LeadBulkBar({
   sending,
   confirming,
   confirmItems,
+  confirmConsent,
   onSelectAll,
   onOpenConfirm,
   onConfirm,
@@ -154,6 +272,7 @@ export function LeadBulkBar({
   sending: boolean;
   confirming: boolean;
   confirmItems: Array<{ id: string; to: string; email: string; subject: string }>;
+  confirmConsent?: BulkConsentSplit;
   onSelectAll: () => void;
   onOpenConfirm: () => void;
   onConfirm: () => void;
@@ -181,12 +300,14 @@ export function LeadBulkBar({
           type: "checkbox",
           className: "size-4 accent-ember",
           checked: selection === "all" && sendableCount > 0,
-          disabled: sendableCount === 0,
+          disabled: sendableCount === 0 || confirming,
           "aria-checked": selection === "some" ? "mixed" : selection === "all" && sendableCount > 0 ? "true" : "false",
           ref: (node: HTMLInputElement | null) => {
             if (node) node.indeterminate = selection === "some";
           },
-          onChange: onSelectAll,
+          onChange: () => {
+            if (!confirming) onSelectAll();
+          },
         }),
         BULK_SELECT_ALL,
       ),
@@ -210,6 +331,46 @@ export function LeadBulkBar({
     ),
   ];
   if (confirming) {
+    const consent = confirmConsent ?? {
+      n: confirmItems.length,
+      k: 0,
+      passIds: confirmItems.map((item) => item.id),
+      leftOut: [],
+      line: BULK_CONSENT_LINE,
+      nothingToSend: false,
+    };
+    const leftOutList =
+      consent.leftOut.length === 0
+        ? null
+        : createElement(
+            "ul",
+            { className: "grid gap-2", "data-bulk-left-out": "true" },
+            consent.leftOut.map((item) =>
+              createElement(
+                "li",
+                { key: item.id, className: "text-sm text-coal", "data-bulk-left-out-id": item.id },
+                createElement("p", { className: "font-medium" }, item.org),
+                ...item.fields.map((field, index) => createElement("p", { key: `${item.id}-${index}` }, field)),
+              ),
+            ),
+          );
+    const sendList = createElement(
+      "ul",
+      {
+        key: "send",
+        className: "grid gap-2",
+        ...(consent.k > 0 ? { "data-bulk-will-send": "true" } : {}),
+      },
+      confirmItems.map((item) =>
+        createElement(
+          "li",
+          { key: item.id, className: "text-sm text-coal" },
+          createElement("p", null, `To ${item.to}`),
+          createElement("p", null, item.email),
+          createElement("p", null, `Subject ${item.subject}`),
+        ),
+      ),
+    );
     nodes.push(
       createElement(
         "div",
@@ -217,54 +378,83 @@ export function LeadBulkBar({
           key: "confirm",
           className: "mb-3 grid gap-3 border border-line bg-paper p-4",
           "data-bulk-confirm": "true",
+          "data-bulk-consent": consent.nothingToSend ? "none" : consent.k > 0 ? "partial" : "all",
         },
-        createElement("p", { className: "text-sm font-semibold text-coal" }, BULK_CONFIRM_TITLE),
-        createElement(
-          "p",
-          { className: "text-sm text-coal", "data-bulk-count": String(confirmItems.length) },
-          bulkConfirmCount(confirmItems.length),
-        ),
-        createElement(
-          "ul",
-          { className: "grid gap-2" },
-          confirmItems.map((item) =>
-            createElement(
-              "li",
-              { key: item.id, className: "text-sm text-coal" },
-              createElement("p", null, item.to),
-              createElement("p", null, `Subject: ${item.subject}`),
-            ),
-          ),
-        ),
-        createElement(
-          "div",
-          { className: "flex flex-wrap gap-2" },
-          createElement(
-            "button",
-            {
-              id: "lead-send-these",
-              type: "button",
-              className: sending || held ? buttonDisabledClass : buttonClass,
-              disabled: sending || confirmItems.length === 0 || held,
-              "aria-disabled": sending || confirmItems.length === 0 || held ? "true" : "false",
-              ...(held ? { "aria-describedby": "send-these-hold" } : {}),
-              onClick: held ? undefined : onConfirm,
-            },
-            BULK_CONFIRM_BUTTON,
-          ),
-          held ? createElement("p", { id: "send-these-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER) : null,
-          createElement(
-            "button",
-            {
-              id: "lead-send-cancel",
-              type: "button",
-              className: quietClass,
-              disabled: sending,
-              onClick: onCancel,
-            },
-            BULK_CANCEL_BUTTON,
-          ),
-        ),
+        ...(consent.nothingToSend
+          ? [
+              createElement("p", { key: "none", className: "text-sm text-coal" }, consent.line),
+              leftOutList,
+              createElement(
+                "div",
+                { key: "close", className: "flex flex-wrap gap-2" },
+                createElement(
+                  "button",
+                  {
+                    id: "lead-send-close",
+                    type: "button",
+                    className: quietClass,
+                    onClick: onCancel,
+                  },
+                  BULK_CLOSE_BUTTON,
+                ),
+              ),
+            ]
+          : [
+              createElement("p", { key: "title", className: "text-sm font-semibold text-coal" }, BULK_CONFIRM_TITLE),
+              createElement(
+                "p",
+                { key: "count", className: "text-sm text-coal", "data-bulk-count": String(confirmItems.length) },
+                bulkConfirmCount(confirmItems.length),
+              ),
+              createElement("p", { key: "consent", className: "text-sm text-coal" }, consent.line),
+              ...(consent.k > 0
+                ? [
+                    createElement(
+                      "p",
+                      { key: "will-head", className: "text-sm font-semibold text-coal" },
+                      `Will send (${consent.n - consent.k})`,
+                    ),
+                    sendList,
+                    createElement(
+                      "p",
+                      { key: "left-head", className: "text-sm font-semibold text-coal" },
+                      `Left out (${consent.k})`,
+                    ),
+                    leftOutList,
+                  ]
+                : [sendList]),
+              createElement(
+                "div",
+                { key: "actions", className: "flex flex-wrap gap-2" },
+                createElement(
+                  "button",
+                  {
+                    id: "lead-send-these",
+                    type: "button",
+                    className: sending || held ? buttonDisabledClass : buttonClass,
+                    disabled: sending || confirmItems.length === 0 || held,
+                    "aria-disabled": sending || confirmItems.length === 0 || held ? "true" : "false",
+                    ...(held ? { "aria-describedby": "send-these-hold" } : {}),
+                    onClick: held ? undefined : onConfirm,
+                  },
+                  BULK_CONFIRM_BUTTON,
+                ),
+                held
+                  ? createElement("p", { id: "send-these-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER)
+                  : null,
+                createElement(
+                  "button",
+                  {
+                    id: "lead-send-cancel",
+                    type: "button",
+                    className: quietClass,
+                    disabled: sending,
+                    onClick: onCancel,
+                  },
+                  BULK_CANCEL_BUTTON,
+                ),
+              ),
+            ]),
       ),
     );
   }

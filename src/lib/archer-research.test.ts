@@ -815,7 +815,10 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(saved.consent?.history?.length, 1);
     assert.equal(saved.consent?.history?.[0]?.noUnsolicitedStatement, "no");
     assert.equal(saved.consent?.history?.[0]?.writer, "archer");
-    const { writer: _writer, recordedAt: _recordedAt, history: _history, ...savedLegal } = saved.consent ?? {};
+    const savedLegal = { ...(saved.consent ?? {}) };
+    delete savedLegal.writer;
+    delete savedLegal.recordedAt;
+    delete savedLegal.history;
     assert.deepEqual(savedLegal, canada);
     const us = await post("consent-us", { country: "United States", state: "co" }, ARCHER_TOKEN);
     assert.equal(us.status, 200);

@@ -102,8 +102,8 @@ export function humanizerCheck(subject: string, body: string, reference?: Letter
   if (draftSellsCanyon(text)) notes.push("The draft sells a canyon product.");
   if (/\bPeople team\b/.test(text) || /\bHi HR\b/i.test(text)) notes.push("The letter greets a department.");
   if (/^\s*[-*•]\s+/m.test(body)) notes.push("The letter is a list. Write prose.");
-  if (!/\bI\b/.test(body) || !/\bChristopher\b/.test(body)) {
-    notes.push("The letter should be from Christopher, in the first person.");
+  if (!/\bI\b/.test(body) || !/\bChris(?:topher)?\b/.test(body)) {
+    notes.push("The letter should be from Chris, in the first person.");
   }
   if (draftLeaksInternal(text)) notes.push("The draft has internal notes or an unfilled slot.");
   if (!hasSpecificReference(body, reference)) {
