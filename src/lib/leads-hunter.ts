@@ -1984,7 +1984,7 @@ async function prepareCampaignDrafts(
   let fallThrough = false;
   let taken: RankedCompany[] = [];
   let pulledForTaken = false;
-  const fillQueue = async (queue: CampaignQueue): Promise<string | null> => {
+  const fillQueue = async (queue: CampaignQueue, ownQueue: boolean): Promise<string | null> => {
     const target = campaignQueueTarget(queue);
     let collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
     state = collected.state;
@@ -2038,8 +2038,10 @@ async function prepareCampaignDrafts(
         }
         state = { ...state, queued: applyBuyerTitleBoost(state.queued, titles, state.weights) };
       }
-      if (accepted.exhausted && accepted.returned === 0) lines.push(`${target.name} is out of Apollo results.`);
-      else if (accepted.exhausted && accepted.state.pagesPulled[queue] >= CAMPAIGN_PAGES_PER_REGION) lines.push(`${target.name} reached the weekly page cap of ${CAMPAIGN_PAGES_PER_REGION}.`);
+      if (accepted.exhausted && accepted.returned === 0) {
+        // The scheduled queue keeps this sentence. A fall-through page must not: the run stops when the note contains "Apollo".
+        if (ownQueue) lines.push(`${target.name} is out of Apollo results.`);
+      } else if (accepted.exhausted && accepted.state.pagesPulled[queue] >= CAMPAIGN_PAGES_PER_REGION) lines.push(`${target.name} reached the weekly page cap of ${CAMPAIGN_PAGES_PER_REGION}.`);
       collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
       state = collected.state;
       taken = collected.taken;
@@ -2072,21 +2074,24 @@ async function prepareCampaignDrafts(
       fallThrough: fell,
     };
   };
-  const primaryFailure = await fillQueue(draw.queue);
+  const primaryFailure = await fillQueue(draw.queue, true);
   if (primaryFailure) return abandon(primaryFailure, draw.queue, false);
   const partner = otherCanadaQueue(draw.queue);
+  let partnerFailure: string | null = null;
   if (taken.length === 0 && partner) {
     fallThrough = true;
     drawnQueue = partner;
-    const partnerFailure = await fillQueue(partner);
-    if (partnerFailure) return abandon(partnerFailure, partner, true);
+    partnerFailure = await fillQueue(partner, false);
   }
-  const note = runNoteFor();
+  // A failed partner search drew nothing. Finish the pass and advance the cursor, as an empty pass does.
+  // Abandoning here would leave the cycle on this slot. The failure stays on the note, the pass reason, and the Apollo counts.
+  const note = runNoteFor(partnerFailure ? [partnerFailure] : []);
   const pendingFile = taken.map((row) => ({ orgId: row.id, domain: normalizeDomain(row.domain) }));
   const source = taken.length === 0 ? "none" as const : pulledForTaken ? "new-page" as const : "campaign-queue" as const;
   let emptyWhy = "";
   if (taken.length === 0) {
-    if (!key) emptyWhy = "queue is empty: no Apollo key";
+    if (partnerFailure) emptyWhy = `Apollo request failed: ${apolloFailureCode(partnerFailure)}`;
+    else if (!key) emptyWhy = "queue is empty: no Apollo key";
     else if (state.exhausted[drawnQueue]) emptyWhy = "queue is empty";
     else if (!needsAnotherPage(state, drawnQueue)) emptyWhy = "queue is empty: weekly page cap";
     else if (input.timeLeft() <= 5_000) emptyWhy = "queue is empty: not enough time to pull a page";

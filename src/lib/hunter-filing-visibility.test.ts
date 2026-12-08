@@ -1259,14 +1259,83 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(searches.some((call) => call.locations?.includes("Canada") && !call.locations.includes("Edmonton, Alberta, Canada")), false);
     assert.equal(searches.some((call) => call.locations?.includes("United States")), false);
   });
+
+  test("a failed partner search ends the pass, advances the cursor, and the next run reaches the United States", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const south = org({ id: "south-w2", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = {
+      ...acceptPage(freshCampaign(today), "us", [south], today, 4).state,
+      drawCursor: 3,
+      exhausted: { cities: false, canada: true, us: true },
+    };
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async () => ({ failure: "Apollo HTTP 503" }),
+    });
+    const failed = await runOneCampaignPass(seeded, "2");
+    assert.equal(failed.passes.length, 1);
+    assert.equal(failed.passes[0]?.queue, "cities");
+    assert.equal(failed.passes[0]?.fallThrough, true);
+    assert.equal(failed.passes[0]?.drawn, 0);
+    assert.equal(failed.passes[0]?.why, "Apollo request failed: http-503");
+    assert.equal(failed.campaign.drawCursor, 4);
+    assert.equal(failed.campaign.planNote.includes("Apollo HTTP 503"), true);
+    assert.equal((failed.line?.apollo?.failures?.["http-503"] ?? 0) >= 1, true);
+    assert.match(failed.line?.apollo?.note ?? "", /Apollo company search failed/);
+    assert.equal(failed.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
+
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async () => {
+        throw new Error("the United States pass should draw its own queue");
+      },
+    });
+    const next = await runOneCampaignPass(failed.campaign);
+    assert.equal(next.pass?.queue, "us");
+    assert.equal(next.pass?.fallThrough, false);
+    assert.equal((next.pass?.drawn ?? 0) > 0, true);
+    assert.equal(next.campaign.drawCursor, 5);
+  });
+
+  test("an empty partner page does not stop the run before the United States slot", async () => {
+    const today = edmontonToday(HUNT_AT);
+    const south = org({ id: "south-w3", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const seeded = {
+      ...acceptPage(freshCampaign(today), "us", [south], today, 4).state,
+      drawCursor: 3,
+      exhausted: { cities: false, canada: true, us: true },
+    };
+    const searches: { country?: string; locations?: string[] }[] = [];
+    useApolloCampaignForTests({
+      key: "test-only",
+      search: async (input) => {
+        searches.push({ country: input.country, locations: input.locations });
+        return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
+      },
+    });
+    const run = await runOneCampaignPass(seeded, "2");
+    assert.equal(run.passes.length, 2);
+    assert.equal(run.passes[0]?.queue, "cities");
+    assert.equal(run.passes[0]?.fallThrough, true);
+    assert.equal(run.passes[0]?.drawn, 0);
+    assert.equal(run.passes[0]?.why, "queue is empty");
+    assert.equal(run.passes[1]?.queue, "us");
+    assert.equal(run.passes[1]?.fallThrough, false);
+    assert.equal((run.passes[1]?.drawn ?? 0) > 0, true);
+    assert.equal(run.campaign.drawCursor, 5);
+    assert.equal(run.campaign.planNote.includes("out of Apollo results"), false);
+    assert.equal(searches.length, 1);
+    assert.equal(searches[0]?.locations?.includes("Edmonton, Alberta, Canada"), true);
+    assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
+  });
 });
 
-async function runOneCampaignPass(state: CampaignState) {
+async function runOneCampaignPass(state: CampaignState, passes = "1") {
   const redis = memoryRedis();
   const env = holdEnv(["HUNTER_KILL_SWITCH", "HUNTER_COMPANY_SOURCE", "HUNTER_CALLS_PER_RUN"]);
   delete process.env.HUNTER_KILL_SWITCH;
   delete process.env.HUNTER_COMPANY_SOURCE;
-  process.env.HUNTER_CALLS_PER_RUN = "1";
+  process.env.HUNTER_CALLS_PER_RUN = passes;
   const previousFetch = installRun(redis);
   await redis.set(LEADS_KEY, emptyBook());
   await redis.set(
@@ -1284,7 +1353,8 @@ async function runOneCampaignPass(state: CampaignState) {
     const line = hunterRuns(raw)[0];
     const saved = await redis.get<string>(HUNTER_CAMPAIGN_KEY);
     const campaign = (typeof saved === "string" ? JSON.parse(saved) : saved) as CampaignState;
-    return { result, pass: line?.stages?.passes[0], book: parseBook(await redis.get(LEADS_KEY)), campaign, raw };
+    const stages = line?.stages?.passes ?? [];
+    return { result, pass: stages[0], passes: stages, line, book: parseBook(await redis.get(LEADS_KEY)), campaign, raw };
   } finally {
     consoles.restore();
     restoreRun(previousFetch, env);
