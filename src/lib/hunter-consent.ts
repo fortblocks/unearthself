@@ -7,10 +7,10 @@
 
 import { companyCountry } from "../data/hunter-profile.ts";
 import {
+  appendConfirmation,
   appendConflict,
   conflictFromFinding,
   conflictStatus,
-  type ConsentConflict,
 } from "./consent-conflict.ts";
 import {
   APOLLO_EMAIL_SOURCE,
@@ -30,9 +30,11 @@ import {
   parseBook,
   releaseBookLock,
 } from "./leads-book.ts";
-import type { CanadaConsent, Company, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
+import type { CanadaConsent, Company, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
 
 export const APOLLO_ONLY_FLAG = "Apollo only";
+/** Appended when a Hunter-only email stamp is cleared because the mailbox is gone. */
+export const HUNTER_MAILBOX_CLEARED = "Apollo mailbox missing";
 
 function orgCountryIsUnitedStates(value: string) {
   const text = value.trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, " ");
@@ -52,31 +54,87 @@ function withoutFlag(company: Company, flag: string): Company {
   return next;
 }
 
-function sameConflict(open: ConsentConflict, fields: string[], finding: LeadConsent) {
-  if (conflictStatus(open) === "resolved") return false;
-  if ([...open.fields].sort().join() !== [...fields].sort().join()) return false;
-  if (finding.country === "United States") return open.finding?.state === finding.state;
-  return open.finding?.emailSource === (finding.country === "Canada" ? canadaEmailSource(finding) : "");
+/**
+ * The pending row is what conflictFromFinding reads to recognise an open finding.
+ * The id is the conflict's findingId. The source and quote stay the same on a re-run.
+ */
+function hunterPending(company: Company, finding: LeadConsent, nowIso: string): ConsentPendingReview {
+  const shared = {
+    id: `hunter:${company.id}:${nowIso}`,
+    sourceUrl: company.sourceUrl ?? "",
+    quote: "",
+    checkedOn: finding.country === "Canada" ? (finding.checkedOn ?? "") : "",
+    recordedAt: nowIso,
+    writer: "hunter" as const,
+    narrows: false,
+    country: finding.country,
+  };
+  if (finding.country === "United States") return { ...shared, state: finding.state };
+  return { ...shared, emailSource: finding.country === "Canada" ? canadaEmailSource(finding) : "" };
+}
+
+/** An open Hunter conflict filed before the pending row existed still has to match the dedupe. */
+function openHunterFindings(company: Company): ConsentPendingReview[] {
+  const pending = [...(company.consentPendingReview ?? [])];
+  const ids = new Set(pending.map((item) => item.id));
+  for (const conflict of company.consentConflicts ?? []) {
+    if (conflictStatus(conflict) !== "open" || ids.has(conflict.findingId)) continue;
+    if (!conflict.findingId.startsWith("hunter:")) continue;
+    const facts = conflict.finding;
+    const country = facts?.country === "United States" || facts?.country === "Canada" ? facts.country : undefined;
+    pending.push({
+      id: conflict.findingId,
+      sourceUrl: company.sourceUrl ?? "",
+      quote: "",
+      checkedOn: "",
+      recordedAt: conflict.openedAt,
+      writer: "hunter",
+      narrows: conflict.narrows,
+      ...(country ? { country } : {}),
+      ...(facts?.state ? { state: facts.state } : {}),
+      ...(facts?.emailSource ? { emailSource: facts.emailSource } : {}),
+    });
+    ids.add(conflict.findingId);
+  }
+  return pending;
 }
 
 function logConflict(company: Company, finding: LeadConsent, nowIso: string): Company {
+  const entry = hunterPending(company, finding, nowIso);
+  const repaired = openHunterFindings(company);
+  const pending = [...repaired, entry];
   const compared = conflictFromFinding(
-    company,
+    { ...company, consentPendingReview: pending },
     {
-      findingId: `hunter:${company.id}:${nowIso}`,
+      findingId: entry.id,
       finding,
       findingOptedOut: false,
       humanOptedOut: false,
       narrows: false,
-      sourceUrl: company.sourceUrl ?? "",
-      quote: "",
+      sourceUrl: entry.sourceUrl,
+      quote: entry.quote,
     },
     nowIso,
   );
-  if (!compared.conflict) return company;
-  const already = (company.consentConflicts ?? []).some((item) => sameConflict(item, compared.conflict?.fields ?? [], finding));
-  if (already) return company;
-  return { ...company, consentConflicts: appendConflict(company, compared.conflict) };
+  if (compared.duplicateOpen) {
+    if (repaired.length === (company.consentPendingReview ?? []).length) return company;
+    return { ...company, consentPendingReview: repaired };
+  }
+  if (compared.conflict) {
+    return {
+      ...company,
+      consentPendingReview: pending,
+      consentConflicts: appendConflict(company, compared.conflict),
+    };
+  }
+  if (compared.confirmation) {
+    return {
+      ...company,
+      consentPendingReview: pending,
+      consentConfirmations: appendConfirmation(company, compared.confirmation),
+    };
+  }
+  return company;
 }
 
 function protectedOwner(owner: string) {
@@ -152,16 +210,23 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
   return { ...flagged, consent: stampConsentRecord(proposed, previous, recordedAt, HUNTER_CONSENT_WRITER) };
 }
 
-/** Drops a Hunter-only email stamp when the Apollo address itself is cleared. */
-export function clearHunterEmailConsent(company: Company): Company {
+/**
+ * A cleared mailbox appends a hunter stamp with the time and the reason.
+ * The earlier history entries stay as they were. The current email source is cleared.
+ */
+export function clearHunterEmailConsent(company: Company, nowIso = consentNowIso()): Company {
   const consent = company.consent;
   if (!consent || consent.country !== "Canada" || consent.writer !== HUNTER_CONSENT_WRITER) return company;
   if (consent.checkedOn || consent.noUnsolicitedStatement || consent.roleFit) return company;
-  const cardFlags = (company.cardFlags ?? []).filter((flag) => flag !== APOLLO_ONLY_FLAG);
-  const next: Company = { ...company, ...(cardFlags.length ? { cardFlags } : {}) };
-  if (!cardFlags.length) delete next.cardFlags;
-  delete next.consent;
-  return next;
+  const next = withoutFlag(company, APOLLO_ONLY_FLAG);
+  if (consent.reason === HUNTER_MAILBOX_CLEARED && !canadaEmailSource(consent)) return next;
+  const recordedAt = nextRecordedAt(consent.recordedAt, nowIso);
+  const cleared: CanadaConsent = {
+    country: "Canada",
+    wrote: [],
+    reason: HUNTER_MAILBOX_CLEARED,
+  };
+  return { ...next, consent: stampConsentRecord(cleared, consent, recordedAt, HUNTER_CONSENT_WRITER) };
 }
 
 export function applyHunterConsent(company: Company, nowIso = consentNowIso()): Company {
@@ -188,8 +253,11 @@ export async function commitHunterConsent(ids: readonly string[]): Promise<Compa
       const next = applyHunterConsent(company);
       const sameConsent = JSON.stringify(next.consent ?? null) === JSON.stringify(company.consent ?? null);
       const sameConflicts = JSON.stringify(next.consentConflicts ?? null) === JSON.stringify(company.consentConflicts ?? null);
+      const samePending = JSON.stringify(next.consentPendingReview ?? null) === JSON.stringify(company.consentPendingReview ?? null);
+      const sameConfirmations =
+        JSON.stringify(next.consentConfirmations ?? null) === JSON.stringify(company.consentConfirmations ?? null);
       const sameFlags = JSON.stringify(next.cardFlags ?? null) === JSON.stringify(company.cardFlags ?? null);
-      if (sameConsent && sameConflicts && sameFlags) return company;
+      if (sameConsent && sameConflicts && samePending && sameConfirmations && sameFlags) return company;
       changed = true;
       return next;
     });
