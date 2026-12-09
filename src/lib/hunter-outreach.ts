@@ -8,6 +8,7 @@
  */
 
 import { createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { recordLeadOutcome } from "./lead-outcomes.ts";
 import { getRedisClient, loadBook, saveBook, type LeadsRedis } from "./leads-book.ts";
 import { bearerConfigured } from "./hunter-read.ts";
 import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
@@ -1220,13 +1221,15 @@ export async function recordOptOut(input: {
     return { ok: false, status: 503, error: "Unavailable" };
   }
   const record = input.record;
-  if (!record.optedOutAt) {
+  const firstOptOut = !record.optedOutAt;
+  if (firstOptOut) {
     record.optedOutAt = input.at;
     record.optOutScope = input.scope;
     record.optOutSource = input.source;
     if (input.event) record.events.push(input.event);
   }
   await writeOutreachRecord(input.redis, record);
+  if (firstOptOut) await recordLeadOutcome(input.company, "opted-out", input.at);
   return { ok: true, duplicate: false, record, lift: false };
 }
 
@@ -1291,6 +1294,7 @@ async function applyEvent(
     record.touches = 1;
     record.events.push(toStoredEvent(event, { edited }));
     await writeOutreachRecord(redis, record);
+    await recordLeadOutcome(company, "sent", event.at);
     return { ok: true, duplicate: false, record, lift: true };
   }
   if (event.type === "followup_sent") {
@@ -1303,6 +1307,7 @@ async function applyEvent(
     record.touches = event.touch ?? record.touches;
     record.events.push(toStoredEvent(event, { edited }));
     await writeOutreachRecord(redis, record);
+    await recordLeadOutcome(company, "sent", event.at);
     return { ok: true, duplicate: false, record, lift: true };
   }
   if (event.type === "replied") {
@@ -1321,6 +1326,7 @@ async function applyEvent(
     }
     record.events.push(stored);
     await writeOutreachRecord(redis, record);
+    await recordLeadOutcome(company, "replied", event.at);
     return { ok: true, duplicate: false, record, lift: true };
   }
   if (event.type === "opted_out") {
@@ -1339,6 +1345,7 @@ async function applyEvent(
     record.bouncedEmail = company.email.trim().toLowerCase();
     record.events.push(toStoredEvent(event));
     await writeOutreachRecord(redis, record);
+    await recordLeadOutcome(company, "bounced", event.at);
     return { ok: true, duplicate: false, record, lift: false };
   }
   if (event.type === "drafting" || event.type === "drafted" || event.type === "send_approved" || event.type === "draft_skipped" || event.type === "send_withdrawn") {
@@ -1347,6 +1354,7 @@ async function applyEvent(
   record.bookedAt = event.at;
   record.events.push(toStoredEvent(event));
   await writeOutreachRecord(redis, record);
+  await recordLeadOutcome(company, "booked", event.at);
   return { ok: true, duplicate: false, record, lift: true };
 }
 

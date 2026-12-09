@@ -502,9 +502,20 @@ export async function replaceLeadsCompaniesBook(
 export async function saveLeadsCompanyBook(company: Company, draftRevision?: number, writer = "staff"): Promise<LeadsBook> {
   const loaded = await loadBook();
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
+  const prior = loaded.book.companies.find((item) => item.id === company.id);
   const next = upsertCompany(loaded.book, company);
   if (draftRevision === DRAFT_REVISION) next.draftRevision = DRAFT_REVISION;
-  return (await saveBook(next, { consentWriter: writer.trim() || "staff" })).book;
+  const saved = (await saveBook(next, { consentWriter: writer.trim() || "staff" })).book;
+  if (prior) {
+    const stored = saved.companies.find((item) => item.id === company.id) ?? company;
+    try {
+      const { recordDeskOutcomeChanges } = await import("./lead-outcomes.ts");
+      await recordDeskOutcomeChanges(prior, stored);
+    } catch (error) {
+      console.error("[leads] outcome was not recorded", error instanceof Error ? error.name : "error");
+    }
+  }
+  return saved;
 }
 
 /**

@@ -120,6 +120,7 @@ import {
   type SegmentMap,
 } from "./hunter-people.ts";
 import { acquireHunterLock, releaseHunterLock } from "./hunter-lock.ts";
+import { recordReviewExpiry } from "./lead-outcomes.ts";
 import {
   addDays,
   addDrop,
@@ -2552,6 +2553,11 @@ export async function runHunterBatch(
     if (!state.reviewEpoch) state = { ...state, reviewEpoch: today };
     const expired = applyReviewExpiry(loaded.book.companies, today, hunterReviewDays(), state.reviewEpoch);
     let companies = expired.companies;
+    try {
+      await recordReviewExpiry(loaded.book.companies, expired.companies, now.toISOString());
+    } catch (error) {
+      console.error("[leads] outcome was not recorded", error instanceof Error ? error.name : "error");
+    }
     let consentStampsSkipped = 0;
     const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
     const startedAt = now.toISOString();
