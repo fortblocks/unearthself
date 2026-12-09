@@ -661,14 +661,21 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
     );
     assert.equal(
       skippedConsentCardsLine([{ name: "Northwind", legacy: true }]),
-      "Sending skipped: these cards need a staff consent re-check. Northwind.",
+      "Sending skipped: this card needs a staff consent re-check. Northwind.",
+    );
+    assert.equal(
+      skippedConsentCardsLine([
+        { name: "Northwind", legacy: true },
+        { name: "Range", legacy: true },
+      ]),
+      "Sending skipped: these cards need a staff consent re-check. Northwind, Range.",
     );
     assert.equal(
       skippedConsentCardsLine([
         { name: "Northwind", legacy: true },
         { name: "Range", legacy: false },
       ]),
-      "1 card skipped: Range. Resolve the consent conflict on each card, then send again. Sending skipped: these cards need a staff consent re-check. Northwind.",
+      "1 card skipped: Range. Resolve the consent conflict on each card, then send again. Sending skipped: this card needs a staff consent re-check. Northwind.",
     );
   });
 

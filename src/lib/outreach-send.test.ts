@@ -2096,6 +2096,33 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.notEqual(event?.conflictOpen, false);
   });
 
+  test("an after-send re-read error records the conflict open and not conflictOpen false", async () => {
+    useConsentSendingHeldForTests(false);
+    const redis = memoryRedis();
+    const read = redis.get.bind(redis);
+    let failBookRead = false;
+    redis.get = async <T>(key: string): Promise<T | null> => {
+      if (failBookRead && key === LEADS_KEY) throw new Error("book unreadable");
+      return read<T>(key);
+    };
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({ id: "reread-error" });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender({}, async () => {
+      failBookRead = true;
+      return { id: "m-reread-error", threadId: "thread-reread-error" };
+    });
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(mail.sent.length, 1);
+    const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+    const record = JSON.parse(raw ?? "{}") as { events?: Array<{ type?: string; conflictOpen?: boolean }> };
+    const event = record.events?.find((item) => item.type === "sent");
+    assert.equal(event?.conflictOpen, true);
+    assert.notEqual(event?.conflictOpen, false);
+  });
+
   test("a DNC card with an Archer opt-out conflict stays refused by DNC after either resolution", async () => {
     useConsentSendingHeldForTests(false);
     const redis = memoryRedis();

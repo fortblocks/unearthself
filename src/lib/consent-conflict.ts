@@ -111,13 +111,20 @@ export function sendBlockedByConflict(company: { consentConflicts?: unknown }): 
   }
 }
 
-/**
- * Reads the conflict list. A missing list is none.
- * A value that is not an array cannot be trusted, so the caller fails closed.
- */
 /** Staff see this when a delete or a replace would drop a card whose consent logs are not an empty list. */
 export const CONSENT_LOG_REMOVAL_REFUSED =
   "This card was not removed. Its consent conflict, confirmation, or pending-review log is still on file or could not be read.";
+
+/** Replace refusals add this after the reason and before the organization names. The book was not written. */
+export class ConsentLogRemovalError extends Error {
+  readonly names: string[];
+
+  constructor(names: readonly string[]) {
+    super(`${CONSENT_LOG_REMOVAL_REFUSED} Nothing was saved. ${names.join(", ")}.`);
+    this.name = "ConsentLogRemovalError";
+    this.names = [...names];
+  }
+}
 
 const REMOVAL_LOG_KEYS = ["consentConflicts", "consentConfirmations", "consentPendingReview"] as const;
 
@@ -139,6 +146,10 @@ export function consentLogBlocksRemoval(company: {
   return false;
 }
 
+/**
+ * Reads the conflict list. A missing list is none.
+ * A value that is not an array cannot be trusted, so the caller fails closed.
+ */
 export function readConsentConflicts(company: { consentConflicts?: unknown }): ConsentConflict[] {
   const raw = company.consentConflicts;
   if (raw == null) return [];
