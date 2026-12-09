@@ -17,6 +17,7 @@ import {
   type LeadsBook,
   type LeadsRedis,
 } from "./leads-book.ts";
+import { CONSENT_LOG_REMOVAL_REFUSED } from "./consent-conflict.ts";
 import { useConsentClockForTests } from "./lead-consent-clock.ts";
 import { redisLockStore } from "./redis-fake.ts";
 
@@ -326,6 +327,46 @@ test("replaceLeadsCompanies keeps a stored consent record and does not shorten i
     assert.equal(replaced?.buyerTitle, "Chief People Officer");
     assert.deepEqual(replaced?.consent, stored);
     assert.equal(replaced?.consent?.history?.length, 1);
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("replace refuses the whole book when a dropped card has a consent log, and an empty log can go", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const logged = card("logged", "logged.example", {
+    org: "Logged Co",
+    consentConflicts: [
+      {
+        id: "c1",
+        cardId: "logged",
+        openedAt: "2026-12-04T18:00:00.000Z",
+        findingId: "f",
+        humanRecordedAt: "",
+        humanHash: "h",
+        fields: ["emailSource"],
+        narrows: false,
+        events: [],
+      },
+    ],
+  });
+  const clean = card("clean", "clean.example", { org: "Clean Co", consentConflicts: [], consentConfirmations: [], consentPendingReview: [] });
+  const stay = card("stay", "stay.example", { org: "Stay Co" });
+  try {
+    await redis.set(LEADS_KEY, book([logged, clean, stay]));
+    await assert.rejects(() => replaceLeadsCompaniesBook([stay]), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message.startsWith(CONSENT_LOG_REMOVAL_REFUSED), true);
+      assert.match(error.message, /Logged Co/);
+      return true;
+    });
+    const kept = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.deepEqual(kept?.companies.map((company) => company.id).sort(), ["clean", "logged", "stay"]);
+    assert.equal(kept?.companies.find((company) => company.id === "logged")?.consentConflicts?.length, 1);
+    await replaceLeadsCompaniesBook([stay, logged]);
+    const after = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.deepEqual(after?.companies.map((company) => company.id).sort(), ["logged", "stay"]);
   } finally {
     useRedisClientForTests(null);
   }
