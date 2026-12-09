@@ -8,6 +8,12 @@ import type { CocoJoin } from "@/lib/hunter-outreach";
 import type { LeadsBook } from "@/lib/leads-book";
 import type { Company } from "@/lib/lead-score";
 
+export type SaveLeadConsentResult =
+  | { ok: true; book: LeadsBook }
+  | { ok: false; field: string }
+  | { ok: false; reason: "changed, reload" }
+  | { ok: false; error: string };
+
 export type LeadsLoad =
   | { storage: "redis"; book: LeadsBook; coco: Record<string, CocoJoin>; wakeFailures: number; webhookReady: boolean }
   | { storage: "browser"; book: null; coco: Record<string, CocoJoin>; wakeFailures: number; webhookReady: boolean };
@@ -38,14 +44,9 @@ export const importLeadsCompanies = createServerFn({ method: "POST" })
   .validator((data: { companies: Company[] }) => data)
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
-    const { loadBook, saveBook } = await import("@/lib/leads-book");
-    await requireStaffSession();
-    const loaded = await loadBook();
-    if (loaded.storage !== "redis") throw new Error("Redis is not configured");
-    if (loaded.book.companies.length > 0) return loaded.book;
-    const next: LeadsBook = { ...loaded.book, companies: data.companies };
-    await saveBook(next);
-    return next;
+    const { importLeadsCompaniesBook } = await import("@/lib/leads-book");
+    const session = await requireStaffSession();
+    return importLeadsCompaniesBook(data.companies, session.email);
   });
 
 export const setLeadsMorningCount = createServerFn({ method: "POST" })
@@ -66,8 +67,8 @@ export const replaceLeadsCompanies = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
     const { replaceLeadsCompaniesBook } = await import("@/lib/leads-book");
-    await requireStaffSession();
-    return replaceLeadsCompaniesBook(data.companies, data.draftRevision);
+    const session = await requireStaffSession();
+    return replaceLeadsCompaniesBook(data.companies, data.draftRevision, session.email);
   });
 
 export const saveLeadsCompany = createServerFn({ method: "POST" })
@@ -75,6 +76,21 @@ export const saveLeadsCompany = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<LeadsBook> => {
     const { requireStaffSession } = await import("@/lib/staff-session");
     const { saveLeadsCompanyBook } = await import("@/lib/leads-book");
-    await requireStaffSession();
-    return saveLeadsCompanyBook(data.company, data.draftRevision);
+    const session = await requireStaffSession();
+    return saveLeadsCompanyBook(data.company, data.draftRevision, session.email);
+  });
+
+/**
+ * Staff save of one card's consent record from the leads desk.
+ * requireStaffSession runs inside saveLeadConsentRecord, the same check the other desk writers use.
+ * The drawer that calls this is not part of this module.
+ */
+export const saveLeadConsent = createServerFn({ method: "POST" })
+  .validator((data: { cardId?: unknown; consent?: unknown }) => ({
+    cardId: typeof data?.cardId === "string" ? data.cardId : "",
+    consent: data && typeof data === "object" ? data.consent : undefined,
+  }))
+  .handler(async ({ data }): Promise<SaveLeadConsentResult> => {
+    const { saveLeadConsentRecord } = await import("@/lib/lead-consent-desk-server");
+    return saveLeadConsentRecord(data);
   });

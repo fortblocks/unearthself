@@ -13,7 +13,15 @@ import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { sentDeskLine } from "./chris-gmail-desk.ts";
 import { wordCount } from "./lead-copy.ts";
-import type { ConsentDesk } from "./lead-consent.ts";
+import {
+  CONSENT_FROM_LINE,
+  CONSENT_HOLD_NONE,
+  CONSENT_NOT_SENT,
+  CONSENT_SENDING_HELD_REASON,
+  consentHoldSentence,
+  consentSendingHeld,
+  type ConsentDesk,
+} from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { hasUsableEmail } from "./usable-email.ts";
@@ -38,18 +46,15 @@ const buttonClass =
   "inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line-strong bg-paper px-3 text-sm font-semibold text-coal";
 const primaryClass =
   "inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-ember bg-ember px-3 text-sm font-semibold text-coal";
-const primaryDisabledClass =
-  "inline-flex h-11 w-full cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-shale";
+/** Solid disabled control. Muted (#6b5d57) on fossil is about 5.6:1. */
+const heldDisabledClass =
+  "inline-flex h-11 w-full cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-muted";
 const quietClass =
   "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
 const kickerClass = "text-xs font-semibold tracking-widest text-[#7A5B2B] uppercase";
 /** A gap in the consent record. Tied to line.missing, so a missing line is red. */
 export const CONSENT_MISSING_LINE_CLASS = "mt-1 text-sm text-red-600";
 const consentLineClass = "mt-1 text-sm text-coal";
-
-const SEND_LINE = "Preview the letter, then use Send now.";
-const APPROVED_LINE =
-  "This email has not been sent from chris@badlandsbootcamp.com. Preview the letter, then use Send now.";
 
 /** The named contact's published email. Blank and whitespace count as none. */
 export function hasPublishedEmail(company: { email?: string | null }) {
@@ -177,19 +182,6 @@ export type LeadCardActionsProps = {
   gmailMessageId?: string;
 };
 
-function actionButton(label: string, onClick: (() => void) | undefined, primary = false, disabled = false) {
-  return createElement(
-    "button",
-    {
-      type: "button",
-      className: primary ? (disabled ? primaryDisabledClass : primaryClass) : buttonClass,
-      onClick: disabled ? undefined : onClick,
-      disabled,
-    },
-    label,
-  );
-}
-
 /** The banner already names this check, so the line under the word count does not repeat it. */
 function bannerAlreadyStates(warning: string, notes: string[]) {
   const fact = warning.includes("Tess and I")
@@ -240,7 +232,7 @@ function consentPanel(consent?: ConsentDesk) {
                 {
                   href: line.href,
                   rel: "noopener noreferrer",
-                  className: "font-semibold text-ember hover:underline",
+                  className: "font-semibold text-coal underline underline-offset-2",
                 },
                 line.href,
               ),
@@ -248,6 +240,44 @@ function consentPanel(consent?: ConsentDesk) {
           : line.text,
       ),
     ),
+  );
+}
+
+/** One hold banner per card, beside Send now. The internal CO-15 reason is not in this copy. */
+function holdBanner(cardId: string, consent?: ConsentDesk) {
+  if (!consentSendingHeld()) return null;
+  return createElement(
+    "div",
+    { id: `send-hold-${cardId}`, className: "grid gap-1", "data-send-hold": "true", "data-send-path": "explicit" },
+    createElement("p", { className: "text-sm text-coal" }, consentHoldSentence(Boolean(consent?.complete))),
+    createElement("p", { className: "text-sm text-coal" }, CONSENT_FROM_LINE),
+    createElement(
+      "p",
+      null,
+      createElement(
+        "span",
+        { className: "inline-flex border border-line bg-fossil px-2 py-0.5 text-xs font-semibold text-coal" },
+        CONSENT_NOT_SENT,
+      ),
+    ),
+    consent?.recorded ? null : createElement("p", { className: "text-sm text-coal" }, CONSENT_HOLD_NONE),
+  );
+}
+
+function sendNowButton(cardId: string, onClick: (() => void) | undefined, disabled: boolean) {
+  const held = consentSendingHeld();
+  return createElement(
+    "button",
+    {
+      type: "button",
+      id: `send-now-${cardId}`,
+      className: disabled ? heldDisabledClass : primaryClass,
+      disabled,
+      "aria-disabled": disabled ? "true" : "false",
+      ...(held ? { "aria-describedby": `send-hold-${cardId}` } : {}),
+      onClick: disabled ? undefined : onClick,
+    },
+    "Send now",
   );
 }
 
@@ -419,16 +449,11 @@ export function LeadCardActions({
             showRedraft
               ? createElement("button", { type: "button", className: buttonClass, onClick: onApproveDraft }, "Redraft")
               : null,
-            showEditor
-              ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, SEND_LINE)
-              : null,
-            coco.canWithdraw
-              ? createElement("p", { className: "text-sm text-coal", "data-send-path": "explicit" }, APPROVED_LINE)
-              : null,
             createElement("button", { type: "button", className: buttonClass, onClick: onPreview }, "Preview"),
             consentBlock,
-            actionButton("Send now", onSend, true, !sendEnabled),
-            sendReason
+            holdBanner(cardId, consent),
+            sendNowButton(cardId, onSend, !sendEnabled || consentSendingHeld()),
+            sendReason && sendReason !== CONSENT_SENDING_HELD_REASON
               ? createElement("p", { className: "text-sm text-coal", "data-send-refusal": "true" }, sendReason)
               : null,
             ...sendRules.map((rule) => createElement("p", { key: rule, className: "text-sm text-shale" }, rule)),

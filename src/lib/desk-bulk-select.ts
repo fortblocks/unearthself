@@ -4,7 +4,14 @@
  */
 
 import { createElement, type ReactNode } from "react";
-import { consentDesk, consentSendRefusal } from "./lead-consent.ts";
+import {
+  CONSENT_LEGACY_UNSTAMPED,
+  consentDesk,
+  consentSendRefusal,
+  consentSendingHeld,
+  SEND_ALL_HELD_HELPER,
+  SEND_ALL_HELD_LABEL,
+} from "./lead-consent.ts";
 import type { LeadConsent } from "./lead-score.ts";
 
 export const BULK_UNCHECKED = "Coco has not checked this letter.";
@@ -89,6 +96,7 @@ function consentGapFields(card: ConsentFields) {
   if (missing.length) return missing;
   const refusal = consentSendRefusal(card);
   if (refusal === "") return [];
+  if (refusal === CONSENT_LEGACY_UNSTAMPED) return [refusal];
   const statement = lines.find((line) => line.label === "noUnsolicitedStatement");
   return statement ? [statement.text] : [refusal];
 }
@@ -161,6 +169,38 @@ export function decideBulkSendClick(snapshotIds: readonly string[], cards: reado
   return { send: false, split: { ...split, n, k, line: bulkLeftOutLine(k, n), nothingToSend: false } };
 }
 
+/** Send All's confirm opens only when sending is not held. The other checks stay. */
+export function openLeadBulkConfirm(input: {
+  held: boolean;
+  selectionLocked: boolean;
+  googleConnected: boolean;
+  cards: readonly BulkCard[];
+  selected: ReadonlySet<string>;
+}): { opened: false } | { opened: true; split: BulkConsentSplit } {
+  if (input.held) return { opened: false };
+  if (input.selectionLocked || !input.googleConnected) return { opened: false };
+  const split = bulkConfirmSelection(input.cards, input.selected);
+  if (split.n === 0) return { opened: false };
+  return { opened: true, split };
+}
+
+/** Send these does nothing while sending is held. A changed snapshot revises the confirm instead of sending. */
+export function confirmLeadBulkSend(input: {
+  held: boolean;
+  sending: boolean;
+  items: readonly { id: string }[] | null;
+  cards: readonly BulkCard[];
+}): { kind: "blocked" } | { kind: "revise"; split: BulkConsentSplit } | { kind: "send"; ids: string[] } {
+  if (input.held) return { kind: "blocked" };
+  if (!input.items || input.sending) return { kind: "blocked" };
+  const decision = decideBulkSendClick(
+    input.items.map((item) => item.id),
+    input.cards,
+  );
+  if (!decision.send) return { kind: "revise", split: decision.split };
+  return { kind: "send", ids: decision.ids };
+}
+
 export function bulkSendableIds(cards: readonly BulkCard[]) {
   return cards.filter((card) => bulkSendChoice(card).sendable).map((card) => card.id);
 }
@@ -193,7 +233,7 @@ export function toggleBulkSelectAll(sendableIds: readonly string[], selected: Re
 const buttonClass =
   "inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-ember bg-ember px-3 text-sm font-semibold text-coal";
 const buttonDisabledClass =
-  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-shale";
+  "inline-flex h-11 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-xs border border-line bg-fossil px-3 text-sm font-semibold text-muted";
 const quietClass =
   "inline-flex h-11 items-center justify-center whitespace-nowrap px-3 text-sm font-semibold text-shale underline decoration-shale/40 underline-offset-2";
 
@@ -272,8 +312,16 @@ export function LeadBulkBar({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const sendDisabled = !googleConnected || selectedCount === 0 || sending;
-  const title = !googleConnected ? "Reconnect Google" : selectedCount === 0 ? "Select a letter to send" : undefined;
+  const held = consentSendingHeld();
+  const selectionHeld = held && selectedCount > 0;
+  const sendDisabled = !googleConnected || selectedCount === 0 || sending || selectionHeld;
+  const title = !googleConnected
+    ? "Reconnect Google"
+    : selectedCount === 0
+      ? "Select a letter to send"
+      : selectionHeld
+        ? SEND_ALL_HELD_HELPER
+        : undefined;
   const nodes: ReactNode[] = [
     createElement(
       "div",
@@ -304,11 +352,18 @@ export function LeadBulkBar({
           type: "button",
           className: sendDisabled ? buttonDisabledClass : buttonClass,
           disabled: sendDisabled,
+          "aria-disabled": sendDisabled ? "true" : "false",
+          ...(selectionHeld
+            ? { "aria-describedby": "send-all-hold", "aria-label": `${SEND_ALL_HELD_LABEL}. ${sendAllLabel(selectedCount)}` }
+            : {}),
           title,
-          onClick: onOpenConfirm,
+          onClick: selectionHeld ? undefined : onOpenConfirm,
         },
-        sendAllLabel(selectedCount),
+        selectionHeld ? SEND_ALL_HELD_LABEL : sendAllLabel(selectedCount),
       ),
+      selectionHeld
+        ? createElement("p", { id: "send-all-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER)
+        : null,
     ),
   ];
   if (confirming) {
@@ -412,12 +467,17 @@ export function LeadBulkBar({
                   {
                     id: "lead-send-these",
                     type: "button",
-                    className: sending ? buttonDisabledClass : buttonClass,
-                    disabled: sending || confirmItems.length === 0,
-                    onClick: onConfirm,
+                    className: sending || held ? buttonDisabledClass : buttonClass,
+                    disabled: sending || confirmItems.length === 0 || held,
+                    "aria-disabled": sending || confirmItems.length === 0 || held ? "true" : "false",
+                    ...(held ? { "aria-describedby": "send-these-hold" } : {}),
+                    onClick: held ? undefined : onConfirm,
                   },
                   BULK_CONFIRM_BUTTON,
                 ),
+                held
+                  ? createElement("p", { id: "send-these-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER)
+                  : null,
                 createElement(
                   "button",
                   {

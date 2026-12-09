@@ -5,7 +5,7 @@
  * HUMAN_SEND_MODE is live. A checked letter can go to the address on the card.
  * Switch back by setting HUMAN_SEND_MODE to "test-only" (only chris@unearthself.xyz) or "off" (no send).
  * The send-halt key unearth:hunter:send-halt:v1 also stops sends. An operator sets that Redis key. There is no button.
- * OUTREACH_SEND_ENABLED stays false and does not govern human sends.
+ * OUTREACH_SEND_ENABLED is true. A human send still passes every gate in assessOutreachSend.
  * This file never calls a mail host.
  */
 
@@ -37,7 +37,7 @@ import {
 } from "./hunter-outreach.ts";
 import { dncBlocks, reserveCounter } from "./hunter-phase.ts";
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
-import { consentSendRefusal } from "./lead-consent.ts";
+import { CONSENT_SENDING_HELD_REASON, consentSendRefusal, consentSendingHeld } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -401,6 +401,12 @@ async function assessOutreachSend(input: {
     return { ok: false, reason: "do-not-contact", rules: [], recipient, subject: copy.subject };
   }
   input.gates.dnc = true;
+  // Halt, then DNC, then this hold, then the field check. The daily cap runs after assessOutreachSend returns.
+  // cocoDraft === "checked" is unchanged, above this step.
+  if (consentSendingHeld()) {
+    input.gates.consent = false;
+    return { ok: false, reason: CONSENT_SENDING_HELD_REASON, rules: [], recipient, subject: copy.subject };
+  }
   // Beside the do-not-contact check. A listed contact is still refused as do-not-contact.
   // An unknown country is refused. There is no consent shape to check, so the send fails closed.
   const consentReason = consentSendRefusal(company);

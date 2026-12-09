@@ -19,6 +19,7 @@ import {
 } from "./google-oauth.ts";
 import { HUMAN_SEND_HALT_KEY, HUMAN_SEND_LOG_KEY, HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { dncField, makeDncEntry } from "./hunter-phase.ts";
+import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday } from "./lead-score.ts";
@@ -165,6 +166,8 @@ function company(partial: Partial<Company> & { id: string }): Company {
             checkedOn: "2026-12-01",
             noUnsolicitedStatement: "yes",
             roleFit: "People Lead books team offsites.",
+            recordedAt: "2026-12-02T15:00:00.000Z",
+            writer: "desk@unearthself.xyz",
           },
   };
 }
@@ -294,6 +297,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     useGoogleClockForTests(() => GRANTED + 60_000);
     setHumanSendModeForTests(null);
+    useConsentSendingHeldForTests(false);
     gmailPosts = [];
     useGoogleFetchForTests(async (input, init) => {
       const url = String(input);
@@ -310,6 +314,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     useGoogleFetchForTests(null);
     useGoogleClockForTests(null);
     setHumanSendModeForTests(null);
+    useConsentSendingHeldForTests(null);
     for (const [name, value] of Object.entries(previous)) {
       if (value == null) delete process.env[name];
       else process.env[name] = value;
@@ -486,7 +491,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     const bots = readFileSync(new URL("../routes/admin.bots.tsx", import.meta.url), "utf8");
     const view = readFileSync(new URL("./lead-card-view.ts", import.meta.url), "utf8");
     const status = readFileSync(new URL("../components/desk/ChrisGmailStatus.tsx", import.meta.url), "utf8");
-    assert.match(leads, /Preview the letter, then use Send now/);
+    assert.equal(leads.includes("Consent saved, sending held."), false);
+    assert.equal(leads.includes("consent sending held pending CO-15"), false);
     assert.match(leads, /ChrisGmailStatus compact/);
     assert.match(bots, /Connect Google|ChrisGmailStatus/);
     assert.match(status, /Connect Google/);
@@ -511,7 +517,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(predraft.includes("wakeCocoDraft"), true);
     assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
-    assert.match(outreach, /Preview the letter, then use Send now/);
+    assert.match(outreach, /Letter ready\./);
+    assert.equal(outreach.includes("consent sending held pending CO-15"), false);
   });
 
   test("Send All calls sendOutreachNow once per selected card and records the fresh preview hash", async () => {
@@ -803,5 +810,39 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(await touchCount(redis, second.id), 0);
     assert.equal(await touchCount(redis, third.id), 0);
     assert.equal(HUMAN_SEND_HALT_KEY, "unearth:hunter:send-halt:v1");
+  });
+
+  test("single-card send and Send All refuse while the consent hold is on and sending is enabled", async () => {
+    assert.equal(OUTREACH_SEND_ENABLED, true);
+    assert.equal(CONSENT_SENDING_HELD, true);
+    useConsentSendingHeldForTests(null);
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [first, second] = await readyCards(redis, [
+      { id: "hold-one", org: "Hold One" },
+      { id: "hold-two", org: "Hold Two" },
+    ]);
+    assert.ok(first && second);
+    const preview = await withStaff(cookie, ORIGIN, () => runPreviewDeskOutreach(first.id));
+    assert.equal(preview.ok, true);
+    if (!preview.ok) return;
+    assert.equal(preview.sendRefusal, CONSENT_SENDING_HELD_REASON);
+    const single = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreach({ cardId: first.id, contentHash: preview.contentHash, csrfToken: issued.token }),
+    );
+    assert.equal(single.ok, false);
+    assert.equal(single.reason, CONSENT_SENDING_HELD_REASON);
+    const bulk = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+    );
+    assert.equal(bulk.results.every((item) => item.ok === false && item.reason === CONSENT_SENDING_HELD_REASON), true);
+    assert.equal(gmailPosts.length, 0);
+    const gmail = readFileSync(new URL("./desk-gmail.ts", import.meta.url), "utf8");
+    assert.match(gmail, /runSendDeskOutreach\(/);
+    assert.match(gmail, /runSendDeskOutreachAll\(/);
   });
 });

@@ -13,10 +13,11 @@
  *
  * A do-not-contact hit is still refused as do-not-contact. This check runs beside that one.
  * checkedOn is an ISO 8601 calendar date, YYYY-MM-DD. A timestamp is not a date.
+ * On a Canadian card, checkedOn after today in Edmonton is refused.
  */
 
 import { companyCountry, type PhaseOneCountry } from "../data/hunter-profile.ts";
-import type { LeadConsent } from "./lead-score.ts";
+import { edmontonToday, type LeadConsent } from "./lead-score.ts";
 
 export const CONSENT_UNKNOWN_COUNTRY = "The card's country is unknown.";
 export const CONSENT_OUTSIDE_COUNTRY = "This card is outside Canada and the United States.";
@@ -165,6 +166,10 @@ export type ConsentDeskLine = {
 export type ConsentDesk = {
   country: PhaseOneCountry;
   lines: ConsentDeskLine[];
+  /** A consent object is stored on the card. Missing fields are not the same as no record. */
+  recorded: boolean;
+  /** The legal fields are complete, so the hold line may say consent was saved. */
+  complete: boolean;
 };
 
 export type ConsentWrite =
@@ -278,6 +283,11 @@ function unitedStatesLine(consent: LeadConsent | null | undefined): ConsentDeskL
 
 /** What the lead card shows above Send. */
 export function consentDesk(company: ConsentCard): ConsentDesk {
+  const view = consentView(company);
+  return { ...view, recorded: company.consent != null, complete: consentRefusal(view, company) === "" };
+}
+
+function consentView(company: ConsentCard): Pick<ConsentDesk, "country" | "lines"> {
   const country = companyCountry({ place: company.place, city: company.city });
   if (country === "Canada") return { country, lines: canadaLines(company.consent) };
   if (country === "United States") return { country, lines: [unitedStatesLine(company.consent)] };
@@ -289,8 +299,7 @@ export function consentDesk(company: ConsentCard): ConsentDesk {
  * Why Send must refuse, or an empty string when the consent record allows it.
  * Unknown and any country outside Canada and the United States are refused.
  */
-export function consentSendRefusal(company: ConsentCard): string {
-  const view = consentDesk(company);
+function consentRefusal(view: Pick<ConsentDesk, "country" | "lines">, company: ConsentCard): string {
   if (view.country === "unknown") return CONSENT_UNKNOWN_COUNTRY;
   if (view.country !== "Canada" && view.country !== "United States") return CONSENT_OUTSIDE_COUNTRY;
   const missing = view.lines.filter((line) => line.missing);
@@ -299,7 +308,66 @@ export function consentSendRefusal(company: ConsentCard): string {
     const statement = company.consent?.country === "Canada" ? company.consent.noUnsolicitedStatement : "";
     if (statement !== "yes") return CONSENT_UNSOLICITED;
   }
+  if (company.consent && (!company.consent.recordedAt || !company.consent.writer)) return CONSENT_LEGACY_UNSTAMPED;
   return "";
+}
+
+/** A stored record with legal fields but no server stamp. Send All and Send count it as blocked. */
+export const CONSENT_LEGACY_UNSTAMPED = "consent needs a staff re-check";
+
+export function consentSendRefusal(company: ConsentCard): string {
+  return consentRefusal(consentView(company), company);
+}
+
+/** Sending stays off until the conflict gate in CO-15 replaces this hold. This is a code constant. It does not read the environment. */
+export const CONSENT_SENDING_HELD = true;
+/** Server refusal and logs only. The desk never shows this string. */
+export const CONSENT_SENDING_HELD_REASON = "consent sending held pending CO-15";
+/** Shown only when the consent record is complete. */
+export const CONSENT_HOLD_COMPLETE = "Consent saved. Sending is on hold until the consent rules are signed off.";
+/** Shown when the record is missing or incomplete. It does not claim consent was saved. */
+export const CONSENT_HOLD_INCOMPLETE = "Sending is on hold until the consent rules are signed off.";
+export const CONSENT_HOLD_NONE = "No consent record yet.";
+export const CONSENT_FROM_LINE = "From chris@badlandsbootcamp.com";
+export const CONSENT_NOT_SENT = "Not sent";
+export const SEND_ALL_HELD_LABEL = "Sending held";
+export const SEND_ALL_HELD_HELPER = CONSENT_HOLD_INCOMPLETE;
+
+export function consentHoldSentence(complete: boolean) {
+  return complete ? CONSENT_HOLD_COMPLETE : CONSENT_HOLD_INCOMPLETE;
+}
+
+let consentSendingHeldForTests: boolean | null = null;
+
+/** Tests that still exercise a real send set this to false. Production leaves it unset, so the hold stays on. */
+export function useConsentSendingHeldForTests(held: boolean | null) {
+  consentSendingHeldForTests = held;
+}
+
+export function consentSendingHeld() {
+  return consentSendingHeldForTests ?? CONSENT_SENDING_HELD;
+}
+
+/**
+ * Whether an Archer finding narrows what staff already recorded.
+ * A no-unsolicited statement, an address that is no longer the published https source, or an opt-out.
+ * This flag is stored on the pending entry. It does not govern Send.
+ */
+export function consentFindingNarrows(input: {
+  cardFlags?: readonly string[];
+  noUnsolicitedNotice?: boolean;
+  priorEmailSource?: string;
+  finding: LeadConsent;
+  optedOut?: boolean;
+}): boolean {
+  const statement =
+    (input.finding.country === "Canada" && input.finding.noUnsolicitedStatement === "no") ||
+    input.noUnsolicitedNotice === false ||
+    (input.cardFlags ?? []).includes("No unsolicited email");
+  const prior = input.priorEmailSource ?? "";
+  const next = input.finding.country === "Canada" ? canadaEmailSource(input.finding) : "";
+  const unpublished = prior.startsWith("https://") && next !== prior;
+  return statement || unpublished || input.optedOut === true;
 }
 
 function unexpectedKey(row: Record<string, unknown>, allowed: Set<string>): string {
@@ -316,6 +384,7 @@ function readCanadaConsent(row: Record<string, unknown>): ConsentWrite {
   if (!emailSource) return { ok: false, field: "emailSource" };
   const checkedOn = isoDate(row.checkedOn);
   if (!checkedOn) return { ok: false, field: "checkedOn" };
+  if (checkedOn > edmontonToday()) return { ok: false, field: "checkedOn" };
   const noUnsolicitedStatement = yesNo(row.noUnsolicitedStatement);
   if (!noUnsolicitedStatement) return { ok: false, field: "noUnsolicitedStatement" };
   const roleFit = roleFitLine(row.roleFit);
@@ -336,7 +405,8 @@ function readUnitedStatesConsent(row: Record<string, unknown>): ConsentWrite {
 
 /**
  * Archer consent body. The country must be the card's country.
- * A Canadian emailSource is the literal "Apollo" or an https page. checkedOn must be a real YYYY-MM-DD.
+ * A Canadian emailSource is the literal "Apollo" or an https page.
+ * checkedOn must be a real YYYY-MM-DD, and not after today in Edmonton.
  * An unknown country, or any other country, is rejected.
  */
 export function readConsentWrite(company: ConsentCard, value: unknown): ConsentWrite {

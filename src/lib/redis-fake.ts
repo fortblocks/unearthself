@@ -34,5 +34,29 @@ export function redisLockStore(values: Map<string, unknown>, now: () => number =
       expiresAt.delete(key);
       return 1;
     },
+    /**
+     * 1 when this token still holds the lock, and the book key is set.
+     * 0 when the token does not match, or the lock has expired.
+     * The book is stored parsed, matching Upstash REST, which parses JSON on GET.
+     */
+    writeIfHeld(keys: readonly string[], args: readonly string[]) {
+      const lockKey = keys[0] ?? "";
+      drop(lockKey);
+      if (!values.has(lockKey) || values.get(lockKey) !== args[0]) return 0;
+      const bookKey = keys[1] ?? "";
+      values.set(bookKey, JSON.parse(args[1] ?? "null") as unknown);
+      return 1;
+    },
   };
+}
+
+/** Test redis.eval routes the consent fence to writeIfHeld and every other script to release. */
+export function evalBookScript(
+  script: string,
+  keys: readonly string[],
+  args: readonly string[],
+  lock: ReturnType<typeof redisLockStore>,
+) {
+  if (script.includes("consent-fence")) return lock.writeIfHeld(keys, args);
+  return lock.release(keys, args);
 }

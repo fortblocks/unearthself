@@ -61,12 +61,31 @@ export type ContactSource = "Apollo" | "Public page";
 export type ConsentYesNo = "yes" | "no";
 
 /**
+ * One earlier consent record kept on the card.
+ * Legal fields stay as they are. This is not a per-field writer or time.
+ * History is append-only and unbounded. No path caps or trims it.
+ */
+export type ConsentHistoryEntry = {
+  country: "Canada" | "United States";
+  emailSource?: string;
+  publishedEmailUrl?: string;
+  checkedOn?: string;
+  noUnsolicitedStatement?: ConsentYesNo;
+  roleFit?: string;
+  state?: string;
+  recordedAt?: string;
+  writer?: string;
+};
+
+/**
  * Legal consent for a Canadian card.
  * emailSource is the literal "Apollo", or the https page where the email is published.
  * Records written before emailSource store that page on publishedEmailUrl. Reads treat it as emailSource.
  * checkedOn is the ISO date the source was checked.
  * noUnsolicitedStatement is yes only when the source shows no "no unsolicited email" statement.
  * roleFit is one line on why the role fits.
+ * recordedAt and writer are set by a stamped consent write (staff or Archer).
+ * history is append-only and unbounded. No path caps or trims it.
  */
 export type CanadaConsent = {
   country: "Canada";
@@ -76,16 +95,49 @@ export type CanadaConsent = {
   checkedOn: string;
   noUnsolicitedStatement: ConsentYesNo;
   roleFit: string;
+  /** ISO timestamp set by the server when staff saved this record. */
+  recordedAt?: string;
+  /** Signed-in staff identity. "staff" when that session has no email. */
+  writer?: string;
+  /** Prior records, oldest first. Append-only and unbounded. No path caps or trims this list. */
+  history?: ConsentHistoryEntry[];
 };
 
 /** Legal consent for a United States card. state is the full state name. */
 export type UnitedStatesConsent = {
   country: "United States";
   state: string;
+  /** ISO timestamp set by the server when staff saved this record. */
+  recordedAt?: string;
+  /** Signed-in staff identity. "staff" when that session has no email. */
+  writer?: string;
+  /** Prior records, oldest first. Append-only and unbounded. No path caps or trims this list. */
+  history?: ConsentHistoryEntry[];
 };
 
 /** The consent record. Which fields it holds follows the card's country. */
 export type LeadConsent = CanadaConsent | UnitedStatesConsent;
+
+/**
+ * One Archer finding that was not applied because a human record is already on the card.
+ * The list on the card is append-only and unbounded.
+ */
+export type ConsentPendingReview = {
+  id: string;
+  sourceUrl: string;
+  /** The source passage Archer quoted. This is not roleFit. */
+  quote: string;
+  checkedOn: string;
+  recordedAt: string;
+  writer: "archer";
+  narrows: boolean;
+  /** The finding's own legal fields. They do not replace the gate record. */
+  country?: "Canada" | "United States";
+  emailSource?: string;
+  noUnsolicitedStatement?: ConsentYesNo;
+  roleFit?: string;
+  state?: string;
+};
 
 export type Company = {
   id: string;
@@ -196,8 +248,15 @@ export type Company = {
    * Canada holds the email source (Apollo, or an https page), the date checked, the unsolicited-statement answer, and the role line.
    * A record that still has publishedEmailUrl is read as that email source.
    * The United States holds the state. The shape follows the card's country.
+   * A stamped save may also set recordedAt, writer, and history. Those are not per-field stamps.
+   * history is append-only and unbounded. No path caps or trims it.
    */
   consent?: LeadConsent;
+  /**
+   * Archer findings kept beside a human consent record. Append-only and unbounded.
+   * This is not consent and it is not consent history. It does not govern Send.
+   */
+  consentPendingReview?: ConsentPendingReview[];
   emailMx?: boolean;
   contactLastSeenOn?: string;
   facts?: { sourceUrl: string; fetchedOn: string; snippet: string }[];
