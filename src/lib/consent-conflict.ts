@@ -60,6 +60,10 @@ export type ConflictFacts = {
   addressPublished: boolean;
   noUnsolicitedStatement: string;
   optOut: boolean;
+  /** Apollo person or organization id. Compared only when both records are already Apollo. */
+  apolloId: string;
+  /** ISO calendar date the Apollo row was pulled. */
+  pulledOn: string;
 };
 
 const FACT_KEYS: (keyof ConflictFacts)[] = [
@@ -181,6 +185,8 @@ export function consentFacts(consent: LeadConsent | undefined, optedOut: boolean
       addressPublished: false,
       noUnsolicitedStatement: "",
       optOut: optedOut,
+      apolloId: "",
+      pulledOn: "",
     };
   }
   if (consent.country === "United States") {
@@ -192,6 +198,8 @@ export function consentFacts(consent: LeadConsent | undefined, optedOut: boolean
       addressPublished: false,
       noUnsolicitedStatement: "",
       optOut: optedOut,
+      apolloId: "",
+      pulledOn: "",
     };
   }
   const source = canadaEmailSource(consent);
@@ -204,12 +212,21 @@ export function consentFacts(consent: LeadConsent | undefined, optedOut: boolean
     addressPublished: source.startsWith("https://"),
     noUnsolicitedStatement: consent.noUnsolicitedStatement ?? "",
     optOut: optedOut,
+    apolloId: consent.apolloId || consent.source || "",
+    pulledOn: consent.pulledOn || "",
   };
 }
 
 /** Field names that differ. An empty list is a confirmation, not a conflict. */
 export function differingConsentFields(human: ConflictFacts, finding: ConflictFacts): string[] {
-  return FACT_KEYS.filter((key) => human[key] !== finding[key]);
+  const fields = FACT_KEYS.filter((key) => human[key] !== finding[key]);
+  // A new Apollo person or pull date disagrees with a record that is already Apollo.
+  // An https record does not pick these up: its email source already differs.
+  if (human.basis === "Apollo" && finding.basis === "Apollo") {
+    if (human.apolloId !== finding.apolloId) fields.push("apolloId");
+    if (human.pulledOn !== finding.pulledOn) fields.push("pulledOn");
+  }
+  return fields;
 }
 
 export const CONSENT_FACT_LABELS: Record<keyof ConflictFacts, string> = {
@@ -220,6 +237,8 @@ export const CONSENT_FACT_LABELS: Record<keyof ConflictFacts, string> = {
   addressPublished: "Address published",
   noUnsolicitedStatement: "No unsolicited statement",
   optOut: "Opt-out",
+  apolloId: "Apollo id",
+  pulledOn: "Pull date",
 };
 
 /** The desk reason field. The server refuses anything longer. */
@@ -412,8 +431,14 @@ export type ConflictDraft = {
   quote: string;
 };
 
+function sameOptional(left: string | undefined, right: string | undefined) {
+  if (left == null || right == null) return true;
+  return left === right;
+}
+
 function sameFacts(left: ConflictFacts, right: ConflictFacts) {
-  return FACT_KEYS.every((key) => left[key] === right[key]);
+  if (!FACT_KEYS.every((key) => left[key] === right[key])) return false;
+  return sameOptional(left.apolloId, right.apolloId) && sameOptional(left.pulledOn, right.pulledOn);
 }
 
 function sameFields(left: readonly string[], right: readonly string[]) {

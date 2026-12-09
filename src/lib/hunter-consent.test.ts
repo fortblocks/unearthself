@@ -4,7 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, test } from "node:test";
 import { apolloOrganizationConsentLocation, applyApolloContact, readApolloOrganization } from "./apollo.ts";
-import { conflictFromFinding } from "./consent-conflict.ts";
+import { CONSENT_CONFLICT_OPEN, conflictFromFinding } from "./consent-conflict.ts";
+import { cocoLetter, noHookLetter } from "./coco-letter.ts";
+import { HUNTER_OUTREACH_KEY } from "./hunter-outreach.ts";
+import { assessOutreachSend, type GateSnapshot } from "./outreach-send.ts";
 import { ConsentConflictPanel } from "./consent-conflict-view.ts";
 import {
   APOLLO_ONLY_FLAG,
@@ -1191,6 +1194,112 @@ test("a changed Apollo contact updates the person id and the pull date", () => {
   const same = applyHunterApolloEmail(next);
   assert.equal(same.consent?.recordedAt, next.consent.recordedAt);
   assert.equal(same.consent?.history?.length, next.consent.history?.length);
+});
+
+test("a changed Apollo contact on a staff-held card opens a conflict and refuses Send", async () => {
+  useConsentClockForTests(() => NOW);
+  const staff: LeadConsent = {
+    country: "Canada",
+    emailSource: "Apollo",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "ada@example.com",
+    apolloId: "person-9",
+    source: "person-9",
+    pulledOn: "2026-12-01",
+    wrote: ["emailSource"],
+  };
+  const card = company({
+    id: "C-staff-apollo",
+    org: "Northwind Example",
+    domain: "northwind.example",
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    buyerName: "Ada North",
+    buyerTitle: "People Lead",
+    email: "ada@northwind.example",
+    emailSource: "Apollo",
+    apolloPersonId: "person-9",
+    contactRetrievedOn: "2026-12-01",
+    sourceUrl: "https://northwind.example/about",
+    why: "The about page names a leadership offsite.",
+    whySources: [{ url: "https://northwind.example/about", label: "About" }],
+    review: "approved",
+    hunterScore: 70,
+    filedOn: "2026-11-01",
+    enrichment: "enriched",
+    contactSource: "Apollo",
+    apolloEmailStatus: "verified",
+    emailMx: true,
+    cocoDraft: "checked",
+    consent: staff,
+  });
+  const next = applyHunterApolloEmail({
+    ...card,
+    apolloPersonId: "person-10",
+    contactRetrievedOn: "2026-12-05",
+  });
+  assert.deepEqual(next.consent, staff);
+  assert.equal(next.consentConflicts?.length, 1);
+  const conflict = next.consentConflicts?.[0];
+  const pending = next.consentPendingReview?.find((item) => item.id === conflict?.findingId);
+  assert.equal(pending?.apolloId, "person-10");
+  assert.equal(pending?.pulledOn, "2026-12-05");
+  assert.equal(conflict?.fields.includes("apolloId"), true);
+  assert.equal(conflict?.fields.includes("pulledOn"), true);
+  const redis = memoryRedis();
+  const hashes = new Map<string, Record<string, string>>();
+  const client = Object.assign(redis, {
+    async rpush() {
+      return 1;
+    },
+    async hset(key: string, field: Record<string, string>) {
+      hashes.set(key, { ...(hashes.get(key) ?? {}), ...field });
+      return 1;
+    },
+    async hget(key: string, field: string) {
+      return hashes.get(key)?.[field] ?? null;
+    },
+  });
+  useRedisClientForTests(client);
+  const letter = noHookLetter(next) ?? cocoLetter(next);
+  assert.ok(letter);
+  await client.set(LEADS_KEY, { ...emptyBook(), companies: [next] });
+  await client.hset(HUNTER_OUTREACH_KEY, {
+    [next.id]: JSON.stringify({
+      cardId: next.id,
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: letter.subject, body: letter.body, experimentId: "exp-1", variantId: "var-a" } },
+    }),
+  });
+  const gates: GateSnapshot = {
+    mode: null,
+    halt: null,
+    cocoDraft: null,
+    humanizer: null,
+    qualifying: null,
+    dnc: null,
+    consent: null,
+    unsubscribe: null,
+    touch: null,
+    contentHash: null,
+    account: null,
+    idempotency: null,
+    cap: null,
+  };
+  const assessed = await assessOutreachSend({
+    redis: client,
+    cardId: next.id,
+    touch: 1,
+    contentHash: "hash",
+    accountEmail: "chris@unearthself.xyz",
+    gates,
+  });
+  assert.equal(assessed.ok, false);
+  assert.equal(assessed.reason, CONSENT_CONFLICT_OPEN);
 });
 
 test("a US filing with a blank organization id logs the skip and stores no stamp", () => {

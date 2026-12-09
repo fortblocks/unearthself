@@ -417,13 +417,17 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
   }
 }
 
-/** A blank evidence page keeps the https email source already on the finding, then the card source URL. */
+/**
+ * A blank evidence page keeps the https email source already on the finding.
+ * The last fallback is the card's source URL. That URL only points the pending review at the card. It is not consent evidence.
+ */
 function keptSourceUrl(company: Company, finding: LeadConsent, pageUrl: string): string {
   if (pageUrl) return pageUrl;
   if (finding.country === "Canada") {
     const source = canadaEmailSource(finding);
     if (source.startsWith("https://")) return source;
   }
+  // Card source URL: a pointer for the pending review, not consent evidence.
   return company.sourceUrl ?? "";
 }
 

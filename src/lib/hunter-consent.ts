@@ -239,7 +239,6 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     current === APOLLO_EMAIL_SOURCE && personId !== "" && (personId !== storedId || pulledOn !== (stored?.pulledOn || ""));
   if (current === APOLLO_EMAIL_SOURCE && !contactChanged) return withFlag(company, APOLLO_ONLY_FLAG);
   if (protectedOwner(company.consent, owner, "Canada")) {
-    if (contactChanged) return withFlag(company, APOLLO_ONLY_FLAG);
     const kept = withoutFlag(company, APOLLO_ONLY_FLAG);
     const finding: LeadConsent =
       kept.consent?.country === "Canada"
