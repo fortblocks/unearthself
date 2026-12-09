@@ -20,6 +20,7 @@ import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, 
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
 import { briefSegmentFromQuery, briefSegmentLabel, loadHunterState } from "./leads-hunter.ts";
 import { countExpiredBook } from "./expired-book.ts";
+import { isHeldReview } from "./hunter-people.ts";
 import { isTestCard } from "./test-card.ts";
 
 export { briefSegmentFromQuery };
@@ -217,11 +218,13 @@ export async function readHunterSnapshot(now = new Date(), query: SnapshotCardsQ
       spendActual: day.xaiSpend,
       spendEstimated: Math.round(dayEstimate * 10000) / 10000,
       spendTowardCap: Math.round((day.xaiSpend + dayEstimate) * 10000) / 10000,
+      held: heldCardCounts(companies, today).today,
     },
     month: {
       spendActual: spend.actual,
       spendEstimated: spend.estimated,
       spendTowardCap: capSpend(spend),
+      held: heldCardCounts(companies, today).month,
     },
     runs,
     cards: page.cards,
@@ -477,6 +480,21 @@ function readCardFields(company: Company) {
   };
 }
 
+/** Held cards filed today, and held cards filed in the calendar month. Test cards stay out. */
+export function heldCardCounts(companies: readonly { review?: string | null; filedOn?: string; scoutBatch?: string; isTestCard?: boolean }[], today: string) {
+  const month = today.slice(0, 7);
+  let todayHeld = 0;
+  let monthHeld = 0;
+  for (const company of companies) {
+    if (isTestCard(company) || !isHeldReview(company.review)) continue;
+    const on = company.filedOn || company.scoutBatch || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(on)) continue;
+    if (on === today) todayHeld += 1;
+    if (on.slice(0, 7) === month) monthHeld += 1;
+  }
+  return { today: todayHeld, month: monthHeld };
+}
+
 /** Company rows dated today. Not the contact-ready counter. */
 function bookCardsOnDay(companies: Company[], today: string) {
   return companies.filter((company) => !isTestCard(company) && (company.filedOn === today || company.scoutBatch === today)).length;
@@ -625,6 +643,7 @@ export async function readHunterWeekly(now = new Date()) {
       date: today,
       cardsFiledToday: bookCardsOnDay(companies, today),
       contactReadyToday: countsForToday(state, today).filedToday,
+      held: heldCardCounts(companies, today).today,
     },
     weekStart: ranges.weekStart,
     previousWeek: ranges.lastWeek,

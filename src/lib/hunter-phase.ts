@@ -96,7 +96,7 @@ export type DncEntry = {
 
 export type SkipReason = "wrong-size" | "wrong-sector" | "no-retreat-signal" | "bad-contact" | "duplicate" | "other";
 
-export type ReviewState = "unreviewed" | "approved" | "skipped" | "expired-unreviewed";
+export type ReviewState = "unreviewed" | "approved" | "skipped" | "expired-unreviewed" | "held";
 
 export type PipelineMark = "" | "sent" | "replied" | "booked" | "won" | "lost";
 
@@ -799,6 +799,9 @@ export function applyReviewExpiry<T extends { review?: ReviewState; filedOn?: st
 ): { companies: T[]; expired: number } {
   let expired = 0;
   const next = companies.map((company) => {
+    // Held cards are the only backlog exempt from this job. The clock starts when a later
+    // release sets review back to unreviewed and moves filedOn to that day. revealOn stays.
+    if (company.review === "held") return company;
     const filedOn = company.filedOn || (/^\d{4}-\d{2}-\d{2}$/.test(company.scoutBatch ?? "") ? company.scoutBatch ?? "" : "");
     if (epoch && filedOn && filedOn < epoch) return company;
     const review = company.review ?? "unreviewed";

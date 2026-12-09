@@ -293,7 +293,19 @@ export type Company = {
     exploration?: boolean;
   };
   caslStatus?: "recorded" | "awaiting-chris";
-  review?: "unreviewed" | "approved" | "skipped" | "expired-unreviewed";
+  review?: "unreviewed" | "approved" | "skipped" | "expired-unreviewed" | "held";
+  /** Edmonton date an email was revealed. Held cards keep this. Expiry does not start from it. */
+  revealOn?: string;
+  /** Person chosen by people search, before the paid reveal. */
+  apolloSearchPersonId?: string;
+  /** Segment, title class, size band, country, and fit band stamped at filing. */
+  segmentTags?: {
+    segment: string;
+    titleClass: string;
+    sizeBand: string;
+    country: string;
+    fitBand: string;
+  };
   /** Edmonton date a staff archive marked this card. The expiry alarm ignores it. */
   archivedOn?: string;
   /**

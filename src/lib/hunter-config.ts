@@ -152,6 +152,57 @@ export const HUNTER_ALARM_COPIES = ["Bo", "Derek"] as const;
 export const HUNTER_MONTHLY_DOLLAR_CAP_DEFAULT = 60;
 
 /**
+ * Apollo email reveals in one Edmonton day, after the buyer judge.
+ * Env HUNTER_DAILY_REVEAL_CAP. APOLLO_DAILY_CREDIT_CAP still overrides this when it is set.
+ */
+export const HUNTER_DAILY_REVEAL_CAP_DEFAULT = 80;
+
+/** Highest reveal cap the cycle-end pace may use. Env HUNTER_REVEAL_CAP_CEILING. */
+export const HUNTER_REVEAL_CAP_CEILING_DEFAULT = 190;
+
+/** Apollo billing cycle resets on this day of the month. Env HUNTER_CYCLE_RESET_DAY. */
+export const HUNTER_CYCLE_RESET_DAY_DEFAULT = 19;
+
+/** Credits in one cycle. Env HUNTER_CYCLE_ALLOWANCE. */
+export const HUNTER_CYCLE_ALLOWANCE_DEFAULT = 2500;
+
+/**
+ * Last day the cycle-end reveal pace is active. On this date the steady cap returns.
+ * Env HUNTER_CYCLE_PUSH_END, YYYY-MM-DD.
+ */
+export const HUNTER_CYCLE_PUSH_END_DEFAULT = "2026-12-19";
+
+/**
+ * People taken from one Apollo people-search page in one pass.
+ * 4 companies times 3 passes is 12 candidates a run. Many fail the buyer judge,
+ * and a run can stop on the time budget after one pass, so 12 cannot fill an 80-reveal
+ * day or the 190 ceiling. 40 lets one pass offer enough judged buyers for the remaining
+ * daily cap. The reveal cap and the function time limit still stop the spend.
+ * Env HUNTER_PEOPLE_PER_PASS.
+ */
+export const HUNTER_PEOPLE_PER_PASS_DEFAULT = 40;
+
+/** Apollo employee buckets that cover 11 to 500. Size outside this band is weighted, not dropped. */
+export const HUNTER_PEOPLE_EMPLOYEE_RANGES = ["11,20", "21,50", "51,100", "101,200", "201,500"] as const;
+
+/** Ranking weights. Not a filter. Env is not used; the table is the config. */
+export const HUNTER_SIZE_WEIGHTS = {
+  "1-10": 0.4,
+  "11-50": 1,
+  "51-200": 1,
+  "201-500": 0.7,
+  "501+": 0.3,
+  unknown: 0.25,
+} as const;
+
+export type HunterSizeWeightBand = keyof typeof HUNTER_SIZE_WEIGHTS;
+
+/** Segment order when the brief-derivation key has no order. Purpose and outdoor boost the score. */
+export const HUNTER_SEGMENT_ORDER = ["ab-drive", "tech", "growth", "distributed", "energy"] as const;
+export const HUNTER_SEGMENT_BOOSTERS = ["purpose", "outdoor"] as const;
+export const HUNTER_SEGMENT_BOOST_POINTS = 4;
+
+/**
  * Keys a book reset is allowed to replace.
  * The do-not-contact list, the outreach hash (unearth:hunter:outreach:v1),
  * and the human send log (unearth:hunter:send-log:v1) are not among them.
@@ -216,6 +267,48 @@ export function hunterTrialShare(raw?: string | null) {
   const n = Number(text);
   if (!Number.isFinite(n)) return HUNTER_TRIAL_SHARE_DEFAULT;
   return Math.min(0.3, Math.max(0.2, n));
+}
+
+export function hunterDailyRevealCap(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_DAILY_REVEAL_CAP", HUNTER_DAILY_REVEAL_CAP_DEFAULT, 0, 500)
+    : bounded(raw, HUNTER_DAILY_REVEAL_CAP_DEFAULT, 0, 500);
+}
+
+export function hunterRevealCapCeiling(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_REVEAL_CAP_CEILING", HUNTER_REVEAL_CAP_CEILING_DEFAULT, 1, 500)
+    : bounded(raw, HUNTER_REVEAL_CAP_CEILING_DEFAULT, 1, 500);
+}
+
+export function hunterCycleResetDay(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_CYCLE_RESET_DAY", HUNTER_CYCLE_RESET_DAY_DEFAULT, 1, 28)
+    : bounded(raw, HUNTER_CYCLE_RESET_DAY_DEFAULT, 1, 28);
+}
+
+export function hunterCycleAllowance(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_CYCLE_ALLOWANCE", HUNTER_CYCLE_ALLOWANCE_DEFAULT, 1, 100_000)
+    : bounded(raw, HUNTER_CYCLE_ALLOWANCE_DEFAULT, 1, 100_000);
+}
+
+export function hunterCyclePushEnd(raw?: string | null) {
+  const text = (raw ?? process.env.HUNTER_CYCLE_PUSH_END ?? "").trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : HUNTER_CYCLE_PUSH_END_DEFAULT;
+}
+
+export function hunterPeoplePerPass(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_PEOPLE_PER_PASS", HUNTER_PEOPLE_PER_PASS_DEFAULT, 1, 500)
+    : bounded(raw, HUNTER_PEOPLE_PER_PASS_DEFAULT, 1, 500);
+}
+
+/** Unset is people search. company, off, false, or 0 keeps the company search. */
+export function hunterPeopleSearchEnabled(raw?: string | null) {
+  const text = (raw ?? process.env.HUNTER_PEOPLE_SEARCH ?? "").trim().toLowerCase();
+  if (!text) return true;
+  return text !== "0" && text !== "false" && text !== "off" && text !== "company";
 }
 
 /** US dollars. Chris set 60 on 19th November 2026. An env value replaces the default. */

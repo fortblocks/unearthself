@@ -88,6 +88,7 @@ export function buyerJudgmentPrompt(input: BuyerJudgmentInput) {
     `Industry: ${stated(input.industry)}`,
     `Headcount: ${stated(input.headcount)}`,
     `Employee range: ${stated(input.sizeBand)}`,
+    "When a headcount is stated, a founder or owner can be a yes only up to 200 staff. From 201 to 500, only a people or operations chief. Above 500, a founder or chief executive is not a yes; a people, learning, or events lead of one team can be. Prefer that lead when a founder is also present.",
     `Keywords: ${stated(input.keywords)}`,
     `Signals: ${(input.signals ?? "").trim() || "none"}`,
     `Role: ${stated(input.role)}`,

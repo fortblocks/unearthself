@@ -16,9 +16,8 @@ export function apolloCreditKey(month: string) {
   return `unearth:hunter:apollo-credits:v1:${month}`;
 }
 export const HUNTER_COMPANY_SOURCE_DEFAULT = "campaign";
-/** Published Basic monthly credits. Chris's own allowance is not verified. An alarm is not a cap. */
+/** Published Basic cycle allowance. The live cap is HUNTER_CYCLE_ALLOWANCE_DEFAULT. An alarm is not the hard stop. */
 export const APOLLO_BASIC_MONTHLY_CREDITS = 2500;
-export const APOLLO_CREDIT_ALARM_AT = 2000;
 export const CAMPAIGN_PAGES_PER_REGION = 10;
 /** Bump when a stored queue must be retired so the next runs pull fresh pages. */
 export const CAMPAIGN_STATE_VERSION = 3;
@@ -833,10 +832,6 @@ export function needsAnotherPage(state: CampaignState, queue: CampaignQueue) {
   return !state.queued.some((row) => (row.queue ?? (row.region === "us" ? "us" : "canada")) === queue && row.status === "queued");
 }
 
-export function creditAlarm(monthCredits: number) {
-  if (monthCredits < APOLLO_CREDIT_ALARM_AT) return "";
-  return `Apollo credit burn is ${monthCredits} this month. The published Basic allowance is ${APOLLO_BASIC_MONTHLY_CREDITS}. This account's allowance is not verified.`;
-}
 
 export type OutcomeRow = { segmentId: string; reviewed: boolean; approved: boolean; replied: boolean; booked: boolean; hadFunding: boolean };
 

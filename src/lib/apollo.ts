@@ -6,12 +6,14 @@
  */
 
 import { HUNTER_PHASE_ONE_COUNTRIES } from "../data/hunter-profile.ts";
-import { buyerCheckInput, isClearBuyer, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
+import { buyerCheckInput, isClearBuyer, isStoredJudgment, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
 import { assignEnrichment, hasBuyerContact } from "./hunter-cap.ts";
+import { HUNTER_DAILY_REVEAL_CAP_DEFAULT, HUNTER_PEOPLE_EMPLOYEE_RANGES, hunterDailyRevealCap } from "./hunter-config.ts";
 import { BUYER_ROLE_TITLES, apolloCaslBasis, assignMailUnit, retryDelayMs } from "./hunter-phase.ts";
+import { headcountCountsAsBuyer, parseHeadcount } from "./hunter-people.ts";
 import { apolloFieldSources, coerceSize, normalizeDomain, scoreCompany, type Company } from "./lead-score.ts";
 
-export const APOLLO_DAILY_CREDIT_CAP_DEFAULT = 48;
+export const APOLLO_DAILY_CREDIT_CAP_DEFAULT = HUNTER_DAILY_REVEAL_CAP_DEFAULT;
 export const APOLLO_OFF = "Apollo off: no key";
 export const APOLLO_NO_KEY = "no Apollo key";
 export const APOLLO_QUEUE_EMPTY = "Apollo people queue is empty";
@@ -48,9 +50,9 @@ export function apolloApiKey(raw?: string | null) {
 
 export function apolloCreditCap(raw?: string | null) {
   const text = (raw ?? process.env.APOLLO_DAILY_CREDIT_CAP ?? "").trim();
-  if (!text) return APOLLO_DAILY_CREDIT_CAP_DEFAULT;
+  if (!text) return hunterDailyRevealCap();
   const n = Number(text);
-  if (!Number.isInteger(n) || n < 0) return APOLLO_DAILY_CREDIT_CAP_DEFAULT;
+  if (!Number.isInteger(n) || n < 0) return hunterDailyRevealCap();
   return n;
 }
 
@@ -403,6 +405,7 @@ export function applyApolloContact(company: Company, person: ApolloReveal | null
     contactRetrievedOn: today,
     apolloUpdatedOn: person.updatedOn,
     apolloCheckedOn: today,
+    revealOn: company.review === "held" && usableEmail ? company.revealOn || today : company.revealOn,
     cardFlags: [...flags],
     caslStatus: usableEmail ? "recorded" : company.caslStatus,
     casl: usableEmail ? apolloCaslBasis(today, person.title) : company.casl,
@@ -515,27 +518,35 @@ export async function enrichHunterContacts(input: {
       timedOut = true;
       break;
     }
-    const searchUrl = apolloRequestUrl("mixed_people/api_search", apolloSearchParams(company));
-    const searchedAttempt = await apolloCall(fetchImpl, searchUrl, key, retries, sleep, budget);
-    if ("failure" in searchedAttempt) {
-      note = searchedAttempt.failure;
-      countFailure(searchedAttempt.failure);
-      failed = true;
-      serviceFailures += 1;
-      break;
-    }
-    searches += 1;
-    const searched = await readJson(searchedAttempt.response, key);
-    const searchClass = classifyApolloSearch(searchedAttempt.response.status, searched.body, searchedAttempt.response.headers);
-    if ("failure" in searchClass) {
-      note = `${searchClass.failure}: ${searched.snippet}`;
-      countFailure(searchClass.failure);
-      failed = true;
-      serviceFailures += 1;
-      break;
-    }
-    const chosen = searchClass.empty ? null : pickSearchPerson(searched.body);
     const current = byDomain.get(company.domain) ?? company;
+    const knownId = current.apolloSearchPersonId?.trim() ?? "";
+    let chosen: { id: string; title: string } | null = null;
+    let searchedBody: unknown = null;
+    if (knownId) {
+      chosen = { id: knownId, title: current.buyerTitle };
+    } else {
+      const searchUrl = apolloRequestUrl("mixed_people/api_search", apolloSearchParams(company));
+      const searchedAttempt = await apolloCall(fetchImpl, searchUrl, key, retries, sleep, budget);
+      if ("failure" in searchedAttempt) {
+        note = searchedAttempt.failure;
+        countFailure(searchedAttempt.failure);
+        failed = true;
+        serviceFailures += 1;
+        break;
+      }
+      searches += 1;
+      const searched = await readJson(searchedAttempt.response, key);
+      const searchClass = classifyApolloSearch(searchedAttempt.response.status, searched.body, searchedAttempt.response.headers);
+      if ("failure" in searchClass) {
+        note = `${searchClass.failure}: ${searched.snippet}`;
+        countFailure(searchClass.failure);
+        failed = true;
+        serviceFailures += 1;
+        break;
+      }
+      chosen = searchClass.empty ? null : pickSearchPerson(searched.body);
+      searchedBody = searched.body;
+    }
     if (!chosen) {
       apolloNoPerson += 1;
       byDomain.set(company.domain, { ...current, apolloCheckedOn: input.today });
@@ -543,14 +554,18 @@ export async function enrichHunterContacts(input: {
     }
     let priorJudgment: BuyerJudgment | undefined;
     let priorFit: FitRating | null | undefined;
-    if (input.judgeContact) {
+    const storedClear = isStoredJudgment(current.buyerJudgment) && isClearBuyer(current.buyerJudgment);
+    if (storedClear) {
+      priorJudgment = current.buyerJudgment;
+      priorFit = current.fitRating ?? null;
+    } else if (input.judgeContact) {
       const judgeBudget = input.timeLeft?.() ?? 20_000;
       if (input.timeLeft && judgeBudget < 1_000) {
         note = "Stopped for time.";
         timedOut = true;
         break;
       }
-      const facts = searchPersonFacts(searched.body, chosen.id);
+      const facts = searchPersonFacts(searchedBody, chosen.id);
       const pageText = (current.facts ?? [])
         .map((fact) => fact.snippet)
         .filter(Boolean)
@@ -597,6 +612,12 @@ export async function enrichHunterContacts(input: {
       }
       priorJudgment = decision.judgment;
       priorFit = decision.fit;
+    }
+    const employees = parseHeadcount(current.apolloHeadcount) ?? parseHeadcount(searchPersonFacts(searchedBody, chosen.id).headcount);
+    if (!headcountCountsAsBuyer(chosen.title || current.buyerTitle, employees)) {
+      notBuyer += 1;
+      byDomain.set(company.domain, { ...current, apolloCheckedOn: input.today, buyerJudgment: priorJudgment ?? current.buyerJudgment });
+      continue;
     }
     if (input.reserveReveal) {
       const allowed = await input.reserveReveal();
@@ -961,4 +982,89 @@ export async function searchApolloCompanies(input: CompanySearchInput & {
   const parsed = parseOrganizationSearch(body, searchedCountryFor(input));
   if ("failure" in parsed) return parsed;
   return { ...parsed, credits: 1 };
+}
+
+export type ApolloPersonHit = {
+  id: string;
+  name: string;
+  title: string;
+  organization: ApolloOrganization;
+};
+
+/** People search body. No email, no phone, no waterfall. Employee ranges are the 11-500 search band. */
+export function peopleSearchBody(input: {
+  locations: string[];
+  titles?: string[];
+  employeeRanges?: readonly string[] | null;
+  page: number;
+  perPage: number;
+}): Record<string, string | number | boolean | string[]> {
+  const ranges = (input.employeeRanges ?? HUNTER_PEOPLE_EMPLOYEE_RANGES).map((item) => item.trim()).filter(Boolean);
+  return {
+    person_titles: input.titles?.length ? input.titles : [...APOLLO_TARGET_TITLES],
+    include_similar_titles: true,
+    person_locations: input.locations,
+    organization_locations: input.locations,
+    organization_num_employees_ranges: ranges,
+    page: input.page,
+    per_page: input.perPage,
+  };
+}
+
+/** Names and titles only. An email on the payload is not copied. */
+export function readPeopleSearch(body: unknown): ApolloPersonHit[] {
+  const record = asRecord(body);
+  const people = Array.isArray(record?.people) ? record.people : [];
+  const hits: ApolloPersonHit[] = [];
+  for (const item of people) {
+    const row = asRecord(item);
+    if (!row) continue;
+    const id = text(row.id);
+    const name = text(row.name) || [text(row.first_name), text(row.last_name)].filter(Boolean).join(" ");
+    const title = text(row.title);
+    const organization = readApolloOrganization(row.organization);
+    if (!id || !name || !organization) continue;
+    hits.push({ id, name, title, organization });
+  }
+  return hits;
+}
+
+/**
+ * Apollo people search. Documented at zero credits. The response is not an email reveal.
+ * Company search stays on mixed_companies/search and is still one credit a page.
+ */
+export async function searchApolloPeople(input: {
+  locations: string[];
+  titles?: string[];
+  employeeRanges?: readonly string[] | null;
+  page: number;
+  perPage: number;
+  apiKey: string;
+  fetchImpl?: ApolloFetch;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+}): Promise<{ failure: string } | { people: ApolloPersonHit[]; totalPages: number; credits: 0 }> {
+  const requestBody = peopleSearchBody(input);
+  console.info(JSON.stringify({ hunter: "apollo-people-search", credits: 0, page: input.page }));
+  const called = await apolloCall(
+    input.fetchImpl ?? fetch,
+    `${APOLLO_ORIGIN}/mixed_people/api_search`,
+    input.apiKey,
+    input.maxRetries ?? 2,
+    input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    input.timeoutMs ?? 20_000,
+    JSON.stringify(requestBody),
+  );
+  if ("failure" in called) return { failure: called.failure };
+  const { body } = await readJson(called.response, input.apiKey);
+  const warning = `${called.response.headers.get("deprecation") ?? ""} ${called.response.headers.get("warning") ?? ""}`;
+  if (called.response.status === 410 || /deprecat/i.test(warning)) return { failure: `Apollo HTTP ${called.response.status}: deprecated` };
+  if (!called.response.ok) return { failure: `Apollo HTTP ${called.response.status}` };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { failure: "Apollo returned an unexpected shape" };
+  const record = body as Record<string, unknown>;
+  if (!Array.isArray(record.people)) return { failure: "Apollo returned an unexpected shape" };
+  const pagination = asRecord(record.pagination);
+  const totalPages = numberOrNull(pagination?.total_pages) ?? 1;
+  return { people: readPeopleSearch(body), totalPages: totalPages > 0 ? totalPages : 1, credits: 0 };
 }

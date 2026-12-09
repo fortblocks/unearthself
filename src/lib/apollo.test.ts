@@ -319,9 +319,9 @@ test("the reveal ceiling stops a second reveal and the key never enters the URL"
   assert.equal(result.companies.filter((card) => card.email).length, 1);
 });
 
-test("an empty credit cap setting falls back to 48, and the search asks for the target titles", () => {
-  assert.equal(apolloCreditCap(""), 48);
-  assert.equal(apolloCreditCap("nope"), 48);
+test("an empty credit cap setting falls back to 80, and the search asks for the target titles", () => {
+  assert.equal(apolloCreditCap(""), 80);
+  assert.equal(apolloCreditCap("nope"), 80);
   assert.equal(apolloCreditCap("0"), 0);
   const params = apolloSearchParams({ domain: "https://www.acme.example/team", org: "Acme Alpine" });
   assert.equal(params.getAll("person_titles[]").includes("head of people"), true);

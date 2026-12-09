@@ -151,9 +151,13 @@ export function isContactReady(company: {
   return false;
 }
 
-/** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. A staff test card, and a card held for country, do not count toward the daily cap. */
+function countsTowardDailyFile(company: Company) {
+  return !isTestCard(company) && !countryHoldReason(company) && company.review !== "held";
+}
+
+/** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. A staff test card, a card held for country, and a push-held card do not count toward the daily cap. */
 export function contactReadyFiledToday(companies: Company[], today: string) {
-  return companies.filter((company) => !isTestCard(company) && !countryHoldReason(company) && company.filedOn === today && isContactReady(company)).length;
+  return companies.filter((company) => countsTowardDailyFile(company) && company.filedOn === today && isContactReady(company)).length;
 }
 
 export function countContactReadyGain(before: Company[], after: Company[]) {
@@ -163,7 +167,7 @@ export function countContactReadyGain(before: Company[], after: Company[]) {
   const seen = new Set<string>();
   let gain = 0;
   for (const company of after) {
-    if (isTestCard(company) || countryHoldReason(company)) continue;
+    if (!countsTowardDailyFile(company)) continue;
     if (!company.domain || seen.has(company.domain)) continue;
     seen.add(company.domain);
     if (isContactReady(company) && !prior.get(company.domain)) gain += 1;
