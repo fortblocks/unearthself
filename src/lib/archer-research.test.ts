@@ -6,7 +6,9 @@ import { SignJWT } from "jose";
 import { saveLeadConsentRecord } from "./lead-consent-desk-server.ts";
 import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
-import { canonicalUsState } from "./lead-consent.ts";
+import { applyApolloContact } from "./apollo.ts";
+import { applyHunterApolloEmail } from "./hunter-consent.ts";
+import { canonicalUsState, consentSendRefusal } from "./lead-consent.ts";
 import { useConsentClockForTests } from "./lead-consent-clock.ts";
 import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
 import { leadOnDefaultView } from "./coco-draft.ts";
@@ -1483,6 +1485,88 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.match(body.message ?? "", /Apollo email source/);
     const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "apollo-page");
     assert.equal(stored?.consent, undefined);
+  });
+
+  test("an Apollo-sourced Canadian card keeps Archer's check and still refuses without it", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    const revealed = applyApolloContact(
+      company({
+        id: "apollo-bare",
+        filedOn: TODAY,
+        org: "Acme Alpine",
+        domain: "acme.example",
+        email: "",
+        emailSource: "",
+        buyerName: "",
+        buyerTitle: "",
+      }),
+      {
+        id: "person-9",
+        name: "Jordan Blake",
+        title: "Head of People",
+        email: "jordan.blake@acme.example",
+        emailStatus: "verified",
+        updatedOn: "2026-06-01",
+        organizationName: "Acme Alpine",
+        organizationDomain: "acme.example",
+      },
+      TODAY,
+    );
+    assert.equal(revealed.emailSource, "Apollo");
+    assert.equal(revealed.consent, undefined);
+    assert.match(consentSendRefusal(revealed), /no unsolicited statement/);
+    assert.match(consentSendRefusal(revealed), /role fit/);
+    const hunter = applyHunterApolloEmail({ ...revealed, id: "apollo-hunter" });
+    assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.noUnsolicitedStatement : "set", undefined);
+    assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.roleFit : "set", undefined);
+    assert.equal(consentSendRefusal(hunter), "Missing: date checked, no unsolicited statement, role fit");
+    const dateOnly = { ...revealed, id: "apollo-date" };
+    await seed(redis, [revealed, hunter, dateOnly]);
+    const evidence = { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-01" };
+    const checked = {
+      country: "Canada",
+      emailSource: "Apollo",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+    };
+    async function post(cardId: string, consent: unknown) {
+      return handleArcherFacts(
+        new Request("https://www.unearthself.xyz/api/hunter/archer", {
+          method: "POST",
+          headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({ cardId, consent, evidence }),
+        }),
+      );
+    }
+    const bare = await post("apollo-bare", checked);
+    const bareBody = (await bare.json()) as { error?: string; field?: string; message?: string };
+    assert.equal(bare.status, 200, JSON.stringify(bareBody));
+    const hunterPosted = await post("apollo-hunter", checked);
+    assert.equal(hunterPosted.status, 200, JSON.stringify(await hunterPosted.json()));
+    const onlyDate = await post("apollo-date", { country: "Canada", emailSource: "Apollo", checkedOn: "2026-12-01" });
+    assert.equal(onlyDate.status, 200, JSON.stringify(await onlyDate.json()));
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const savedBare = book?.companies.find((item) => item.id === "apollo-bare");
+    const savedHunter = book?.companies.find((item) => item.id === "apollo-hunter");
+    const savedDate = book?.companies.find((item) => item.id === "apollo-date");
+    assert.ok(savedBare && savedHunter && savedDate);
+    assert.equal(consentSendRefusal(savedBare), "");
+    assert.equal(consentSendRefusal(savedHunter), "");
+    assert.match(consentSendRefusal(savedDate), /no unsolicited statement/);
+    assert.match(consentSendRefusal(savedDate), /role fit/);
+    assert.equal(savedDate.consent?.country === "Canada" ? savedDate.consent.noUnsolicitedStatement : "set", undefined);
+    assert.equal(savedDate.consent?.country === "Canada" ? savedDate.consent.roleFit : "set", undefined);
+    assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.noUnsolicitedStatement : "", "yes");
+    assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.roleFit : "", "People Lead books team offsites.");
+    assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.evidence?.emailSource?.pageUrl : "page", undefined);
+    assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.evidence?.emailSource?.apolloId : "", "person-9");
+    assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.evidence?.emailSource?.pulledOn : "", "2026-12-01");
+    assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.evidence?.roleFit?.pageUrl : "", "https://unearthself.xyz/privacy");
+    assert.equal(savedHunter.consent?.country === "Canada" ? savedHunter.consent.evidence?.emailSource : "set", undefined);
+    assert.equal(savedHunter.consent?.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
+    assert.equal(savedHunter.consent?.country === "Canada" ? savedHunter.consent.evidence?.roleFit?.pageUrl : "", "https://unearthself.xyz/privacy");
   });
 
   test("a no-change Archer write on a staff-held card keeps the existing source URL", async () => {

@@ -658,6 +658,7 @@ type SnapshotCard = {
   score: number | null;
   filedOn: string;
   email?: string;
+  emailSource?: string;
   contactStatus?: string;
 };
 
@@ -822,6 +823,8 @@ const CARD_KEYS = [
   "consentGaps",
   "contactStatus",
   "domain",
+  "emailProvenance",
+  "emailSource",
   "filedOn",
   "fitBand",
   "id",
@@ -858,9 +861,10 @@ test("GET /api/hunter/read keeps the 40-card snapshot when no page params are se
     );
     assert.equal(body.cards[0]?.contactStatus, "contact-ready");
     assert.deepEqual(Object.keys(body.cards[0] ?? {}).sort(), CARD_KEYS);
-    const personal = ["buyerEmail", "buyerName", "buyerTitle", "email", "emailSource"];
+    const personal = ["buyerEmail", "buyerName", "buyerTitle", "email"];
     const leaked = body.cards.flatMap((card) => personal.filter((key) => Object.hasOwn(card, key)));
     assert.deepEqual(leaked, []);
+    assert.equal(body.cards.every((card) => !String(card.emailSource ?? "").includes("@")), true);
     assert.equal(body.cards[0]?.email, undefined);
     assert.equal(JSON.stringify(body).includes("ada@"), false);
     assert.equal(JSON.stringify(body).includes("Ada North"), false);
@@ -1107,6 +1111,8 @@ test("a read card id is accepted by POST /api/hunter/archer, and a test card fil
       pipeline: "",
       place: "",
       consentGaps: ["country"],
+      emailSource: "",
+      emailProvenance: { kind: "" },
       reason: "",
       fitBand: "",
       segment: "",
@@ -1220,16 +1226,152 @@ test("the read route place is the location and carries no contact data", async (
       }),
     );
     assert.equal(response.status, 200);
-    const body = (await response.json()) as { cards: { place?: string; email?: string; buyerName?: string }[] };
+    const body = (await response.json()) as {
+      cards: {
+        place?: string;
+        email?: string;
+        buyerName?: string;
+        emailSource?: string;
+        emailProvenance?: { kind?: string; apolloPersonId?: string };
+      }[];
+    };
     const card = body.cards[0];
     assert.equal(card?.place, "Austin, Texas, United States");
     const dumped = JSON.stringify(card);
-    for (const bit of ["ada@range.example", "Ada North", "+1-555-0100", "person-9", "Head of People", "Apollo"]) {
+    for (const bit of ["ada@range.example", "Ada North", "+1-555-0100", "Head of People"]) {
       assert.equal(card?.place?.includes(bit), false);
       assert.equal(dumped.includes(bit), false);
     }
+    for (const bit of ["person-9", "Apollo"]) {
+      assert.equal(card?.place?.includes(bit), false);
+    }
     assert.equal(card?.email, undefined);
     assert.equal(card?.buyerName, undefined);
+    assert.equal(card?.emailSource, "Apollo");
+    assert.equal(card?.emailProvenance?.kind, "apollo-reveal");
+    assert.equal(card?.emailProvenance?.apolloPersonId, "person-9");
+  } finally {
+    useRedisClientForTests(null);
+    if (previous == null) delete process.env.HUNTER_READ_TOKEN;
+    else process.env.HUNTER_READ_TOKEN = previous;
+  }
+});
+
+test("the snapshot shows where an email came from and leaves the address out", async () => {
+  const previous = process.env.HUNTER_READ_TOKEN;
+  const redis = memoryRedis();
+  const today = edmontonToday();
+  await redis.set(HUNTER_KEY, { paused: false, callsOn: today, callsToday: 0, filedOn: today, filedToday: 0 });
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [
+      {
+        id: "C-apollo",
+        org: "Range Co",
+        domain: "range.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 40,
+        filedOn: today,
+        place: "Calgary, Alberta, Canada",
+        email: "ada@range.example",
+        buyerName: "Ada North",
+        buyerTitle: "Head of People",
+        emailSource: "Apollo",
+        contactSource: "Apollo",
+        apolloPersonId: "person-9",
+        contactRetrievedOn: "2026-12-01",
+        apolloUpdatedOn: "2026-06-01",
+        apolloCheckedOn: "2026-12-01",
+        fieldSources: { email: { url: "", via: "Apollo", seenOn: "2026-12-01", sourceDate: "2026-06-01" } },
+      },
+      {
+        id: "C-site",
+        org: "Site Co",
+        domain: "site.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 30,
+        filedOn: today,
+        email: "ada@site.example",
+        buyerName: "Ada North",
+        buyerTitle: "People Lead",
+        emailSource: "https://site.example/team",
+        contactSource: "Public page",
+        fieldSources: { email: { url: "https://site.example/team", via: "Public page", seenOn: "2026-11-02" } },
+      },
+      {
+        id: "C-other",
+        org: "Other Co",
+        domain: "other.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 20,
+        filedOn: today,
+        email: "ada@other.example",
+        emailSource: "desk",
+      },
+    ],
+  });
+  useRedisClientForTests(redis);
+  process.env.HUNTER_READ_TOKEN = READ_TOKEN;
+  try {
+    const response = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read", {
+        headers: { authorization: `Bearer ${READ_TOKEN}` },
+      }),
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      cards: {
+        id: string;
+        email?: string;
+        emailSource?: string;
+        emailProvenance?: {
+          kind?: string;
+          contactSource?: string;
+          via?: string;
+          url?: string;
+          seenOn?: string;
+          sourceDate?: string;
+          contactRetrievedOn?: string;
+          apolloUpdatedOn?: string;
+          apolloCheckedOn?: string;
+          apolloPersonId?: string;
+        };
+      }[];
+    };
+    const dumped = JSON.stringify(body);
+    for (const bit of ["ada@range.example", "ada@site.example", "ada@other.example", "Ada North", "Head of People"]) {
+      assert.equal(dumped.includes(bit), false);
+    }
+    const apollo = body.cards.find((card) => card.id === "C-apollo");
+    const site = body.cards.find((card) => card.id === "C-site");
+    const other = body.cards.find((card) => card.id === "C-other");
+    assert.equal(apollo?.emailSource, "Apollo");
+    assert.deepEqual(apollo?.emailProvenance, {
+      kind: "apollo-reveal",
+      contactSource: "Apollo",
+      via: "Apollo",
+      seenOn: "2026-12-01",
+      sourceDate: "2026-06-01",
+      contactRetrievedOn: "2026-12-01",
+      apolloUpdatedOn: "2026-06-01",
+      apolloCheckedOn: "2026-12-01",
+      apolloPersonId: "person-9",
+    });
+    assert.equal(site?.emailSource, "https://site.example/team");
+    assert.deepEqual(site?.emailProvenance, {
+      kind: "site",
+      contactSource: "Public page",
+      via: "Public page",
+      url: "https://site.example/team",
+      seenOn: "2026-11-02",
+    });
+    assert.equal(other?.emailSource, "desk");
+    assert.deepEqual(other?.emailProvenance, { kind: "other" });
+    assert.equal(apollo?.email, undefined);
+    assert.equal(site?.email, undefined);
   } finally {
     useRedisClientForTests(null);
     if (previous == null) delete process.env.HUNTER_READ_TOKEN;

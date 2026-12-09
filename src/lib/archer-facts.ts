@@ -19,8 +19,12 @@
  * Evidence is { pageUrl, checkedOn }. On a Canadian write that changes a field, both are required.
  * pageUrl must equal the https email source. checkedOn must equal the consent date. A missing or
  * different value is 400 and stores nothing. An unchanged field is not credited. An unchanged Apollo
- * email source keeps Hunter's id and evidence. An unchanged US state keeps the writer and evidence
- * already on the record and does not need a page. A changed US state needs the https page and the date.
+ * email source keeps Hunter's id and evidence. A card whose email source is already Apollo can take
+ * checkedOn, noUnsolicitedStatement, and roleFit. The page is evidence for those fields and is not
+ * stored on the Apollo email source. The person id and pull date already on the card stay that
+ * source's evidence. A card that is not Apollo-sourced still cannot take a page for a new Apollo
+ * email source. An unchanged US state keeps the writer and evidence already on the record and does
+ * not need a page. A changed US state needs the https page and the date.
  * A no-change write on a staff-held card keeps the source URL already on the record in the pending review.
  * checkedOn must be a real YYYY-MM-DD. The country must match the card.
  * This file does not set the token.
@@ -294,7 +298,7 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
       if (!preview.ok) return finish(400, { error: "invalid", field: preview.field });
       const credited = creditArcherWrote(preview.consent, company.consent);
       const supplied = row.evidence !== undefined ? row.evidence : split.evidence;
-      const evidence = readArcherEvidence(supplied, credited);
+      const evidence = readArcherEvidence(supplied, credited, company);
       if (!evidence.ok) return finish(400, { error: "invalid", field: evidence.field, message: evidence.message });
       const optedOut = await optedOutOf(redis, company);
       const priorSource =

@@ -187,6 +187,11 @@ export type ConsentCard = {
   city?: string | null;
   consent?: LeadConsent | null;
   cardFlags?: readonly string[] | null;
+  /** Company email source. An Apollo-sourced card can adopt this when consent has no source yet. */
+  emailSource?: string | null;
+  apolloPersonId?: string | null;
+  contactRetrievedOn?: string | null;
+  apolloPulledOn?: string | null;
 };
 
 export type ConsentDeskLine = {
@@ -554,11 +559,14 @@ type ArcherEvidenceResult =
  * A Canadian write that changes a field must supply pageUrl and checkedOn.
  * pageUrl must equal the write's https email source. checkedOn must equal consent.checkedOn.
  * An unchanged Apollo email source is not credited, so a page is not stored on it.
+ * A card whose email source is already Apollo can take checkedOn, the statement, and roleFit.
+ * The page is evidence for those fields. It is not stored on the Apollo email source.
+ * A new Apollo email source on a card that is not Apollo-sourced cannot take a page.
  * A US write that changes the state needs an https page and a date. It has no email source to match.
  * An unchanged state is not credited, so it does not need a page and it keeps the writer already on the record.
  */
-export function readArcherEvidence(supplied: unknown, consent: LeadConsent): ArcherEvidenceResult {
-  if (consent.country === "Canada") return readCanadianArcherEvidence(supplied, consent);
+export function readArcherEvidence(supplied: unknown, consent: LeadConsent, card?: ConsentCard): ArcherEvidenceResult {
+  if (consent.country === "Canada") return readCanadianArcherEvidence(supplied, consent, card);
   if (!(consent.wrote ?? []).includes("state")) return { ok: true, pageUrl: "", checkedOn: "" };
   return readPageEvidence(supplied, true);
 }
@@ -611,11 +619,25 @@ function creditUnchangedUsState(consent: UnitedStatesConsent, existing: LeadCons
   return next;
 }
 
-function readCanadianArcherEvidence(supplied: unknown, consent: CanadaConsent): ArcherEvidenceResult {
+function cardEmailIsApollo(card: ConsentCard | undefined) {
+  return (card?.emailSource ?? "").trim() === APOLLO_EMAIL_SOURCE;
+}
+
+function storedHttpsEmailSource(card: ConsentCard | undefined) {
+  const consent = card?.consent;
+  if (!consent || consent.country !== "Canada") return false;
+  return canadaEmailSource(consent).startsWith("https://");
+}
+
+function readCanadianArcherEvidence(supplied: unknown, consent: CanadaConsent, card?: ConsentCard): ArcherEvidenceResult {
   const wrote = consent.wrote ?? [];
   const source = canadaEmailSource(consent);
+  const otherFields = wrote.filter((field) => field !== "emailSource");
   if (wrote.includes("emailSource") && source === APOLLO_EMAIL_SOURCE) {
-    return { ok: false, field: "evidence", message: "An Apollo email source cannot take a page as evidence." };
+    const apolloCard = cardEmailIsApollo(card) && !storedHttpsEmailSource(card) && otherFields.length > 0;
+    if (!apolloCard) {
+      return { ok: false, field: "evidence", message: "An Apollo email source cannot take a page as evidence." };
+    }
   }
   if (wrote.length === 0) return { ok: true, pageUrl: "", checkedOn: "" };
   if (source !== APOLLO_EMAIL_SOURCE && !source.startsWith("https://")) {
@@ -665,6 +687,37 @@ function readPageEvidence(supplied: unknown, requireBoth: boolean): ArcherEviden
     return { ok: false, field: "evidence", message: "Evidence needs the page and the date checked." };
   }
   return { ok: true, pageUrl, checkedOn };
+}
+
+function usableApolloId(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const id = value.trim();
+  if (!id || id.length > 80 || /\s/.test(id) || id.includes("@") || id.includes("/")) return "";
+  return id;
+}
+
+/**
+ * Page proof for the fields this stamp wrote.
+ * An Apollo email source keeps the person id and pull date. The page is not stored on it.
+ */
+export function evidenceForArcherStamp(consent: LeadConsent, page: { pageUrl: string; checkedOn: string }): LeadConsent {
+  const map: ConsentEvidenceMap = {};
+  const apolloSource = consent.country === "Canada" && canadaEmailSource(consent) === APOLLO_EMAIL_SOURCE;
+  for (const field of consent.wrote ?? []) {
+    if (!isConsentField(field)) continue;
+    if (field === "emailSource" && apolloSource) {
+      const apolloId = usableApolloId(consent.apolloId) || usableApolloId(consent.source);
+      const pulledOn = isoDate(consent.pulledOn);
+      const proof: ConsentEvidence = {};
+      if (apolloId) proof.apolloId = apolloId;
+      if (pulledOn) proof.pulledOn = pulledOn;
+      if (proof.apolloId || proof.pulledOn) map.emailSource = proof;
+      continue;
+    }
+    map[field] = { pageUrl: page.pageUrl, checkedOn: page.checkedOn };
+  }
+  if (Object.keys(map).length === 0) return consent;
+  return { ...consent, evidence: map };
 }
 
 /** Puts one proof object on every field this stamp wrote. */
@@ -748,18 +801,25 @@ function readOptionalRole(row: Record<string, unknown>, existing: string | undef
 /**
  * A partial Canadian record is valid.
  * Hunter may send only emailSource. Archer may send the other three and omit emailSource when the card already has one.
+ * When the company email source is already Apollo and consent has none, that Apollo source is used.
  * A key that is present and invalid is refused. A key that is absent is copied from the stored record.
+ * This does not invent noUnsolicitedStatement or roleFit.
  * Send still requires all four. This function does not.
  */
-function readCanadaConsent(row: Record<string, unknown>, existing: CanadaConsent | null): ConsentWrite {
+function readCanadaConsent(row: Record<string, unknown>, existing: CanadaConsent | null, card: ConsentCard): ConsentWrite {
   const extra = unexpectedKey(row, CANADA_KEYS);
   if (extra) return { ok: false, field: extra };
   let emailSource = "";
+  let adoptedCardSource = false;
   if ("emailSource" in row || "publishedEmailUrl" in row) {
     emailSource = writtenEmailSource(row.emailSource);
     if (!emailSource) return { ok: false, field: "emailSource" };
   } else {
     emailSource = existing ? canadaEmailSource(existing) : "";
+    if (!emailSource && cardEmailIsApollo(card)) {
+      emailSource = APOLLO_EMAIL_SOURCE;
+      adoptedCardSource = true;
+    }
     if (!emailSource) return { ok: false, field: "emailSource" };
   }
   const checked = readOptionalDate(row, "checkedOn", existing?.checkedOn);
@@ -782,13 +842,30 @@ function readCanadaConsent(row: Record<string, unknown>, existing: CanadaConsent
     if (existing.pulledOn) consent.pulledOn = existing.pulledOn;
     if (existing.source) consent.source = existing.source;
   }
+  rememberApolloProof(consent, existing, card);
   const wrote: string[] = [];
-  if ("emailSource" in row || "publishedEmailUrl" in row) wrote.push("emailSource");
+  if ("emailSource" in row || "publishedEmailUrl" in row || adoptedCardSource) wrote.push("emailSource");
   if ("checkedOn" in row) wrote.push("checkedOn");
   if ("noUnsolicitedStatement" in row) wrote.push("noUnsolicitedStatement");
   if ("roleFit" in row) wrote.push("roleFit");
   if (wrote.length) consent.wrote = wrote;
   return { ok: true, consent };
+}
+
+/** Keeps an Apollo id and pull date already on the consent or the Apollo-sourced card. Does not invent a check. */
+function rememberApolloProof(consent: CanadaConsent, existing: CanadaConsent | null, card: ConsentCard) {
+  if (canadaEmailSource(consent) !== APOLLO_EMAIL_SOURCE || !cardEmailIsApollo(card)) return;
+  if (!consent.apolloId) {
+    const id = usableApolloId(existing?.apolloId) || usableApolloId(existing?.source) || usableApolloId(card.apolloPersonId);
+    if (id) {
+      consent.apolloId = id;
+      if (!consent.source) consent.source = existing?.source || id;
+    }
+  }
+  if (!consent.pulledOn) {
+    const pulled = isoDate(existing?.pulledOn) || isoDate(card.contactRetrievedOn) || isoDate(card.apolloPulledOn);
+    if (pulled) consent.pulledOn = pulled;
+  }
 }
 
 function readUnitedStatesConsent(row: Record<string, unknown>): ConsentWrite {
@@ -813,6 +890,6 @@ export function readConsentWrite(company: ConsentCard, value: unknown): ConsentW
   const row = value as Record<string, unknown>;
   if (row.country !== country) return { ok: false, field: "country" };
   const existing = company.consent?.country === country ? company.consent : null;
-  if (country === "Canada") return readCanadaConsent(row, existing?.country === "Canada" ? existing : null);
+  if (country === "Canada") return readCanadaConsent(row, existing?.country === "Canada" ? existing : null, company);
   return readUnitedStatesConsent(row);
 }
