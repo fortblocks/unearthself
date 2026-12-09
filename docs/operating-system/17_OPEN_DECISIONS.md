@@ -27,7 +27,7 @@ Anything listed here is **not settled**. Specialist chats may recommend. Only a 
 
 | ID | Close | Date |
 |---|---|---|
-| C01 | PACE = Play, Adaptability, Connection, Existence | 2026-09-08 |
+| C01 | PACE = Play, Adaptability, Connection, Experience | 2026-09-08 |
 | C02 | Ember = `#F2684C` | 2026-09-08 |
 | C03 | Self-awareness is Echo capacity, not a Rune | 2026-09-08 |
 | C04 | Guest-facing AI coach during quests is out | 2026-09-08 |
@@ -35,7 +35,7 @@ Anything listed here is **not settled**. Specialist chats may recommend. Only a 
 | C06 | Source of Truth is this folder, not the 1,248-page index | 2026-09-08 |
 | C07 | Friday numbers owned by Norah | 2026-09-08 |
 | C08 | Partner remits restated (Tess product; Lisa ops/guests; Norah finance/treatments; Christopher systems/brand/market) | 2026-09-08 |
-| C09 | D02 closed: fourth Rune public name = Experience (Christopher, call of 19th November 2026). Replaces Existence in C01. | 19th November 2026 |
+| C09 | D02 closed: fourth Rune public name = Experience (Christopher, call of 19th November 2026). Now the name in C01. | 19th November 2026 |
 
 APP-02 (10 Sep) wraps the C05 PWA for TestFlight and Play Internal. It does not reopen or close C05. Bundle id and public store listings stay unset (D05).
 
