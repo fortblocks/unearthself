@@ -186,8 +186,10 @@ test("a US Apollo organization state is filed as the full state name", () => {
     name: "Range Co",
     primary_domain: "range.example",
     city: "Austin",
-    state: "TX",
-    country: "United States",
+    state: "CA",
+    country: "Canada",
+    organization_state: "TX",
+    organization_country: "United States",
   });
   assert.ok(org);
   assert.equal(org.state, "TX");
@@ -665,6 +667,112 @@ test("persist stores a new Hunter stamp and leaves a stored staff record in plac
   const quiet = await commitHunterConsent([staff.id]);
   assert.equal(quiet.companies?.find((item) => item.id === "C-300")?.consentConflicts?.length, 1);
   assert.equal(quiet.skippedStamps, 0);
+});
+
+test("a flat person row with only a person state writes no consent and shows State unknown", () => {
+  const row = {
+    id: "person-only",
+    name: "Ada North",
+    email: "ada@range.example",
+    primary_domain: "range.example",
+    state: "CA",
+    country: "Canada",
+  };
+  assert.deepEqual(apolloOrganizationConsentLocation(row), { state: "", country: "" });
+  const org = readApolloOrganization(row);
+  assert.equal(org?.state, "");
+  assert.equal(org?.orgCountry, "");
+  const card = filedUs({ apolloOrgId: org?.id, apolloState: org?.state, apolloCountry: org?.orgCountry });
+  assert.equal(card.consent, undefined);
+  assert.equal(card.cardFlags?.includes(APOLLO_STATE_UNKNOWN), true);
+  const html = renderConsent(card);
+  assert.equal(html.includes(APOLLO_STATE_UNKNOWN), true);
+  assert.equal(html.includes("Company state per Apollo"), false);
+});
+
+test("a protected Canadian page URL does not take the Apollo only flag", () => {
+  useConsentClockForTests(() => NOW);
+  const url = "https://acme.example/team";
+  const card = company({
+    id: "C-flag",
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    email: "jordan@acme.example",
+    emailSource: "Apollo",
+    cardFlags: [APOLLO_ONLY_FLAG],
+    consent: {
+      country: "Canada",
+      emailSource: url,
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      writer: "ada@example.com",
+      recordedAt: "2026-12-01T00:00:00.000Z",
+    },
+  });
+  const next = applyHunterApolloEmail(card);
+  assert.equal(next.consent?.country === "Canada" && next.consent.emailSource, url);
+  assert.equal(next.consent?.writer, "ada@example.com");
+  assert.equal(next.consentConflicts?.length, 1);
+  assert.equal((next.cardFlags ?? []).includes(APOLLO_ONLY_FLAG), false);
+});
+
+test("a card with a Hunter conflict and an Archer conflict shows each intro", () => {
+  useConsentClockForTests(() => NOW);
+  const staff: LeadConsent = {
+    country: "United States",
+    state: "Texas",
+    writer: "ada@example.com",
+    recordedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const hunter = applyHunterOrgState(
+    company({ consent: staff, apolloOrgId: ORG, apolloState: "CA", apolloCountry: "United States", apolloPulledOn: PULLED }),
+  );
+  const archerFindingId = "archer:mixed";
+  const mixed = {
+    ...hunter,
+    consentPendingReview: [
+      ...(hunter.consentPendingReview ?? []),
+      {
+        id: archerFindingId,
+        sourceUrl: "https://range.example/about",
+        quote: "The about page names a leadership offsite.",
+        checkedOn: "2026-12-04",
+        recordedAt: NOW,
+        writer: "archer" as const,
+        narrows: false,
+      },
+    ],
+    consentConflicts: [
+      ...(hunter.consentConflicts ?? []),
+      {
+        id: "conflict-archer",
+        cardId: hunter.id,
+        openedAt: NOW,
+        findingId: archerFindingId,
+        humanRecordedAt: "2026-12-01T00:00:00.000Z",
+        humanHash: "hash",
+        fields: ["state"],
+        narrows: false,
+        events: [],
+      },
+    ],
+  };
+  const panel = renderToStaticMarkup(createElement(ConsentConflictPanel, { company: mixed, onResolved: () => undefined }));
+  assert.equal(
+    panel.includes(
+      "Sending is blocked because the human record and the Apollo company data disagree. Compare the rows, choose a resolution, and enter a reason.",
+    ),
+    true,
+  );
+  assert.equal(
+    panel.includes(
+      "Sending is blocked because the human record and the Archer finding disagree. Compare the rows, choose a resolution, and enter a reason.",
+    ),
+    true,
+  );
+  assert.equal(panel.includes("Apollo company data (Hunter, bot)"), true);
+  assert.equal(panel.includes("Archer finding"), true);
 });
 
 test("a flat person row files the organization state, not the person's state", () => {

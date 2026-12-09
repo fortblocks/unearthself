@@ -303,10 +303,10 @@ export function organizationDetail(row: Record<string, unknown> | null) {
 }
 
 /**
- * State and country on Apollo's organization object.
- * A nested organization is the only source.
- * A flat person row uses organization_state and organization_country, not the person's own state.
- * A row with neither a nested organization nor those fields is the organization itself.
+ * State and country on Apollo's organization object, for consent only.
+ * A nested organization is the only source when it is present.
+ * A flat person row uses organization_state and organization_country.
+ * The person's own state and country are not a company location. With neither organization field, consent has no state.
  * A location object, a raw address, and the company site are not used.
  */
 export function apolloOrganizationConsentLocation(row: Record<string, unknown> | null): { state: string; country: string } {
@@ -318,11 +318,10 @@ export function apolloOrganizationConsentLocation(row: Record<string, unknown> |
       country: firstText(nested.country, nested.organization_country),
     };
   }
-  // A flat person row carries the organization fields beside the person's own state.
-  const orgState = firstText(row.organization_state);
-  const orgCountry = firstText(row.organization_country);
-  if (orgState || orgCountry) return { state: orgState, country: orgCountry };
-  return { state: firstText(row.state), country: firstText(row.country) };
+  return {
+    state: firstText(row.organization_state),
+    country: firstText(row.organization_country),
+  };
 }
 
 function factsFromOrganization(org: Record<string, unknown> | null): { industry: string; headcount: string; employeeRange: string } {
@@ -814,6 +813,7 @@ export function readApolloOrganization(raw: unknown, searchedCountry?: "Canada" 
   const id = text(row.id) || text(row.organization_id) || text(nested?.id);
   if (!name || !domain || !id) return null;
   const detail = organizationDetail(row);
+  // Consent state and country come only from the organization fields. The person's own state and country are not used.
   const consentLocation = apolloOrganizationConsentLocation(row);
   // The search country is not this organization's country. A blank stays blank.
   void searchedCountry;
