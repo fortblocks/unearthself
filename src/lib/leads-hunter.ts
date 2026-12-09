@@ -93,6 +93,8 @@ import {
   hunterPeoplePerPass,
   hunterPeopleSearchEnabled,
   hunterRevealCapCeiling,
+  hunterWeekdayCapCeiling,
+  explicitDailyRevealLowers,
   HUNTER_RUN_DEADLINE_MS,
   HUNTER_PROMPT_DOMAIN_CHARS,
   hunterDailyFiledCap,
@@ -903,6 +905,7 @@ function blankCompany(card: HunterCard, id: string, today: string, segmentMap?: 
     hunterScore: Math.min(100, card.hunterScore + tagged.boosterPoints),
     hunterBreak: card.hunterBreak,
     review: card.holdForPush ? "held" : "unreviewed",
+    ...(card.holdForPush ? { capturedOn: today } : {}),
     pipeline: "",
     filedOn: today,
     ...(card.holdForPush ? {} : { cocoDraft: "pending" as const }),
@@ -1546,15 +1549,7 @@ export async function enrichUnderApolloCap(input: {
   const cycleStored = client ? Number(await client.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0;
   const cycleUsed = cycleCreditsUsed(cycleStored, bounds.start);
   const remaining = Math.max(0, allowance - cycleUsed);
-  const paced = dailyRevealCap({
-    today: input.today,
-    peopleFirst: input.peopleFirst === true,
-    remaining,
-    steady: apolloCreditCap(),
-    ceiling: hunterRevealCapCeiling(),
-    pushEnd: hunterCyclePushEnd(),
-    resetDay,
-  });
+  const paced = dailyRevealCap(revealCapArgs(input.today, input.peopleFirst === true, remaining));
   const cap = cycleHardStop(cycleUsed, allowance) ? 0 : paced;
   const dnc = client ? await loadDoNotContact(client) : [];
   const seeded = client ? await seedCounter(client, apolloCounterKey(input.today), revealsOn(state, input.today)) : revealsOn(state, input.today);
@@ -1979,8 +1974,22 @@ function draftsFromRanked(
   });
 }
 
-function hunterUsesPeopleSearch() {
+export function hunterUsesPeopleSearch() {
   return hunterPeopleSearchEnabled() && apolloCampaignForTests == null;
+}
+
+function revealCapArgs(today: string, peopleFirst: boolean, remaining: number) {
+  return {
+    today,
+    peopleFirst,
+    remaining,
+    steady: apolloCreditCap(),
+    ceiling: hunterRevealCapCeiling(),
+    weekdayCeiling: hunterWeekdayCapCeiling(),
+    pushEnd: hunterCyclePushEnd(),
+    resetDay: hunterCycleResetDay(),
+    lowerCaps: explicitDailyRevealLowers(),
+  };
 }
 
 function organizationsFromPeople(
@@ -2907,15 +2916,9 @@ export async function runHunterBatch(
     const cycleNow = cycleBounds(today, hunterCycleResetDay());
     const cycleUsed = cycleCreditsUsed(Number(await redis.get<string | number>(apolloCycleCreditKey(cycleNow.start))) || 0, cycleNow.start);
     const cycleAllowance = hunterCycleAllowance();
-    const revealCapNow = dailyRevealCap({
-      today,
-      peopleFirst: hunterUsesPeopleSearch(),
-      remaining: Math.max(0, cycleAllowance - cycleUsed),
-      steady: apolloCreditCap(),
-      ceiling: hunterRevealCapCeiling(),
-      pushEnd: hunterCyclePushEnd(),
-      resetDay: hunterCycleResetDay(),
-    });
+    const revealCapNow = dailyRevealCap(
+      revealCapArgs(today, hunterUsesPeopleSearch(), Math.max(0, cycleAllowance - cycleUsed)),
+    );
     const peopleSearchCalls = apolloSpendTally.peopleSearchCalls + apollo.searches;
     const creditsThisRun = apolloCreditsForRun({
       peopleSearchCalls,
@@ -3317,15 +3320,7 @@ async function cycleAlarmText(
   const used = cycleCreditsUsed(redis ? Number(await redis.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0, bounds.start);
   const cap = cycleHardStop(used, allowance)
     ? 0
-    : dailyRevealCap({
-        today,
-        peopleFirst: hunterUsesPeopleSearch(),
-        remaining: Math.max(0, allowance - used),
-        steady: apolloCreditCap(),
-        ceiling: hunterRevealCapCeiling(),
-        pushEnd: hunterCyclePushEnd(),
-        resetDay,
-      });
+    : dailyRevealCap(revealCapArgs(today, hunterUsesPeopleSearch(), Math.max(0, allowance - used)));
   const lines = cycleCreditAlarms({ used, dailyCap: cap, daysLeft: bounds.daysLeft, allowance });
   if (cycleHardStop(used, allowance)) lines.push(`Apollo cycle allowance of ${allowance} is reached. Reveals are stopped.`);
   return lines.join(" ");

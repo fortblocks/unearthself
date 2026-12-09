@@ -18,9 +18,12 @@ import { countsForToday, isContactReady } from "./hunter-cap.ts";
 import { HUNTER_DAY_RUN_WINDOW, newCardsFiledOnDay, readHunterRuns, type HunterRunEntry } from "./hunter-runs.ts";
 import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, spendEstimateKey, spendTicksKey } from "./hunter-phase.ts";
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
-import { briefSegmentFromQuery, briefSegmentLabel, loadHunterState } from "./leads-hunter.ts";
+import { briefSegmentFromQuery, briefSegmentLabel, hunterUsesPeopleSearch, loadHunterState } from "./leads-hunter.ts";
 import { countExpiredBook } from "./expired-book.ts";
-import { isHeldReview } from "./hunter-people.ts";
+import { describeFeed } from "./hunter-feed.ts";
+import { explicitDailyRevealLowers, hunterCycleAllowance, hunterCyclePushEnd, hunterCycleResetDay, hunterFeedNightly, hunterRevealCapCeiling, hunterWeekdayCapCeiling } from "./hunter-config.ts";
+import { apolloCreditCap } from "./apollo.ts";
+import { apolloCycleCreditKey, cycleBounds, cycleCreditsUsed, isHeldReview, revealCapSnapshot } from "./hunter-people.ts";
 import { isTestCard } from "./test-card.ts";
 
 export { briefSegmentFromQuery };
@@ -202,6 +205,22 @@ export async function readHunterSnapshot(now = new Date(), query: SnapshotCardsQ
   }));
   const book = redis ? await loadBook() : null;
   const companies = book?.book.companies ?? [];
+  const resetDay = hunterCycleResetDay();
+  const cycle = cycleBounds(today, resetDay);
+  const cycleStored = Number(redis ? await redis.get<string | number>(apolloCycleCreditKey(cycle.start)) : 0) || 0;
+  const reveal = revealCapSnapshot({
+    today,
+    peopleFirst: hunterUsesPeopleSearch(),
+    used: cycleCreditsUsed(cycleStored, cycle.start),
+    allowance: hunterCycleAllowance(),
+    steady: apolloCreditCap(),
+    ceiling: hunterRevealCapCeiling(),
+    weekdayCeiling: hunterWeekdayCapCeiling(),
+    pushEnd: hunterCyclePushEnd(),
+    resetDay,
+    lowerCaps: explicitDailyRevealLowers(),
+  });
+  const feed = describeFeed(companies, today, hunterFeedNightly());
   const ranked = rankSnapshotCards(companies, query.paged ? query.date : null);
   const page = sliceSnapshotCards(ranked, query);
   const body = {
@@ -229,6 +248,13 @@ export async function readHunterSnapshot(now = new Date(), query: SnapshotCardsQ
     runs,
     cards: page.cards,
     expiredBook: countExpiredBook(companies, today),
+    feed: {
+      nightly: hunterFeedNightly(),
+      held: feed.held,
+      fedTonight: feed.fedTonight,
+      shortfall: feed.shortfall,
+    },
+    reveal,
   };
   if (!query.paged) return body;
   return {

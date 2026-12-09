@@ -293,7 +293,11 @@ export type Company = {
     exploration?: boolean;
   };
   caslStatus?: "recorded" | "awaiting-chris";
-  review?: "unreviewed" | "approved" | "skipped" | "expired-unreviewed" | "held";
+  review?: "unreviewed" | "approved" | "skipped" | "expired-unreviewed" | "held" | "research";
+  /** Edmonton date the card was captured into the held backlog. filedOn stays the filing date. */
+  capturedOn?: string;
+  /** Edmonton date the card was fed to Archer. */
+  fedOn?: string;
   /** Edmonton date an email was revealed. Held cards keep this. Expiry does not start from it. */
   revealOn?: string;
   /** Person chosen by people search, before the paid reveal. */
