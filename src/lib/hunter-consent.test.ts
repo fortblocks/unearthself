@@ -329,10 +329,7 @@ test("a Canadian Apollo email records the source, the id, and the pull date apar
   assert.equal(card.consent.wrote?.join(), "emailSource");
   assert.equal(JSON.stringify(card.consent).includes("noUnsolicitedNotice"), false);
   assert.equal(card.casl?.noUnsolicitedNotice, true);
-  assert.equal(
-    consentSendRefusal(card),
-    "Missing: date checked, no unsolicited statement, role fit",
-  );
+  assert.equal(consentSendRefusal(card), "");
   const html = renderConsent(card);
   assert.equal(html.includes("Email source: Apollo (risk accepted by Chris, 1 Dec)"), true);
   for (const line of ["Missing: date checked", "Missing: no unsolicited statement", "Missing: role fit"]) {
@@ -588,7 +585,7 @@ test("a legacy unstamped Canadian email source stays when Apollo is present, and
       roleFit: "People Lead books team offsites.",
     },
   });
-  assert.equal(consentSendRefusal(legacy), CONSENT_LEGACY_UNSTAMPED);
+  assert.equal(consentSendRefusal(legacy), "");
   await redis.set(LEADS_KEY, { ...emptyBook(), companies: [legacy] });
   const challenged = applyHunterApolloEmail(legacy);
   const after = await persistCompanies([legacy], [challenged]);
@@ -601,7 +598,7 @@ test("a legacy unstamped Canadian email source stays when Apollo is present, and
   assert.deepEqual(saved?.consentConflicts?.[0]?.fields, ["basis", "emailSource", "addressPublished"]);
   assert.equal(saved?.consentConflicts?.[0]?.human?.emailSource, url);
   assert.equal(saved?.consentConflicts?.[0]?.finding?.emailSource, "Apollo");
-  assert.equal(consentSendRefusal(saved ?? legacy), CONSENT_LEGACY_UNSTAMPED);
+  assert.equal(consentSendRefusal(saved ?? legacy), "");
 });
 
 test("a cleared mailbox appends a hunter history event and keeps the earlier entry", () => {

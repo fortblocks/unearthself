@@ -36,7 +36,7 @@ import {
   type OutreachRecord,
 } from "./hunter-outreach.ts";
 import { dncBlocks, reserveCounter } from "./hunter-phase.ts";
-import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
+import { COUNTRY_HOLD_REASON, companyCountry, countryHoldReason } from "../data/hunter-profile.ts";
 import {
   CONSENT_CONFLICT_OPEN,
   CONSENT_LEGACY_UNSTAMPED,
@@ -459,13 +459,13 @@ export async function assessOutreachSend(input: {
     input.gates.consent = false;
     return { ok: false, reason: CONSENT_CONFLICT_OPEN, rules: [], recipient, subject: copy.subject };
   }
-  if (legacyUnstamped(company.consent)) {
+  // A United States card still needs a stamped state. A Canadian record does not block Send.
+  // An unknown country is not refused here. The country hold above is unchanged.
+  // Missing evidence is not a refusal. Evidence is required on a new consent write, not on send.
+  if (companyCountry({ place: company.place, city: company.city }) === "United States" && legacyUnstamped(company.consent)) {
     input.gates.consent = false;
     return { ok: false, reason: CONSENT_LEGACY_UNSTAMPED, rules: [], recipient, subject: copy.subject };
   }
-  // Beside the do-not-contact check. A listed contact is still refused as do-not-contact.
-  // An unknown country is refused. There is no consent shape to check, so the send fails closed.
-  // Missing evidence is not a refusal. Evidence is required on a new consent write, not on send.
   const consentReason = consentSendRefusal(company);
   if (consentReason) {
     input.gates.consent = false;
