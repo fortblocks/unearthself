@@ -90,7 +90,7 @@ function company(partial: Partial<Company> & { id: string }): Company {
   };
 }
 
-function memoryRedis() {
+function memoryRedis(onLock?: (values: Map<string, unknown>) => void) {
   const values = new Map<string, unknown>();
   const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, string>>();
@@ -102,6 +102,7 @@ function memoryRedis() {
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
       if (opts?.nx && lock.unexpired(key)) return null;
+      if (opts?.nx && key === LEADS_LOCK_KEY && onLock) onLock(values);
       values.set(key, value);
       lock.keep(key, opts);
       return "OK";
@@ -1482,5 +1483,102 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.match(body.message ?? "", /Apollo email source/);
     const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "apollo-page");
     assert.equal(stored?.consent, undefined);
+  });
+
+  test("a no-change Archer write on a staff-held card keeps the existing source URL", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    const staff = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    await seed(redis, [
+      company({
+        id: "staff-same",
+        filedOn: TODAY,
+        sourceUrl: "https://northwind.example/about",
+        consent: staff,
+      }),
+    ]);
+    useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "staff-same",
+          consent: {
+            country: "Canada",
+            emailSource: "https://northwind.example/team",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+          quote: "The same page.",
+        }),
+      }),
+    );
+    assert.equal(response.status, 409);
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "staff-same");
+    assert.deepEqual(stored?.consent, staff);
+    assert.equal(stored?.consentPendingReview?.length, 1);
+    assert.equal(stored?.consentPendingReview?.[0]?.sourceUrl, "https://northwind.example/team");
+    assert.notEqual(stored?.consentPendingReview?.[0]?.sourceUrl, "");
+    assert.notEqual(stored?.consentPendingReview?.[0]?.sourceUrl, stored?.sourceUrl);
+  });
+
+  test("an in-lock evidence refusal returns the message and saves nothing", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const hunter = {
+      country: "Canada" as const,
+      emailSource: "Apollo",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "hunter",
+      wrote: ["emailSource"],
+      apolloId: "person-9",
+      pulledOn: "2026-12-01",
+      source: "person-9",
+      evidence: { emailSource: { apolloId: "person-9", pulledOn: "2026-12-01" } },
+    };
+    const redis = use(
+      memoryRedis((values) => {
+        const book = values.get(LEADS_KEY) as { companies: Company[] } | undefined;
+        const card = book?.companies.find((item) => item.id === "lock-evidence");
+        if (card?.consent?.country === "Canada") {
+          card.consent = { ...card.consent, emailSource: "https://other.example/team" };
+        }
+      }),
+    );
+    await seed(redis, [company({ id: "lock-evidence", filedOn: TODAY, consent: hunter })]);
+    useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+    const response = await handleArcherFacts(
+      new Request("https://www.unearthself.xyz/api/hunter/archer", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          cardId: "lock-evidence",
+          consent: {
+            country: "Canada",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead books team offsites.",
+          },
+          evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-01" },
+        }),
+      }),
+    );
+    assert.equal(response.status, 400);
+    const body = (await response.json()) as { field?: string; message?: string };
+    assert.equal(body.field, "evidence");
+    assert.equal(body.message, "Evidence page must be the https email source.");
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "lock-evidence");
+    assert.equal(stored?.consent?.writer, "hunter");
+    assert.equal(stored?.consent?.country === "Canada" ? stored.consent.roleFit : "set", undefined);
+    assert.equal(stored?.consent?.history, undefined);
   });
 });

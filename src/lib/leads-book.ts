@@ -134,15 +134,6 @@ export function useBookLockAttemptsForTests(attempts: number | null) {
   lockAttemptsForTests = attempts;
 }
 
-let beforeBookSaveLockForTests: (() => Promise<void>) | null = null;
-
-/**
- * Runs after a caller has already checked removal, and before this save takes the book lock.
- * Tests use it to write a consent log in that gap. Production leaves this unset.
- */
-export function useBeforeBookSaveLockForTests(hook: (() => Promise<void>) | null) {
-  beforeBookSaveLockForTests = hook;
-}
 /**
  * Same compare-and-delete the Hunter lock uses. eval is part of LeadsRedis,
  * and the Upstash client implements it, so the release is one atomic command.
@@ -359,7 +350,6 @@ export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): 
   if (!redis) throw new Error("Redis is not configured");
   const today = edmontonToday();
   const desired = await withOutreachMarks(redis, liveCompanies(book.companies));
-  if (beforeBookSaveLockForTests) await beforeBookSaveLockForTests();
   const token = crypto.randomUUID();
   if (!(await acquireBookLock(redis, token))) throw new Error("Lead book is busy");
   try {

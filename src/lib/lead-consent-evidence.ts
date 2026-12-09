@@ -2,6 +2,8 @@
  * The consent record copied onto a send.
  * The copy is canonical JSON. Its SHA-256 is taken over that string.
  * A later edit of the card does not rewrite a copy already stored on a send.
+ * History is copied in full. A cap would change the snapshot hash of any record whose
+ * history is longer than that cap, and a send already stored keeps the hash of the full history.
  */
 
 import { sha256Hex } from "./consent-conflict.ts";

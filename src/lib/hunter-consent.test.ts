@@ -4,7 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, test } from "node:test";
 import { apolloOrganizationConsentLocation, applyApolloContact, readApolloOrganization } from "./apollo.ts";
-import { conflictFromFinding } from "./consent-conflict.ts";
+import { CONSENT_CONFLICT_OPEN, conflictFromFinding } from "./consent-conflict.ts";
+import { cocoLetter, noHookLetter } from "./coco-letter.ts";
+import { HUNTER_OUTREACH_KEY } from "./hunter-outreach.ts";
+import { assessOutreachSend, type GateSnapshot } from "./outreach-send.ts";
 import { ConsentConflictPanel } from "./consent-conflict-view.ts";
 import {
   APOLLO_ONLY_FLAG,
@@ -20,12 +23,15 @@ import {
   HUNTER_BOT_LINE,
   CONSENT_LEGACY_UNSTAMPED,
   EVIDENCE_NOT_RECORDED,
+  applyFieldEvidence,
   consentDesk,
   consentFieldOwner,
   consentFieldStamp,
   consentSendRefusal,
+  creditArcherWrote,
   formatConsentPulledDate,
   hunterApolloStateLine,
+  readArcherEvidence,
   readConsentWrite,
 } from "./lead-consent.ts";
 import { useConsentClockForTests, writeStampedCardConsent } from "./lead-consent-write.ts";
@@ -1154,4 +1160,423 @@ test("Evidence not recorded is shown on a filled line and not on a missing line"
   assert.equal(missingParas.length, 1);
   assert.equal(missingParas.some((line) => line.includes(EVIDENCE_NOT_RECORDED)), false);
   assert.equal(html.includes(EVIDENCE_NOT_RECORDED), true);
+});
+
+test("a changed Apollo contact updates the person id and the pull date", () => {
+  useConsentClockForTests(() => NOW);
+  const first = applyHunterApolloEmail(
+    company({
+      id: "C-contact",
+      city: "Calgary",
+      place: "Calgary, Alberta, Canada",
+      email: "ada@acme.example",
+      emailSource: "Apollo",
+      apolloPersonId: "person-9",
+      contactRetrievedOn: PULLED,
+    }),
+  );
+  assert.equal(first.consent?.country === "Canada" ? first.consent.apolloId : "", "person-9");
+  const next = applyHunterApolloEmail({
+    ...first,
+    apolloPersonId: "person-10",
+    contactRetrievedOn: "2026-12-05",
+  });
+  assert.equal(next.consent?.country, "Canada");
+  if (next.consent?.country !== "Canada") return;
+  assert.equal(next.consent.emailSource, "Apollo");
+  assert.equal(next.consent.apolloId, "person-10");
+  assert.equal(next.consent.pulledOn, "2026-12-05");
+  assert.equal(next.consent.source, "person-10");
+  assert.equal(next.consent.evidence?.emailSource?.apolloId, "person-10");
+  assert.equal(next.consent.evidence?.emailSource?.pulledOn, "2026-12-05");
+  assert.equal(next.consent.history?.[0]?.apolloId, "person-9");
+  assert.equal(next.consent.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
+  const same = applyHunterApolloEmail(next);
+  assert.equal(same.consent?.recordedAt, next.consent.recordedAt);
+  assert.equal(same.consent?.history?.length, next.consent.history?.length);
+});
+
+test("a changed Apollo contact on a staff-held card opens a conflict and refuses Send", async () => {
+  useConsentClockForTests(() => NOW);
+  const staff: LeadConsent = {
+    country: "Canada",
+    emailSource: "Apollo",
+    checkedOn: "2026-12-01",
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-02T15:00:00.000Z",
+    writer: "ada@example.com",
+    apolloId: "person-9",
+    source: "person-9",
+    pulledOn: "2026-12-01",
+    wrote: ["emailSource"],
+  };
+  const card = company({
+    id: "C-staff-apollo",
+    org: "Northwind Example",
+    domain: "northwind.example",
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    buyerName: "Ada North",
+    buyerTitle: "People Lead",
+    email: "ada@northwind.example",
+    emailSource: "Apollo",
+    apolloPersonId: "person-9",
+    contactRetrievedOn: "2026-12-01",
+    sourceUrl: "https://northwind.example/about",
+    why: "The about page names a leadership offsite.",
+    whySources: [{ url: "https://northwind.example/about", label: "About" }],
+    review: "approved",
+    hunterScore: 70,
+    filedOn: "2026-11-01",
+    enrichment: "enriched",
+    contactSource: "Apollo",
+    apolloEmailStatus: "verified",
+    emailMx: true,
+    cocoDraft: "checked",
+    cardFlags: [APOLLO_ONLY_FLAG],
+    consent: staff,
+  });
+  const next = applyHunterApolloEmail({
+    ...card,
+    apolloPersonId: "person-10",
+    contactRetrievedOn: "2026-12-05",
+  });
+  assert.deepEqual(next.consent, staff);
+  assert.equal(next.consentConflicts?.length, 1);
+  const conflict = next.consentConflicts?.[0];
+  const pending = next.consentPendingReview?.find((item) => item.id === conflict?.findingId);
+  assert.equal(pending?.apolloId, "person-10");
+  assert.equal(pending?.pulledOn, "2026-12-05");
+  assert.equal(conflict?.fields.includes("apolloId"), true);
+  assert.equal(conflict?.fields.includes("pulledOn"), true);
+  assert.equal(next.cardFlags?.includes(APOLLO_ONLY_FLAG), true);
+  const redis = memoryRedis();
+  const hashes = new Map<string, Record<string, string>>();
+  const client = Object.assign(redis, {
+    async rpush() {
+      return 1;
+    },
+    async hset(key: string, field: Record<string, string>) {
+      hashes.set(key, { ...(hashes.get(key) ?? {}), ...field });
+      return 1;
+    },
+    async hget(key: string, field: string) {
+      return hashes.get(key)?.[field] ?? null;
+    },
+  });
+  useRedisClientForTests(client);
+  const letter = noHookLetter(next) ?? cocoLetter(next);
+  assert.ok(letter);
+  await client.set(LEADS_KEY, { ...emptyBook(), companies: [next] });
+  await client.hset(HUNTER_OUTREACH_KEY, {
+    [next.id]: JSON.stringify({
+      cardId: next.id,
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: letter.subject, body: letter.body, experimentId: "exp-1", variantId: "var-a" } },
+    }),
+  });
+  const gates: GateSnapshot = {
+    mode: null,
+    halt: null,
+    cocoDraft: null,
+    humanizer: null,
+    qualifying: null,
+    dnc: null,
+    consent: null,
+    unsubscribe: null,
+    touch: null,
+    contentHash: null,
+    account: null,
+    idempotency: null,
+    cap: null,
+  };
+  const assessed = await assessOutreachSend({
+    redis: client,
+    cardId: next.id,
+    touch: 1,
+    contentHash: "hash",
+    accountEmail: "chris@unearthself.xyz",
+    gates,
+  });
+  assert.equal(assessed.ok, false);
+  assert.equal(assessed.reason, CONSENT_CONFLICT_OPEN);
+});
+
+test("a US filing with a blank organization id logs the skip and stores no stamp", () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (line?: unknown) => {
+    errors.push(String(line));
+  };
+  try {
+    const card = company({
+      id: "us-blank-org",
+      place: "Austin, Texas, United States",
+      city: "Elsewhere",
+      email: "ada@range.example",
+      apolloState: "TX",
+      apolloCountry: "United States",
+      apolloOrgId: "",
+    });
+    const next = applyHunterOrgState(card);
+    assert.equal(next.consent, undefined);
+    assert.equal(errors.length, 1);
+    const logged = JSON.parse(errors[0] ?? "{}") as { consent?: string; cardId?: string; reason?: string };
+    assert.equal(logged.consent, "hunter-stamp-skipped");
+    assert.equal(logged.cardId, "us-blank-org");
+    assert.equal(logged.reason, "no-org-id");
+    assert.equal(JSON.stringify(logged).includes("ada@"), false);
+    assert.equal(JSON.stringify(logged).includes("range.example"), false);
+    assert.equal(JSON.stringify(logged).includes("Austin"), false);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a protected record for the other country is not replaced", () => {
+  useConsentClockForTests(() => NOW);
+  const canada: LeadConsent = {
+    country: "Canada",
+    emailSource: "https://range.example/team",
+    checkedOn: PULLED,
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    writer: "ada@example.com",
+    recordedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const usCard = applyHunterOrgState({
+    ...company({ consent: canada, apolloOrgId: ORG, apolloCountry: "United States", apolloPulledOn: PULLED, apolloState: "TX" }),
+    place: "Austin, Texas, United States",
+    city: "Elsewhere",
+  });
+  assert.equal(usCard.consent?.country, "Canada");
+  assert.equal(usCard.consent?.writer, "ada@example.com");
+  assert.equal(usCard.consentConflicts?.length, 1);
+  const united: LeadConsent = {
+    country: "United States",
+    state: "Texas",
+    writer: "ada@example.com",
+    recordedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const caCard = applyHunterApolloEmail(
+    company({
+      id: "C-other",
+      city: "Calgary",
+      place: "Calgary, Alberta, Canada",
+      email: "ada@acme.example",
+      emailSource: "Apollo",
+      apolloPersonId: "person-9",
+      contactRetrievedOn: PULLED,
+      consent: united,
+    }),
+  );
+  assert.equal(caCard.consent?.country, "United States");
+  assert.equal(caCard.consent?.writer, "ada@example.com");
+  assert.equal(caCard.consent?.country === "United States" ? caCard.consent.state : "", "Texas");
+  assert.ok((caCard.consentConflicts?.length ?? 0) >= 1);
+});
+
+test("an unchanged US state keeps Hunter's writer and evidence", async () => {
+  useConsentClockForTests(() => NOW);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis);
+  const hunter = applyHunterOrgState(
+    company({
+      apolloOrgId: ORG,
+      apolloState: "TX",
+      apolloCountry: "United States",
+      apolloPulledOn: PULLED,
+    }),
+  );
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [hunter] });
+  const same = await writeStampedCardConsent({
+    cardId: hunter.id,
+    writer: "archer",
+    expectedRecordedAt: null,
+    consentFor: (stored) => readConsentWrite(stored, { country: "United States", state: "Texas" }),
+    evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: PULLED },
+  });
+  assert.equal(same.ok, true);
+  if (!same.ok) return;
+  assert.equal(same.consent.country, "United States");
+  assert.equal(consentFieldOwner(same.consent, "state"), "hunter");
+  assert.equal(consentFieldStamp(same.consent, "state")?.evidence?.apolloId, ORG);
+  assert.equal(consentFieldStamp(same.consent, "state")?.evidence?.pageUrl, undefined);
+  assert.equal(same.consent.wrote?.includes("state"), false);
+  assert.equal(same.consent.apolloId, ORG);
+  const changed = await writeStampedCardConsent({
+    cardId: hunter.id,
+    writer: "archer",
+    expectedRecordedAt: null,
+    consentFor: (stored) => readConsentWrite(stored, { country: "United States", state: "Colorado" }),
+    evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: PULLED },
+  });
+  assert.equal(changed.ok, true);
+  if (!changed.ok) return;
+  assert.equal(consentFieldOwner(changed.consent, "state"), "archer");
+  assert.equal(changed.consent.country === "United States" ? changed.consent.state : "", "Colorado");
+  assert.equal(consentFieldStamp(changed.consent, "state")?.evidence?.pageUrl, "https://unearthself.xyz/privacy");
+});
+
+test("a changed role, date, or statement is credited and needs evidence", async () => {
+  useConsentClockForTests(() => NOW);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis);
+  const base: LeadConsent = {
+    country: "Canada",
+    emailSource: "https://acme.example/team",
+    checkedOn: PULLED,
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    writer: "hunter",
+    recordedAt: "2026-12-01T00:00:00.000Z",
+    wrote: ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"],
+    evidence: {
+      emailSource: { pageUrl: "https://acme.example/team", checkedOn: PULLED },
+      checkedOn: { pageUrl: "https://acme.example/team", checkedOn: PULLED },
+      noUnsolicitedStatement: { pageUrl: "https://acme.example/team", checkedOn: PULLED },
+      roleFit: { pageUrl: "https://acme.example/team", checkedOn: PULLED },
+    },
+  };
+  const cases = [
+    {
+      id: "role",
+      patch: { roleFit: "People Lead books the Calgary offsite." },
+      field: "roleFit" as const,
+    },
+    {
+      id: "date",
+      patch: { checkedOn: "2026-12-03" },
+      field: "checkedOn" as const,
+    },
+    {
+      id: "statement",
+      patch: { noUnsolicitedStatement: "no" as const },
+      field: "noUnsolicitedStatement" as const,
+    },
+  ];
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: cases.map((item) =>
+      company({
+        id: item.id,
+        city: "Calgary",
+        place: "Calgary, Alberta, Canada",
+        consent: { ...base, evidence: { ...base.evidence } },
+      }),
+    ),
+  });
+  for (const item of cases) {
+    const missing = await writeStampedCardConsent({
+      cardId: item.id,
+      writer: "archer",
+      expectedRecordedAt: null,
+      consentFor: (stored) =>
+        readConsentWrite(stored, {
+          country: "Canada",
+          emailSource: "https://acme.example/team",
+          checkedOn: PULLED,
+          noUnsolicitedStatement: "yes",
+          roleFit: "People Lead books team offsites.",
+          ...item.patch,
+        }),
+    });
+    assert.equal(missing.ok, false);
+    if (missing.ok) return;
+    assert.equal("field" in missing ? missing.field : "", "evidence");
+    const written = await writeStampedCardConsent({
+      cardId: item.id,
+      writer: "archer",
+      expectedRecordedAt: null,
+      consentFor: (stored) =>
+        readConsentWrite(stored, {
+          country: "Canada",
+          emailSource: "https://acme.example/team",
+          checkedOn: PULLED,
+          noUnsolicitedStatement: "yes",
+          roleFit: "People Lead books team offsites.",
+          ...item.patch,
+        }),
+      evidence: { pageUrl: "https://acme.example/team", checkedOn: item.field === "checkedOn" ? "2026-12-03" : PULLED },
+    });
+    assert.equal(written.ok, true);
+    if (!written.ok) return;
+    assert.deepEqual(written.consent.wrote, [item.field]);
+    assert.equal(consentFieldOwner(written.consent, item.field), "archer");
+    assert.equal(consentFieldStamp(written.consent, item.field)?.evidence?.pageUrl, "https://acme.example/team");
+    assert.equal(consentFieldOwner(written.consent, "emailSource"), "hunter");
+    assert.equal(written.consent.evidence?.emailSource, undefined);
+  }
+});
+
+test("a stamp that writes nothing does not require or store evidence", () => {
+  const existing: LeadConsent = {
+    country: "Canada",
+    emailSource: "Apollo",
+    checkedOn: PULLED,
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    writer: "hunter",
+    wrote: ["emailSource"],
+    apolloId: "person-9",
+    pulledOn: PULLED,
+  };
+  const resent: LeadConsent = {
+    ...existing,
+    writer: "archer",
+    wrote: ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"],
+  };
+  const credited = creditArcherWrote(resent, existing);
+  assert.deepEqual(credited.wrote, []);
+  const evidence = readArcherEvidence(undefined, credited);
+  assert.equal(evidence.ok, true);
+  if (!evidence.ok) return;
+  assert.equal(evidence.pageUrl, "");
+  const applied = applyFieldEvidence(credited, { pageUrl: "https://unearthself.xyz/privacy", checkedOn: PULLED });
+  assert.equal(applied.evidence, undefined);
+  assert.equal(JSON.stringify(applied).includes("unearthself.xyz"), false);
+});
+
+test("Hunter email consent stays on Canada and a US state stays off Canada", () => {
+  const canada = applyHunterApolloEmail(
+    company({
+      id: "C-ca",
+      city: "Calgary",
+      place: "Calgary, Alberta, Canada",
+      email: "ada@acme.example",
+      emailSource: "Apollo",
+      apolloPersonId: "person-9",
+      contactRetrievedOn: PULLED,
+      apolloOrgId: ORG,
+      apolloState: "TX",
+      apolloCountry: "United States",
+    }),
+  );
+  assert.equal(canada.consent?.country, "Canada");
+  assert.equal(canada.consent?.country === "Canada" ? canada.consent.emailSource : "", "Apollo");
+  assert.equal("state" in (canada.consent ?? {}), false);
+  const united = applyHunterOrgState(
+    company({
+      id: "C-us",
+      place: "Austin, Texas, United States",
+      city: "Elsewhere",
+      email: "ada@range.example",
+      emailSource: "Apollo",
+      apolloPersonId: "person-9",
+      apolloOrgId: ORG,
+      apolloState: "TX",
+      apolloCountry: "United States",
+      apolloPulledOn: PULLED,
+    }),
+  );
+  assert.equal(united.consent?.country, "United States");
+  assert.equal(united.consent && "emailSource" in united.consent, false);
+  const usEmail = applyHunterApolloEmail(united);
+  assert.equal(usEmail.consent?.country, "United States");
+  assert.equal(usEmail.consent && "emailSource" in usEmail.consent, false);
+  const caState = applyHunterOrgState(canada);
+  assert.equal(caState.consent?.country, "Canada");
+  assert.equal("state" in (caState.consent ?? {}), false);
 });

@@ -30,7 +30,7 @@ import {
 } from "./lead-archive.ts";
 import { CONSENT_LOG_REMOVAL_REFUSED } from "./consent-conflict.ts";
 import { mergeRemoveNoDraft, removeCardsWithNoCocoDraft, removeNoDraftEligible } from "./lead-remove.ts";
-import { emptyBook, LEADS_KEY, useBeforeBookSaveLockForTests, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
+import { emptyBook, LEADS_KEY, LEADS_LOCK_KEY, useRedisClientForTests, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
 import { redisLockStore } from "./redis-fake.ts";
 import { expiredUnreviewedAlarmCount } from "./leads-hunter.ts";
 import type { Company } from "./lead-score.ts";
@@ -74,7 +74,10 @@ function card(partial: Partial<Company> & { id: string }): Company {
   };
 }
 
-function memoryRedis(mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook) {
+function memoryRedis(
+  mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook,
+  onBookLock?: (values: Map<string, unknown>) => void,
+) {
   const values = new Map<string, unknown>();
   const lock = redisLockStore(values);
   const hashes = new Map<string, Record<string, unknown>>();
@@ -100,6 +103,7 @@ function memoryRedis(mutateOnSecondBookRead?: (book: LeadsBook) => LeadsBook) {
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
       if (opts?.nx && lock.unexpired(key)) return null;
+      if (opts?.nx && key === LEADS_LOCK_KEY && onBookLock) onBookLock(values);
       written.push(key);
       values.set(key, value);
       lock.keep(key, opts);
@@ -770,36 +774,34 @@ test("0, false, and an empty string refuse removal, and null is still removed", 
   }
 });
 
+function raceConflict(cardId: string) {
+  return [
+    {
+      id: "race-conflict",
+      cardId,
+      openedAt: "2026-12-04T18:00:00.000Z",
+      findingId: "f",
+      humanRecordedAt: "",
+      humanHash: "h",
+      fields: ["emailSource"],
+      narrows: false,
+      events: [],
+    },
+  ];
+}
+
 test("a conflict written between the removal check and the book lock is kept", async () => {
   const raced = card({ id: "raced", org: "Race Co", filedOn: TODAY });
-  const redis = memoryRedis();
-  useRedisClientForTests(redis as unknown as LeadsRedis);
-  useBeforeBookSaveLockForTests(async () => {
-    const stored = await redis.get<LeadsBook>(LEADS_KEY);
-    await redis.set(LEADS_KEY, {
+  const redis = memoryRedis(undefined, (values) => {
+    const stored = values.get(LEADS_KEY) as LeadsBook | undefined;
+    values.set(LEADS_KEY, {
       ...(stored ?? emptyBook()),
       companies: (stored?.companies ?? []).map((company) =>
-        company.id === raced.id
-          ? {
-              ...company,
-              consentConflicts: [
-                {
-                  id: "race-conflict",
-                  cardId: raced.id,
-                  openedAt: "2026-12-04T18:00:00.000Z",
-                  findingId: "f",
-                  humanRecordedAt: "",
-                  humanHash: "h",
-                  fields: ["emailSource"],
-                  narrows: false,
-                  events: [],
-                },
-              ],
-            }
-          : company,
+        company.id === raced.id ? { ...company, consentConflicts: raceConflict(raced.id) } : company,
       ),
     });
   });
+  useRedisClientForTests(redis as unknown as LeadsRedis);
   try {
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [raced] });
     const result = await removeCardsWithNoCocoDraft();
@@ -808,13 +810,67 @@ test("a conflict written between the removal check and the book lock is kept", a
     assert.deepEqual(result.refused, ["Race Co"]);
     assert.equal(
       result.reason,
-      "This card was not removed. Its consent conflict, confirmation, or pending-review log is still on file or could not be read.",
+      "This card was not removed. Its consent conflict, confirmation, or pending-review log is still on file or could not be read. Nothing was saved.",
     );
     const stored = (await redis.get<LeadsBook>(LEADS_KEY))?.companies ?? [];
     assert.deepEqual(stored.map((company) => company.id), ["raced"]);
     assert.equal(stored[0]?.consentConflicts?.[0]?.id, "race-conflict");
   } finally {
-    useBeforeBookSaveLockForTests(null);
+    useRedisClientForTests(null);
+  }
+});
+
+test("a locked refusal keeps the cards already refused and says nothing was saved", async () => {
+  const logged = card({ id: "logged", org: "Logged Co", filedOn: TODAY });
+  logged.consentConflicts = raceConflict(logged.id);
+  const raced = card({ id: "raced", org: "Race Co", filedOn: TODAY });
+  const redis = memoryRedis(undefined, (values) => {
+    const stored = values.get(LEADS_KEY) as LeadsBook | undefined;
+    values.set(LEADS_KEY, {
+      ...(stored ?? emptyBook()),
+      companies: (stored?.companies ?? []).map((company) =>
+        company.id === raced.id ? { ...company, consentConflicts: raceConflict(raced.id) } : company,
+      ),
+    });
+  });
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  try {
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [logged, raced] });
+    const result = await removeCardsWithNoCocoDraft();
+    assert.equal(result.removed, 0);
+    assert.deepEqual(result.companies, []);
+    assert.deepEqual([...result.refused].sort(), ["Logged Co", "Race Co"]);
+    assert.match(result.reason, /Nothing was saved\./);
+    const stored = (await redis.get<LeadsBook>(LEADS_KEY))?.companies ?? [];
+    assert.deepEqual(stored.map((company) => company.id).sort(), ["logged", "raced"]);
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("a delete rethrows an error that is not a consent-log refusal", async () => {
+  const redis = memoryRedis();
+  const set = redis.set.bind(redis);
+  let bookWrites = 0;
+  redis.set = async (key: string, value: unknown, opts?: { nx?: true; ex?: number }) => {
+    if (key === LEADS_KEY) {
+      bookWrites += 1;
+      if (bookWrites > 1) throw new Error("storage failed");
+    }
+    return set(key, value, opts);
+  };
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const clean = card({ id: "clean", org: "Clean Co", filedOn: TODAY });
+  try {
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [clean] });
+    await assert.rejects(() => removeCardsWithNoCocoDraft(), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "storage failed");
+      return true;
+    });
+    const stored = (await redis.get<LeadsBook>(LEADS_KEY))?.companies ?? [];
+    assert.deepEqual(stored.map((company) => company.id), ["clean"]);
+  } finally {
     useRedisClientForTests(null);
   }
 });
