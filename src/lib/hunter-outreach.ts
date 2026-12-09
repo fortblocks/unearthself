@@ -21,6 +21,7 @@ import { noHookBodyHasRetiredOpener, noHookSlotFilled, OLD_OPENER_REASON } from 
 import {
   draftLeaksInternal,
   draftMentionsTessAndI,
+  emDashOutsideQuotes,
   greetingNameCheck,
   isSourcedFact,
   letterSpecifics,
@@ -898,7 +899,7 @@ function formatCheck(field: string, value: unknown) {
     if (draftMentionsTessAndI(row.body) || (typeof row.subject === "string" && draftMentionsTessAndI(row.subject))) return "tess-and-i";
     if (greetingNameCheck(row.body) || (typeof row.subject === "string" && greetingNameCheck(row.subject))) return "greeting-name";
     if (Buffer.byteLength(row.body, "utf8") > 4096) return "body-too-long";
-    if (row.body.includes("\u2014")) return "em-dash";
+    if (emDashOutsideQuotes(row.body)) return "em-dash";
     if (draftHasPrice(row.body)) return "price";
   }
   return /^[A-Za-z0-9_-]{1,40}$/.test(field) ? field : "unknown-field";
@@ -1089,7 +1090,7 @@ function parseEvent(value: unknown, now: number): { ok: true; event: ParsedEvent
     if (
       draftMentionsTessAndI(event.body ?? "") ||
       greetingNameCheck(event.body ?? "") ||
-      event.body?.includes("\u2014") ||
+      emDashOutsideQuotes(event.body ?? "") ||
       draftHasPrice(event.body ?? "")
     ) {
       return { ok: false, field: "body" };
@@ -1897,6 +1898,8 @@ export type CocoJoin = {
   greetingNote: string;
   /** Clean hook text. The letter has to contain this when it is set. */
   letterHook?: string;
+  /** The card's hook text. The desk humanizer uses it when letterHook is empty. */
+  cardHook?: string;
   /** Clean signal note. The letter has to contain this, or the hook, when it is set. */
   letterSignal?: string;
   /** Set for a no-hook letter. The desk checks this sentence instead of a hook. */
@@ -1945,7 +1948,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
   const reference = letterVoiceReference(company, draft);
-  const voice = humanizerCheck(shownSubject, body, reference);
+  const voice = humanizerCheck(shownSubject, body, reference, company);
   const voiceReference = "hookText" in reference ? undefined : reference;
   const letterCheck = hasDraft ? draftRejectionCheck(shownSubject, body, company.org) : null;
   const greetingNote = body.startsWith("Hello,") ? "No usable first name. The greeting is Hello." : "";
@@ -1976,6 +1979,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     humanizerNotes: voice.notes,
     greetingNote,
     letterHook: specifics.hookText,
+    cardHook: company.hook?.text?.trim() ?? "",
     letterSignal: specifics.signalNote,
     voiceReference,
   };
@@ -2293,7 +2297,7 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
       checked = match;
       return;
     }
-    const voice = draftHumanizer(copy.subject, copy.body, letterVoiceReference(company, draft));
+    const voice = draftHumanizer(copy.subject, copy.body, letterVoiceReference(company, draft), company);
     draft.humanizerPass = voice.pass;
     draft.humanizerNotes = voice.notes;
     if (voice.pass) delete record.draftRejected;

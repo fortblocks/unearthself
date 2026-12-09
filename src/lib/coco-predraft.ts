@@ -200,7 +200,7 @@ function uniqueById(companies: readonly Company[]) {
 
 function voiceCheckedLetter(company: Company, letter: { subject: string; body: string } | null) {
   if (!letter) return null;
-  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company)).pass) return null;
+  if (!humanizerCheck(letter.subject, letter.body, letterSpecifics(company), company).pass) return null;
   return letter;
 }
 

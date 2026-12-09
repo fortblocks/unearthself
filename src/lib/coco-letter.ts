@@ -1,6 +1,6 @@
 import { LETTER_SIGN_OFF, NO_HOOK_SUBJECT, noHookSlotFilled, noHookTemplate } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
-import type { Company } from "./lead-score.ts";
+import { normalizeDomain, type Company } from "./lead-score.ts";
 
 /** Chris's approved opener. A letter uses this, never "Tess and I". */
 export const COCO_INTRO =
@@ -90,9 +90,19 @@ export function greetingNameCheck(body: string) {
   return unusableGivenName(match[1] ?? "");
 }
 
-/** One line the letter can quote. Em dashes become commas so the house rule still passes. */
+/**
+ * One line a signal or a composed fact can use.
+ * A quoted hook does not pass through here. Its words stay as sourced.
+ * Em dashes become commas so a signal still passes the house rule.
+ */
 export function cleanLetterReason(text: string) {
   return text.replace(/\u2014/g, ",").replace(/\s+/g, " ").trim().replace(/[.!?]+$/g, "");
+}
+
+/** An em dash in Chris's own sentences. One inside quote marks is the source's punctuation. */
+export function emDashOutsideQuotes(text: string) {
+  const prose = text.replace(/"[^"]*"/g, " ").replace(/“[^”]*”/g, " ");
+  return prose.includes("\u2014");
 }
 
 const SOURCE_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -239,7 +249,8 @@ export function letterParagraph(text: string) {
 
 /**
  * Chris's GAM Tech letter. The greeting, the company, and paragraph 2 are the only slots.
- * Paragraph 2 is the sourced fact, word for word, then a short bridge when the fact does not already close the letter.
+ * A hook in paragraph 2 is attributed to its source. A signal note stays a sourced fact.
+ * A short bridge follows when the fact does not already close the letter.
  */
 export function renderCocoLetter(input: { org: string; greeting: string; hookParagraph: string }) {
   const subject = cocoLetterSubject(input.org);
@@ -380,15 +391,16 @@ function alreadyBridged(text: string) {
  * A short close that names a value only when the quoted fact supports it.
  * B Corp and living wage use the GAM Tech reading, staff welfare.
  * Any other value word has to appear in the quote. Industry and place are copied from the card.
+ * The close says "It sounds like". It never says "That tells me".
  */
 export function companyBridge(company: Company, quoted: string) {
   if (alreadyBridged(quoted)) return "";
   if (/\b(living wage|b corporation|b corp)\b/i.test(quoted)) {
-    return "That tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.";
+    return "It sounds like staff welfare matters to you. It matters to us too, and it's why I'm writing.";
   }
   const named = quoted.match(/\b(offsite|sustainability|hiring|leadership)\b/i);
   if (named?.[1]) {
-    return `That tells me ${named[1].toLowerCase()} matters to you. It matters to us too, and it's why I'm writing.`;
+    return `It sounds like ${named[1].toLowerCase()} matters to you. It matters to us too, and it's why I'm writing.`;
   }
   const industry = industryFact(company);
   const location = locationFact(company);
@@ -400,17 +412,67 @@ export function companyBridge(company: Company, quoted: string) {
   return "It matters to us too, and it's why I'm writing.";
 }
 
-function paragraphWithBridge(quoted: string, bridge: string, colour = "") {
-  if (isCodeLikeFact(quoted)) return "";
-  const fact = letterParagraph(quoted);
-  if (!fact || isCodeLikeFact(fact)) return "";
+/**
+ * Hostname of a source page, without a leading www.
+ * Same host comparison as domainOnSource: the company domain, or a subdomain of it.
+ */
+function bareHostname(sourceUrl: string) {
+  try {
+    const host = new URL(sourceUrl).hostname.replace(/\.$/, "").toLowerCase();
+    if (!host) return "";
+    return host.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+function sourceHostIsCompany(sourceUrl: string, domain: string) {
+  const host = bareHostname(sourceUrl);
+  const company = normalizeDomain(domain);
+  if (!host || !company) return false;
+  return host === company || host.endsWith(`.${company}`);
+}
+
+/**
+ * Lead-in for a verified hook. The card has no field that says a staff member wrote a post,
+ * so the line names the page. No usable host means no attribution.
+ */
+function hookLeadIn(company: Company) {
+  const sourceUrl = company.hook?.sourceUrl?.trim() ?? "";
+  const host = bareHostname(sourceUrl);
+  if (!host) return "";
+  if (sourceHostIsCompany(sourceUrl, company.domain)) return "I read this on your website:";
+  return `I read this on ${host}:`;
+}
+
+/** Straight quotes. The words inside are the hook as sourced. A missing sentence stop follows the close quote. */
+function attributedHook(leadIn: string, exact: string) {
+  const line = `${leadIn} "${exact}"`;
+  if (/[.!?]"$/.test(line)) return line;
+  return `${line}.`;
+}
+
+function withColourAndBridge(spoken: string, tintAgainst: string, bridge: string, colour: string) {
+  if (!spoken || isCodeLikeFact(spoken)) return "";
   const tint = colour.trim() ? letterParagraph(colour) : "";
-  const lead = tint && !fact.toLowerCase().includes(tint.toLowerCase()) ? `${fact} ${tint}` : fact;
+  const lead = tint && !tintAgainst.toLowerCase().includes(tint.toLowerCase()) ? `${spoken} ${tint}` : spoken;
   if (isCodeLikeFact(lead)) return "";
   const extra = bridge.trim();
   if (!extra || isCodeLikeFact(extra) || alreadyBridged(lead)) return lead;
   const paragraph = `${lead} ${extra}`;
   return isCodeLikeFact(paragraph) ? "" : paragraph;
+}
+
+function paragraphWithBridge(quoted: string, bridge: string, colour = "", leadIn = "") {
+  if (leadIn) {
+    const exact = quoted.trim();
+    if (!exact || isCodeLikeFact(exact)) return "";
+    return withColourAndBridge(attributedHook(leadIn, exact), exact, bridge, colour);
+  }
+  if (isCodeLikeFact(quoted)) return "";
+  const fact = letterParagraph(quoted);
+  if (!fact || isCodeLikeFact(fact)) return "";
+  return withColourAndBridge(fact, fact, bridge, colour);
 }
 
 function letterPasses(company: Company, letter: { subject: string; body: string }) {
@@ -423,23 +485,28 @@ function letterPasses(company: Company, letter: { subject: string; body: string 
 
 /**
  * The desk letter Coco can file before anyone presses approve.
- * Paragraph 2 keeps one sourced fact word for word, then a bridge built from that fact.
+ * A hook with a page host is quoted: I read this on your website, or I read this on {host}.
+ * A hook with no usable source URL is skipped. A signal note, then a composed fact, fills that spot.
+ * A signal note stays a sourced fact, then a bridge built from that fact.
  * A scraped description may follow that fact as colour. It is not a source.
  * Returns null when the card has no usable fact, or when no wording passes the approve gate.
  * The unsubscribe link is added later, by the draft store.
  */
 export function cocoLetter(company: Company, options?: { colour?: boolean }): { subject: string; body: string } | null {
-  const { hookText, signalNote, sourcedFact } = letterSpecifics(company);
-  if (!sourcedFact || isCodeLikeFact(sourcedFact)) return null;
+  const { hookText, signalNote } = letterSpecifics(company);
+  const leadIn = hookText ? hookLeadIn(company) : "";
+  const exactHook = leadIn ? (company.hook?.text?.trim() ?? "") : "";
+  const fact = exactHook || signalNote || composedFact(company);
+  if (!fact || isCodeLikeFact(fact)) return null;
   const name = usableFirstName(company.buyerName);
   const greeting = name ? `Hi ${name},` : "Hello,";
-  const sourced = hookText || signalNote;
-  const colour = options?.colour === false || !sourced ? "" : letterColour(company, sourced);
-  const bridges = [companyBridge(company, sourcedFact), "It matters to us too, and it's why I'm writing.", ""];
+  const colourSource = exactHook ? hookText : signalNote;
+  const colour = options?.colour === false || !colourSource ? "" : letterColour(company, colourSource);
+  const bridges = [companyBridge(company, fact), "It matters to us too, and it's why I'm writing.", ""];
   const tints = colour ? [colour, ""] : [""];
   for (const tint of tints) {
     for (const bridge of bridges) {
-      const hookParagraph = paragraphWithBridge(sourcedFact, bridge, tint);
+      const hookParagraph = paragraphWithBridge(fact, bridge, tint, exactHook ? leadIn : "");
       if (!hookParagraph || isCodeLikeFact(hookParagraph)) continue;
       const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
       if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;

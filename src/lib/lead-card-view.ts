@@ -358,6 +358,7 @@ export function LeadCardActions({
     subject,
     body,
     coco.voiceReference ?? { hookText: coco.letterHook, signalNote: coco.letterSignal },
+    { hook: { text: coco.cardHook } },
   );
   const badGreeting = greetingNameCheck(body);
   const letterCheck = draftRejectionCheck(subject, body);
