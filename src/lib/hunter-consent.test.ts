@@ -1234,6 +1234,7 @@ test("a changed Apollo contact on a staff-held card opens a conflict and refuses
     apolloEmailStatus: "verified",
     emailMx: true,
     cocoDraft: "checked",
+    cardFlags: [APOLLO_ONLY_FLAG],
     consent: staff,
   });
   const next = applyHunterApolloEmail({
@@ -1249,6 +1250,7 @@ test("a changed Apollo contact on a staff-held card opens a conflict and refuses
   assert.equal(pending?.pulledOn, "2026-12-05");
   assert.equal(conflict?.fields.includes("apolloId"), true);
   assert.equal(conflict?.fields.includes("pulledOn"), true);
+  assert.equal(next.cardFlags?.includes(APOLLO_ONLY_FLAG), true);
   const redis = memoryRedis();
   const hashes = new Map<string, Record<string, string>>();
   const client = Object.assign(redis, {

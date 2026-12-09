@@ -239,7 +239,8 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     current === APOLLO_EMAIL_SOURCE && personId !== "" && (personId !== storedId || pulledOn !== (stored?.pulledOn || ""));
   if (current === APOLLO_EMAIL_SOURCE && !contactChanged) return withFlag(company, APOLLO_ONLY_FLAG);
   if (protectedOwner(company.consent, owner, "Canada")) {
-    const kept = withoutFlag(company, APOLLO_ONLY_FLAG);
+    // Apollo still marks an open basis. Drop the flag only when staff already hold an https page.
+    const kept = current.startsWith("https://") ? withoutFlag(company, APOLLO_ONLY_FLAG) : company;
     const finding: LeadConsent =
       kept.consent?.country === "Canada"
         ? { ...kept.consent, emailSource: APOLLO_EMAIL_SOURCE }
