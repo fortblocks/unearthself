@@ -21,6 +21,7 @@ import { noHookBodyHasRetiredOpener, noHookSlotFilled, OLD_OPENER_REASON } from 
 import {
   draftLeaksInternal,
   draftMentionsTessAndI,
+  emDashOutsideQuotes,
   greetingNameCheck,
   isSourcedFact,
   letterSpecifics,
@@ -898,7 +899,7 @@ function formatCheck(field: string, value: unknown) {
     if (draftMentionsTessAndI(row.body) || (typeof row.subject === "string" && draftMentionsTessAndI(row.subject))) return "tess-and-i";
     if (greetingNameCheck(row.body) || (typeof row.subject === "string" && greetingNameCheck(row.subject))) return "greeting-name";
     if (Buffer.byteLength(row.body, "utf8") > 4096) return "body-too-long";
-    if (row.body.includes("\u2014")) return "em-dash";
+    if (emDashOutsideQuotes(row.body)) return "em-dash";
     if (draftHasPrice(row.body)) return "price";
   }
   return /^[A-Za-z0-9_-]{1,40}$/.test(field) ? field : "unknown-field";
@@ -1089,7 +1090,7 @@ function parseEvent(value: unknown, now: number): { ok: true; event: ParsedEvent
     if (
       draftMentionsTessAndI(event.body ?? "") ||
       greetingNameCheck(event.body ?? "") ||
-      event.body?.includes("\u2014") ||
+      emDashOutsideQuotes(event.body ?? "") ||
       draftHasPrice(event.body ?? "")
     ) {
       return { ok: false, field: "body" };

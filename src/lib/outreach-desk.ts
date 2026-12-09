@@ -3,7 +3,7 @@
  * The send path imports these helpers. It does not live here.
  */
 
-import { draftLeaksInternal, draftMentionsTessAndI, greetingNameCheck } from "./coco-letter.ts";
+import { draftLeaksInternal, draftMentionsTessAndI, emDashOutsideQuotes, greetingNameCheck } from "./coco-letter.ts";
 import { OLD_OPENER_CHECK, OLD_OPENER_REASON } from "./coco-no-hook.ts";
 import { draftHasPrice } from "./lead-copy.ts";
 import { hasAccess, type Company } from "./lead-score.ts";
@@ -140,7 +140,7 @@ export function letterWithoutUnsubscribe(body: string, _link: string | null) {
 export function draftEditWarnings(subject: string, body: string) {
   const warnings: string[] = [];
   if (draftMentionsTessAndI(subject) || draftMentionsTessAndI(body)) warnings.push('This copy says "Tess and I".');
-  if (subject.includes("\u2014") || body.includes("\u2014")) warnings.push("This copy has an em dash.");
+  if (emDashOutsideQuotes(subject) || emDashOutsideQuotes(body)) warnings.push("This copy has an em dash.");
   if (draftHasPrice(subject) || draftHasPrice(body)) warnings.push("This copy has a price.");
   return warnings;
 }
@@ -150,7 +150,7 @@ export function draftRejectionCheck(subject: string, body: string, org?: string)
   if (draftLeaksInternal(subject, org) || draftLeaksInternal(body, org)) return "internal-text";
   if (draftMentionsTessAndI(subject) || draftMentionsTessAndI(body)) return "tess-and-i";
   if (greetingNameCheck(subject) || greetingNameCheck(body)) return "greeting-name";
-  if (subject.includes("\u2014") || body.includes("\u2014")) return "em-dash";
+  if (emDashOutsideQuotes(subject) || emDashOutsideQuotes(body)) return "em-dash";
   if (draftHasPrice(subject) || draftHasPrice(body)) return "price";
   return null;
 }

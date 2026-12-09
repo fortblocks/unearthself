@@ -2722,4 +2722,41 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal((row.rules ?? []).some((rule) => rule.includes("outside quote marks")), true);
     assert.equal((row.rules ?? []).some((rule) => rule.includes("That tells me")), true);
   });
+
+  test("a stored predraft that says I saw a post from someone at fails the send gate", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const mail = sender();
+    const hook = "We recently wrapped up an amazing offsite with the Topsort team…";
+    const card = company({
+      id: "old-post-claim",
+      org: "Topsort",
+      domain: "topsort.example",
+      email: "ada@topsort.example",
+      hook: {
+        text: hook,
+        sourceUrl: "https://topsort.example/news",
+        sourceDate: "2026-11-01",
+        kind: "offsite",
+      },
+    });
+    assert.equal(card.cocoDraft, "checked");
+    const old = renderCocoLetter({
+      org: card.org,
+      greeting: "Hi Ada,",
+      hookParagraph: `I saw a post from someone at Topsort: "${hook}". It sounds like offsite matters to you. It matters to us too, and it's why I'm writing.`,
+    });
+    await seed(redis, card, old.body, old.subject);
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, false);
+    assert.equal(sent.result.reason, "humanizer");
+    assert.equal(mail.sent.length, 0);
+    const log = (await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).map(
+      (line) => JSON.parse(line) as { reason?: string; rules?: string[]; result?: string },
+    );
+    const row = log.find((item) => item.reason === "humanizer");
+    assert.ok(row);
+    assert.equal(row.result, "refused");
+    assert.equal((row.rules ?? []).some((rule) => rule.includes("The hook attribution doesn't match its source.")), true);
+  });
 });

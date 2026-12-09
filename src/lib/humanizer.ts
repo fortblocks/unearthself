@@ -5,7 +5,7 @@
  */
 
 import { cameAcrossOutsideNoHookTemplate } from "./coco-no-hook.ts";
-import { draftLeaksInternal } from "./coco-letter.ts";
+import { draftLeaksInternal, emDashOutsideQuotes } from "./coco-letter.ts";
 import { draftHasPrice, draftSellsCanyon, letterForWordCount, wordCount } from "./lead-copy.ts";
 
 export type HumanizerResult = {
@@ -14,7 +14,6 @@ export type HumanizerResult = {
 };
 
 const BANNED: Array<[string, RegExp]> = [
-  ["an em dash", /\u2014/],
   ["synergy", /\bsynergy\b/i],
   ["leverage", /\bleverage\b/i],
   ["circle back", /\bcircle back\b/i],
@@ -72,19 +71,29 @@ export type LetterReference = {
   sourcedFact?: string;
 };
 
-/** The hook or the signal note has to appear word for word. Extra bridge text around it is allowed. */
-function hasSpecificReference(body: string, reference?: LetterReference) {
-  const hook = reference?.hookText?.trim() ?? "";
-  const signal = reference?.signalNote?.trim() ?? "";
-  if (hook || signal) return [hook, signal].filter((part) => part.length > 0).some((part) => body.includes(part));
-  const sourced = reference?.sourcedFact?.trim() ?? "";
-  if (!sourced) return false;
-  return body.includes(sourced);
+/** An em dash and doubled spaces still count as the same words. */
+function comparable(text: string) {
+  return text.replace(/\u2014/g, ",").replace(/\s+/g, " ");
 }
 
-/** A card, when the reference has no hook text. Only the hook string is read. */
+/** The hook or the signal note has to appear word for word. Extra bridge text around it is allowed. */
+function hasSpecificReference(body: string, reference?: LetterReference) {
+  const hay = comparable(body);
+  const hook = reference?.hookText?.trim() ?? "";
+  const signal = reference?.signalNote?.trim() ?? "";
+  if (hook || signal) return [hook, signal].filter((part) => part.length > 0).some((part) => hay.includes(comparable(part)));
+  const sourced = reference?.sourcedFact?.trim() ?? "";
+  if (!sourced) return false;
+  return hay.includes(comparable(sourced));
+}
+
+/**
+ * A card, when the reference has no hook text. The hook string is read.
+ * CardHook also has sourceUrl, sourceDate, kind, and an optional pack.
+ * None of those says the sentence is a post written by company staff.
+ */
 export type HookCard = {
-  hook?: { text?: string } | null;
+  hook?: { text?: string; staffPost?: boolean } | null;
 };
 
 const FIRST_PERSON = /\b(?:we|our|us|my|me)\b/i;
@@ -119,6 +128,14 @@ function isFirstPersonSentence(sentence: string) {
 }
 
 /**
+ * True only when the hook record itself says this is a post by staff.
+ * No stored field does. kind is a topic label. pack is intake metadata.
+ */
+function hookIsStaffPost(card?: HookCard) {
+  return card?.hook?.staffPost === true;
+}
+
+/**
  * A hook sentence in the first person, written as the letter's own voice.
  * The same sentence inside quote marks is the source speaking, and it stays.
  */
@@ -137,6 +154,7 @@ function hookSpokenAsOwnVoice(body: string, reference?: LetterReference, card?: 
 export function humanizerCheck(subject: string, body: string, reference?: LetterReference, card?: HookCard): HumanizerResult {
   const notes: string[] = [];
   const text = `${subject}\n${body}`;
+  if (emDashOutsideQuotes(text)) notes.push("The draft uses an em dash.");
   for (const [label, pattern] of BANNED) {
     if (pattern.test(text)) notes.push(`The draft uses ${label}.`);
   }
@@ -161,6 +179,9 @@ export function humanizerCheck(subject: string, body: string, reference?: Letter
   if (draftLeaksInternal(text)) notes.push("The draft has internal notes or an unfilled slot.");
   if (hookSpokenAsOwnVoice(body, reference, card)) {
     notes.push("The letter uses a hook sentence in the first person, outside quote marks.");
+  }
+  if (/\bI saw a post from someone at\b/i.test(text) && !hookIsStaffPost(card)) {
+    notes.push("The hook attribution doesn't match its source.");
   }
   if (!hasSpecificReference(body, reference)) {
     notes.push("The letter needs one specific reference to this company or role.");
