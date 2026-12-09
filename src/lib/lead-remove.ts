@@ -92,6 +92,7 @@ export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult>
       await writeMergedBook(fresh.book, merged.companies, merged.removed.map((company) => company.id));
     } catch (error) {
       if (!(error instanceof ConsentLogRemovalError)) throw error;
+      refused = merged.refused;
       lockedRefusal = error.names;
       break;
     }
@@ -111,7 +112,12 @@ export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult>
 
   const companies = removed.map((company) => company.org);
   const refusedNames = [...new Set([...refused.map((company) => company.org), ...lockedRefusal])];
-  const reason = refusedNames.length > 0 ? CONSENT_LOG_REMOVAL_REFUSED : "";
+  const reason =
+    refusedNames.length === 0
+      ? ""
+      : lockedRefusal.length > 0
+        ? `${CONSENT_LOG_REMOVAL_REFUSED} Nothing was saved.`
+        : CONSENT_LOG_REMOVAL_REFUSED;
   console.info(
     JSON.stringify({
       leads: "remove-no-draft",

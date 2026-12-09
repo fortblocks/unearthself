@@ -201,6 +201,12 @@ function optionButton(label: string, onClick: (() => void) | undefined, key?: st
   );
 }
 
+/** Evidence and published-email links are https only. Any other scheme is text, not an href. */
+function httpsConsentHref(value: string | undefined): string {
+  if (!value || !/^https:\/\//i.test(value)) return "";
+  return value;
+}
+
 function consentPanel(consent?: ConsentDesk) {
   if (!consent) return null;
   return createElement(
@@ -223,7 +229,7 @@ function consentPanel(consent?: ConsentDesk) {
             "data-consent-line": line.label,
             "data-consent-missing": line.missing ? "true" : "false",
           },
-          line.href
+          httpsConsentHref(line.href)
             ? createElement(
                 "span",
                 null,
@@ -231,7 +237,7 @@ function consentPanel(consent?: ConsentDesk) {
                 createElement(
                   "a",
                   {
-                    href: line.href,
+                    href: httpsConsentHref(line.href),
                     rel: "noopener noreferrer",
                     className: "font-semibold text-coal underline underline-offset-2",
                   },
@@ -245,6 +251,7 @@ function consentPanel(consent?: ConsentDesk) {
       ];
       if (line.detailLink) {
         const link = line.detailLink;
+        const href = httpsConsentHref(link.href);
         nodes.push(
           createElement(
             "p",
@@ -255,17 +262,19 @@ function consentPanel(consent?: ConsentDesk) {
               "data-consent-evidence": "page",
             },
             link.before,
-            createElement(
-              "a",
-              {
-                href: link.href,
-                target: "_blank",
-                rel: "noopener noreferrer",
-                className: consentEvidenceLinkClass,
-              },
-              link.label,
-              createElement("span", { className: "sr-only" }, " (opens in new tab)"),
-            ),
+            href
+              ? createElement(
+                  "a",
+                  {
+                    href,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    className: consentEvidenceLinkClass,
+                  },
+                  link.label,
+                  createElement("span", { className: "sr-only" }, " (opens in new tab)"),
+                )
+              : link.label,
             link.after,
           ),
         );

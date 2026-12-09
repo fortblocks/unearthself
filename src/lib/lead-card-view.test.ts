@@ -1009,3 +1009,37 @@ test("consent evidence names the page, underlines the link, and keeps the focus 
   assert.match(stateHtml, /Checked /);
   assert.match(stateHtml, / on 4 Dec 2026/);
 });
+
+test("consent evidence links are https only", () => {
+  const card = deskCard({ id: "http-evidence", place: "Calgary, Alberta, Canada", city: "Calgary" });
+  card.emailSource = "http://northwind.example/team";
+  card.consent = {
+    country: "Canada",
+    emailSource: "http://northwind.example/team",
+    checkedOn: "2026-12-04",
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-04T18:00:00.000Z",
+    writer: "archer",
+    wrote: ["emailSource", "checkedOn"],
+    evidence: {
+      emailSource: { pageUrl: "http://northwind.example/team", checkedOn: "2026-12-04" },
+      checkedOn: { pageUrl: "http://northwind.example/checked", checkedOn: "2026-12-04" },
+    },
+  };
+  const html = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: card.id,
+      coco: emptyCoco({ stage: "draft-ready", touch: 1, subject: "A note", body: "Hello from Drumheller." }),
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      consent: consentDesk(card),
+    }),
+  );
+  assert.equal(html.includes('href="http://'), false);
+  assert.equal(html.includes("href='http://"), false);
+  assert.match(html, /northwind\.example\/checked/);
+  const evidence = html.match(/<p\b[^>]*data-consent-evidence="page"[^>]*>[\s\S]*?<\/p>/g) ?? [];
+  assert.ok(evidence.length >= 1);
+  assert.equal(evidence.some((line) => line.includes("<a ")), false);
+});
