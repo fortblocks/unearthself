@@ -8,7 +8,7 @@
  */
 
 import { hasCompletedCocoDraft } from "./coco-draft.ts";
-import { CONSENT_LOG_REMOVAL_REFUSED, consentLogBlocksRemoval } from "./consent-conflict.ts";
+import { CONSENT_LOG_REMOVAL_REFUSED, ConsentLogRemovalError, consentLogBlocksRemoval } from "./consent-conflict.ts";
 import { readOutreachMap, type OutreachRecord } from "./hunter-outreach.ts";
 import { leadIsArchived } from "./lead-archive.ts";
 import type { Company } from "./lead-score.ts";
@@ -82,14 +82,21 @@ export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult>
 
   let removed: Company[] = [];
   let refused: Company[] = [];
+  let lockedRefusal: string[] = [];
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const fresh = await loadBook();
     if (fresh.storage !== "redis") throw new Error("Redis is not configured");
     const records = await readOutreachMap(redis);
     const merged = mergeRemoveNoDraft(fresh.book.companies, records, targetIds);
+    try {
+      await writeMergedBook(fresh.book, merged.companies, merged.removed.map((company) => company.id));
+    } catch (error) {
+      if (!(error instanceof ConsentLogRemovalError)) throw error;
+      lockedRefusal = error.names;
+      break;
+    }
     removed = merged.removed;
     refused = merged.refused;
-    await writeMergedBook(fresh.book, merged.companies, merged.removed.map((company) => company.id));
     const check = await loadBook();
     if (check.storage !== "redis") break;
     const checkRecords = await readOutreachMap(redis);
@@ -103,7 +110,7 @@ export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult>
   }
 
   const companies = removed.map((company) => company.org);
-  const refusedNames = refused.map((company) => company.org);
+  const refusedNames = [...new Set([...refused.map((company) => company.org), ...lockedRefusal])];
   const reason = refusedNames.length > 0 ? CONSENT_LOG_REMOVAL_REFUSED : "";
   console.info(
     JSON.stringify({

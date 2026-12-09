@@ -13,6 +13,7 @@ import {
   importLeadsCompaniesBook,
   saveBook,
   saveLeadsCompanyBook,
+  useBeforeBookSaveLockForTests,
   useRedisClientForTests,
   type LeadsBook,
   type LeadsRedis,
@@ -357,8 +358,14 @@ test("replace refuses the whole book when a dropped card has a consent log, and 
     await redis.set(LEADS_KEY, book([logged, clean, stay]));
     await assert.rejects(() => replaceLeadsCompaniesBook([stay]), (error: unknown) => {
       assert.ok(error instanceof Error);
-      assert.equal(error.message.startsWith(CONSENT_LOG_REMOVAL_REFUSED), true);
-      assert.match(error.message, /Logged Co/);
+      assert.equal(
+        error.message,
+        `${CONSENT_LOG_REMOVAL_REFUSED} Nothing was saved. Logged Co.`,
+      );
+      assert.equal(
+        error.message,
+        "This card was not removed. Its consent conflict, confirmation, or pending-review log is still on file or could not be read. Nothing was saved. Logged Co.",
+      );
       return true;
     });
     const kept = await redis.get<LeadsBook>(LEADS_KEY);
@@ -368,6 +375,54 @@ test("replace refuses the whole book when a dropped card has a consent log, and 
     const after = await redis.get<LeadsBook>(LEADS_KEY);
     assert.deepEqual(after?.companies.map((company) => company.id).sort(), ["logged", "stay"]);
   } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("a conflict written between the replace check and the book lock is kept and nothing is saved", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const raced = card("raced", "raced.example", { org: "Race Co" });
+  const stay = card("stay", "stay.example", { org: "Stay Co" });
+  useBeforeBookSaveLockForTests(async () => {
+    const stored = await redis.get<LeadsBook>(LEADS_KEY);
+    await redis.set(LEADS_KEY, book((stored?.companies ?? []).map((company) =>
+      company.id === raced.id
+        ? {
+            ...company,
+            consentConflicts: [
+              {
+                id: "race-conflict",
+                cardId: raced.id,
+                openedAt: "2026-12-04T18:00:00.000Z",
+                findingId: "f",
+                humanRecordedAt: "",
+                humanHash: "h",
+                fields: ["emailSource"],
+                narrows: false,
+                events: [],
+              },
+            ],
+          }
+        : company,
+    )));
+  });
+  try {
+    await redis.set(LEADS_KEY, book([raced, stay]));
+    await assert.rejects(() => replaceLeadsCompaniesBook([stay]), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(
+        error.message,
+        "This card was not removed. Its consent conflict, confirmation, or pending-review log is still on file or could not be read. Nothing was saved. Race Co.",
+      );
+      return true;
+    });
+    const kept = await redis.get<LeadsBook>(LEADS_KEY);
+    assert.deepEqual(kept?.companies.map((company) => company.id).sort(), ["raced", "stay"]);
+    assert.equal(kept?.companies.find((company) => company.id === "raced")?.consentConflicts?.[0]?.id, "race-conflict");
+    assert.equal(kept?.companies.find((company) => company.id === "stay")?.org, "Stay Co");
+  } finally {
+    useBeforeBookSaveLockForTests(null);
     useRedisClientForTests(null);
   }
 });

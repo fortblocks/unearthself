@@ -111,13 +111,15 @@ export const OPT_OUT_DNC_LINE = "Opt-out on file (DNC). Archer's finding does no
 
 /** Shown when a skipped card has an open consent conflict. */
 export const SKIPPED_CONFLICT_TAIL = "Resolve the consent conflict on each card, then send again.";
-/** Shown when every named card in that sentence is legacy or unstamped. */
-export const SKIPPED_LEGACY_LINE = "Sending skipped: these cards need a staff consent re-check.";
+/** Shown when the only skipped card in that sentence is legacy or unstamped. */
+export const SKIPPED_LEGACY_ONE = "Sending skipped: this card needs a staff consent re-check.";
+/** Shown when several skipped cards in that sentence are legacy or unstamped. */
+export const SKIPPED_LEGACY_MANY = "Sending skipped: these cards need a staff consent re-check.";
 
 /**
  * The skip line above the list.
  * Conflict cards keep the resolve sentence. Legacy-only cards get the re-check sentence.
- * One conflict card is singular.
+ * One conflict card is singular. One legacy card says "this card".
  */
 export function skippedConsentCardsLine(cards: readonly { name: string; legacy: boolean }[]): string {
   const conflicts = cards.filter((card) => !card.legacy).map((card) => card.name);
@@ -127,7 +129,10 @@ export function skippedConsentCardsLine(cards: readonly { name: string; legacy: 
     const noun = conflicts.length === 1 ? "card" : "cards";
     lines.push(`${conflicts.length} ${noun} skipped: ${conflicts.join(", ")}. ${SKIPPED_CONFLICT_TAIL}`);
   }
-  if (legacy.length > 0) lines.push(`${SKIPPED_LEGACY_LINE} ${legacy.join(", ")}.`);
+  if (legacy.length > 0) {
+    const lead = legacy.length === 1 ? SKIPPED_LEGACY_ONE : SKIPPED_LEGACY_MANY;
+    lines.push(`${lead} ${legacy.join(", ")}.`);
+  }
   return lines.join(" ");
 }
 
