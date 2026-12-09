@@ -149,6 +149,7 @@ export function leadOnDefaultView(
   cues: { sent?: boolean; sendApproved?: boolean; needsResearch?: boolean } = {},
 ) {
   if (isTestCard(company)) return false;
+  if (company.review === "held") return false;
   if (leadKeptInFlight(company, cues)) return true;
   if (cues.needsResearch && cardHasNothingSourced(company)) return false;
   return company.cocoDraft === "checked";

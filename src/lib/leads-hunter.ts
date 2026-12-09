@@ -7,7 +7,7 @@
 
 import { applyCountryHold, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
-import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies } from "./apollo.ts";
+import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies, searchApolloPeople, type ApolloOrganization, type ApolloPersonHit } from "./apollo.ts";
 import { applyHunterApolloEmail, applyHunterOrgState, clearHunterEmailConsent, commitHunterConsent } from "./hunter-consent.ts";
 import {
   acceptPage,
@@ -22,7 +22,6 @@ import {
   holdFilingRows,
   rejectedDomainsForFiling,
   settleFiledRows,
-  creditAlarm,
   freshCampaign,
   HUNTER_CAMPAIGN_KEY,
   keywordSignalsOnPage,
@@ -88,6 +87,12 @@ import {
   hunterMaxRetries,
   hunterMonthlyDollarCap,
   HUNTER_PASS_BUDGET_MS,
+  hunterCycleAllowance,
+  hunterCyclePushEnd,
+  hunterCycleResetDay,
+  hunterPeoplePerPass,
+  hunterPeopleSearchEnabled,
+  hunterRevealCapCeiling,
   HUNTER_RUN_DEADLINE_MS,
   HUNTER_PROMPT_DOMAIN_CHARS,
   hunterDailyFiledCap,
@@ -95,6 +100,23 @@ import {
   hunterReviewDays,
   hunterTrialShare,
 } from "./hunter-config.ts";
+import {
+  apolloCreditsForRun,
+  apolloCycleCreditKey,
+  cycleBounds,
+  cycleCreditAlarms,
+  cycleCreditsUsed,
+  cycleHardStop,
+  dailyRevealCap,
+  headcountCountsAsBuyer,
+  parseHeadcount,
+  preferPeopleLead,
+  pushWindowOpen,
+  segmentMapFromRaw,
+  segmentTagsFor,
+  sizeWeight,
+  type SegmentMap,
+} from "./hunter-people.ts";
 import { acquireHunterLock, releaseHunterLock } from "./hunter-lock.ts";
 import {
   addDays,
@@ -232,6 +254,10 @@ export type HunterDraft = {
   apolloOrgId?: string;
   /** Country on that same organization object. */
   apolloCountry?: string;
+  /** Person chosen by people search. The email stays blank until the reveal. */
+  apolloSearchPersonId?: string;
+  /** Filed as held while the cycle-end push is open. */
+  holdForPush?: boolean;
 };
 
 export type HunterCard = {
@@ -266,6 +292,10 @@ export type HunterCard = {
   apolloOrgId?: string;
   /** Country on that same organization object. */
   apolloCountry?: string;
+  /** Person chosen by people search. The email stays blank until the reveal. */
+  apolloSearchPersonId?: string;
+  /** Filed as held while the cycle-end push is open. */
+  holdForPush?: boolean;
   hunterBreak: HunterBreak;
   hunterScore: number;
   query?: string;
@@ -715,7 +745,7 @@ export function verifyHunterDrafts(
     const signals = verifiedSignals(draft.signals, pages, `H-${cards.length + 1}`);
     const hunterBreak = scoreHunter({
       hitIds: hits.map((hit) => hit.id),
-      buyerName,
+      buyerName: (draft.apolloSearchPersonId ? usableName(draft.buyer.name) : "") || buyerName,
       email: contact.email,
       emailSource: contact.emailSource,
       sourceUrl: draft.sourceUrl,
@@ -725,6 +755,9 @@ export function verifyHunterDrafts(
       place,
     });
     const why = hunterCardWhy(hits.map((hit) => hit.label));
+    const apolloName = draft.apolloSearchPersonId ? usableName(draft.buyer.name) : "";
+    const keptName = apolloName || buyerName;
+    const keptTitle = apolloName ? draft.buyer.title.trim() || buyerTitle : buyerTitle;
     cards.push({
       domain: draft.domain,
       org: draft.org,
@@ -736,9 +769,9 @@ export function verifyHunterDrafts(
       why,
       whySources: hits.map((hit) => ({ url: hit.sourceUrl, label: hit.label })),
       signals,
-    buyerName,
-    buyerTitle,
-    email: contact.email,
+      buyerName: keptName,
+      buyerTitle: keptTitle,
+      email: contact.email,
     emailSource: contact.emailSource,
     hook: verifiedHook(draft.hook, pages[draft.hook?.sourceUrl ?? ""] ?? "", opts.today),
       profileHits: hits,
@@ -753,6 +786,8 @@ export function verifyHunterDrafts(
       apolloState: draft.apolloState,
       apolloOrgId: draft.apolloOrgId,
       apolloCountry: draft.apolloCountry,
+      apolloSearchPersonId: draft.apolloSearchPersonId,
+      holdForPush: draft.holdForPush,
       hunterBreak,
       hunterScore: hunterBreak.total,
     });
@@ -813,7 +848,20 @@ function apolloFieldOverlay(sources: FieldSources | undefined, fields: HunterCar
   return next;
 }
 
-function blankCompany(card: HunterCard, id: string, today: string): Company {
+function blankCompany(card: HunterCard, id: string, today: string, segmentMap?: SegmentMap): Company {
+  const tagged = segmentTagsFor(
+    {
+      place: card.place,
+      city: card.city,
+      industry: card.industry,
+      keywords: card.apolloKeywords,
+      signalIds: card.profileHits.map((hit) => hit.id),
+      title: card.buyerTitle,
+      headcount: card.apolloHeadcount,
+      fitBand: card.fitRating?.band,
+    },
+    segmentMap,
+  );
   return asLeadCompany({
     id,
     org: card.org,
@@ -852,12 +900,14 @@ function blankCompany(card: HunterCard, id: string, today: string): Company {
     source: "hunter",
     hunterRegion: card.hunterRegion,
     profileHits: card.profileHits,
-    hunterScore: card.hunterScore,
+    hunterScore: Math.min(100, card.hunterScore + tagged.boosterPoints),
     hunterBreak: card.hunterBreak,
-    review: "unreviewed",
+    review: card.holdForPush ? "held" : "unreviewed",
     pipeline: "",
     filedOn: today,
-    cocoDraft: "pending",
+    ...(card.holdForPush ? {} : { cocoDraft: "pending" as const }),
+    apolloSearchPersonId: card.apolloSearchPersonId,
+    segmentTags: tagged.tags,
     dedupeKey: cardDedupeKey(card.domain, card.email),
     contactLastSeenOn: card.email ? today : "",
     buyerJudgment: isStoredJudgment(card.buyerJudgment) ? card.buyerJudgment : undefined,
@@ -932,7 +982,7 @@ function logFiling(entry: { id: string; domain: string; reason: string; matchedI
 export function fileHunterCards(
   companies: Company[],
   cards: HunterCard[],
-  opts: { today: string; dnc?: DncEntry[]; floor?: number; pages?: Record<string, string> },
+  opts: { today: string; dnc?: DncEntry[]; floor?: number; pages?: Record<string, string>; segmentMap?: SegmentMap },
 ): { companies: Company[]; filed: number; updated: number; contactReady: number; drops: HunterFunnel["drops"]; collisionDomains: string[] } {
   const next = [...companies];
   let filed = 0;
@@ -1001,7 +1051,7 @@ export function fileHunterCards(
       const id = nextCompanyId(next);
       const collision = next.some((company) => company.id === id);
       const filedCard = applyHunterOrgState(
-        applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today), opts.today)),
+        applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today, opts.segmentMap), opts.today)),
       );
       next.unshift(filedCard);
       if (collision) {
@@ -1484,11 +1534,28 @@ export async function enrichUnderApolloCap(input: {
   today: string;
   limit: number;
   timeLeft?: () => number;
+  /** People-first runs use the cycle-end pace until the push end. Company search keeps the steady cap. */
+  peopleFirst?: boolean;
 }) {
   const state = await loadHunterState();
   const redis = await getRedisClient();
   const client = redis as HunterRedis | null;
-  const cap = apolloCreditCap();
+  const allowance = hunterCycleAllowance();
+  const resetDay = hunterCycleResetDay();
+  const bounds = cycleBounds(input.today, resetDay);
+  const cycleStored = client ? Number(await client.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0;
+  const cycleUsed = cycleCreditsUsed(cycleStored, bounds.start);
+  const remaining = Math.max(0, allowance - cycleUsed);
+  const paced = dailyRevealCap({
+    today: input.today,
+    peopleFirst: input.peopleFirst === true,
+    remaining,
+    steady: apolloCreditCap(),
+    ceiling: hunterRevealCapCeiling(),
+    pushEnd: hunterCyclePushEnd(),
+    resetDay,
+  });
+  const cap = cycleHardStop(cycleUsed, allowance) ? 0 : paced;
   const dnc = client ? await loadDoNotContact(client) : [];
   const seeded = client ? await seedCounter(client, apolloCounterKey(input.today), revealsOn(state, input.today)) : revealsOn(state, input.today);
   let buyerCalls = 0;
@@ -1879,9 +1946,15 @@ function campaignOutcomes(companies: Company[], segmentId: string): OutcomeRow[]
   });
 }
 
-function draftsFromRanked(rows: import("./hunter-campaign.ts").RankedCompany[], today: string): HunterDraft[] {
+function draftsFromRanked(
+  rows: import("./hunter-campaign.ts").RankedCompany[],
+  today: string,
+  people: ReadonlyMap<string, { id: string; name: string; title: string }> = new Map(),
+  holdForPush = false,
+): HunterDraft[] {
   return rows.map((row) => {
     const org = row.organization;
+    const person = people.get(normalizeDomain(org.domain));
     return {
       domain: org.domain,
       org: org.name,
@@ -1895,13 +1968,95 @@ function draftsFromRanked(rows: import("./hunter-campaign.ts").RankedCompany[], 
       profileSignals: apolloProfileSignals(org, today),
       apolloBacked: true,
       method: "apollo-campaign" as const,
-      buyer: { name: "", title: "", email: "", emailSource: "" },
+      buyer: person ? { name: person.name, title: person.title, email: "", emailSource: "" } : { name: "", title: "", email: "", emailSource: "" },
       keywordTags: org.keywords,
       apolloState: org.state,
       apolloOrgId: org.id,
       apolloCountry: org.orgCountry,
+      apolloSearchPersonId: person?.id,
+      holdForPush: Boolean(person) && holdForPush,
     };
   });
+}
+
+function hunterUsesPeopleSearch() {
+  return hunterPeopleSearchEnabled() && apolloCampaignForTests == null;
+}
+
+function organizationsFromPeople(
+  people: readonly ApolloPersonHit[],
+  chosen: Map<string, { id: string; name: string; title: string }>,
+): ApolloOrganization[] {
+  const byDomain = new Map<string, ApolloPersonHit[]>();
+  for (const hit of people) {
+    const domain = normalizeDomain(hit.organization.domain);
+    if (!domain) continue;
+    const list = byDomain.get(domain) ?? [];
+    list.push(hit);
+    byDomain.set(domain, list);
+  }
+  const organizations: ApolloOrganization[] = [];
+  for (const [domain, hits] of byDomain) {
+    const person = preferPeopleLead(hits);
+    if (!person) continue;
+    chosen.set(domain, { id: person.id, name: person.name, title: person.title });
+    organizations.push(person.organization);
+  }
+  return organizations;
+}
+
+type ApolloSpendTally = {
+  peopleSearchCalls: number;
+  companySearchPages: number;
+  organizationEnrichments: number;
+  searchCredits: number;
+};
+
+let apolloSpendTally: ApolloSpendTally = {
+  peopleSearchCalls: 0,
+  companySearchPages: 0,
+  organizationEnrichments: 0,
+  searchCredits: 0,
+};
+
+function resetApolloSpendTally() {
+  apolloSpendTally = { peopleSearchCalls: 0, companySearchPages: 0, organizationEnrichments: 0, searchCredits: 0 };
+}
+
+function applyHeadcountGate(cards: HunterCard[]): HunterCard[] {
+  return cards.map((card) => {
+    if (!isStoredJudgment(card.buyerJudgment)) return card;
+    if (headcountCountsAsBuyer(card.buyerTitle, parseHeadcount(card.apolloHeadcount))) return card;
+    return {
+      ...card,
+      buyerJudgment: {
+        ...card.buyerJudgment,
+        buyer: false,
+        reason: "Headcount rule: this title is not the buyer at this company size.",
+      },
+    };
+  });
+}
+
+function weightQueuedBySize(state: CampaignState, queue: CampaignQueue, page: number): CampaignState {
+  const queued = state.queued.map((row) => ({ ...row, inputs: [...row.inputs] }));
+  const matching = queued
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => {
+      const rowQueue = row.queue ?? (row.region === "us" ? "us" : "canada");
+      return rowQueue === queue && row.page === page && row.status === "queued";
+    });
+  for (const item of matching) {
+    if (item.row.inputs.includes("Size weight")) continue;
+    const weight = sizeWeight(item.row.organization.employees);
+    item.row.score = Math.round(item.row.score * weight * 100) / 100;
+    item.row.inputs.push("Size weight");
+  }
+  const ordered = [...matching].sort((a, b) => b.row.score - a.row.score || a.row.domain.localeCompare(b.row.domain));
+  matching.forEach((item, index) => {
+    queued[item.index] = ordered[index]?.row ?? item.row;
+  });
+  return { ...state, queued };
 }
 
 let pageNoteForTests: ((page: string) => { text: string; sourceDate: string; kind: string } | null) | null = null;
@@ -2027,7 +2182,21 @@ async function prepareCampaignDrafts(
     apolloFailures[code] = (apolloFailures[code] ?? 0) + 1;
     if (!failureNotes.includes(failureNote)) failureNotes.push(failureNote);
   };
-  if (key && input.timeLeft() > 8_000) {
+  const peopleFirst = hunterUsesPeopleSearch();
+  const perPass = peopleFirst ? hunterPeoplePerPass() : CAMPAIGN_COMPANIES_PER_PASS;
+  const peopleByDomain = new Map<string, { id: string; name: string; title: string }>();
+  const noteBillableSearch = async (credits: number, kind: "company" | "people") => {
+    if (kind === "people") apolloSpendTally.peopleSearchCalls += 1;
+    else apolloSpendTally.companySearchPages += 1;
+    apolloSpendTally.searchCredits += Math.max(0, credits);
+    if (credits > 0 && redis.incrby) {
+      const cycleId = cycleBounds(input.today, hunterCycleResetDay()).start;
+      await redis.incrby(apolloCreditKey(input.today.slice(0, 7)), credits);
+      await redis.incrby(apolloCreditKey(input.today), credits);
+      await redis.incrby(apolloCycleCreditKey(cycleId), credits);
+    }
+  };
+  if (key && input.timeLeft() > 8_000 && !peopleFirst) {
     for (const regionName of ["canada", "us"] as const) {
       const sizeKey = regionName === "canada" ? "canadaSize" : "usSize";
       if (state[sizeKey] != null) continue;
@@ -2046,13 +2215,11 @@ async function prepareCampaignDrafts(
         continue;
       }
       state = { ...state, [sizeKey]: sized.totalEntries };
-      if (redis.incrby) {
-        await redis.incrby(apolloCreditKey(input.today.slice(0, 7)), sized.credits);
-        await redis.incrby(apolloCreditKey(input.today), sized.credits);
-      }
+      await noteBillableSearch(sized.credits, "company");
     }
     lines.push(`Canada list size ${state.canadaSize ?? "not sized"}. United States list size ${state.usSize ?? "not sized"}.`);
   }
+  if (peopleFirst) lines.push("People search. Region list size is not looked up.");
   const draw = searchDraw(state.drawCursor, state.split);
   const region = draw.region;
   const briefDerivation = await loadBriefDerivation(redis);
@@ -2062,35 +2229,45 @@ async function prepareCampaignDrafts(
   let pulledForTaken = false;
   const fillQueue = async (queue: CampaignQueue, ownQueue: boolean): Promise<string | null> => {
     const target = campaignQueueTarget(queue);
-    let collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
+    let collected = collectRegion(state, queue, input.known, perPass);
     state = collected.state;
     taken = collected.taken;
     let pulledThis = false;
     if (taken.length === 0 && needsAnotherPage(state, queue) && key && input.timeLeft() > 5_000) {
-      const searched = await searchCompanies({
-        country: queue === "us" ? "United States" : "Canada",
-        locations: target.locations,
-        industries: segment.industries,
-        employeeRanges: campaignEmployeeRanges(state.employeeRange),
-        page: state.nextPage[queue],
-        perPage: 100,
-        apiKey: key,
-        sleep: async () => {},
-        timeoutMs: Math.min(20_000, input.timeLeft()),
-      });
+      const searched = peopleFirst
+        ? await searchApolloPeople({
+            locations: target.locations,
+            page: state.nextPage[queue],
+            perPage: 100,
+            apiKey: key,
+            sleep: async () => {},
+            timeoutMs: Math.min(20_000, input.timeLeft()),
+          })
+        : await searchCompanies({
+            country: queue === "us" ? "United States" : "Canada",
+            locations: target.locations,
+            industries: segment.industries,
+            employeeRanges: campaignEmployeeRanges(state.employeeRange),
+            page: state.nextPage[queue],
+            perPage: 100,
+            apiKey: key,
+            sleep: async () => {},
+            timeoutMs: Math.min(20_000, input.timeLeft()),
+          });
       if ("failure" in searched) {
-        noteApolloFailure(searched.failure, "Apollo company search failed");
+        noteApolloFailure(searched.failure, peopleFirst ? "Apollo people search failed" : "Apollo company search failed");
         return searched.failure;
       }
-      const month = input.today.slice(0, 7);
-      if (redis.incrby) {
-        await redis.incrby(apolloCreditKey(month), searched.credits);
-        await redis.incrby(apolloCreditKey(input.today), searched.credits);
-      }
+      await noteBillableSearch(searched.credits, peopleFirst ? "people" : "company");
+      const organizations = peopleFirst
+        ? organizationsFromPeople("people" in searched ? searched.people : [], peopleByDomain)
+        : "organizations" in searched
+          ? searched.organizations
+          : [];
       const accepted = acceptPage(
         state,
         queue,
-        searched.organizations.map((org) => stampSearchIndustry(org, segment.industries)),
+        organizations.map((org) => stampSearchIndustry(org, segment.industries)),
         input.today,
         searched.totalPages,
       );
@@ -2099,7 +2276,9 @@ async function prepareCampaignDrafts(
       const dropNote = pageDropNote(accepted);
       console.info(JSON.stringify({ hunter: "campaign-page", region, queue, tier: target.tier, returned: accepted.returned, seen: accepted.seen, outOfRegion: accepted.outOfRegion, rerouted: accepted.rerouted, added: accepted.added }));
       lines.push(dropNote);
-      if (accepted.added > 0 && input.timeLeft() > 8_000) {
+      if (peopleFirst) {
+        state = weightQueuedBySize(state, queue, state.nextPage[queue] - 1);
+      } else if (accepted.added > 0 && input.timeLeft() > 8_000) {
         const top = [...state.queued].filter((row) => (row.queue ?? row.region) === queue && row.page === state.nextPage[queue] - 1).sort((a, b) => b.score - a.score).slice(0, 5);
         const titles: Record<string, string[]> = {};
         for (const row of top) {
@@ -2118,11 +2297,13 @@ async function prepareCampaignDrafts(
         // The scheduled queue keeps this sentence. A fall-through page must not: the run stops when the note contains "Apollo".
         if (ownQueue) lines.push(`${target.name} is out of Apollo results.`);
       } else if (accepted.exhausted && accepted.state.pagesPulled[queue] >= CAMPAIGN_PAGES_PER_REGION) lines.push(`${target.name} reached the weekly page cap of ${CAMPAIGN_PAGES_PER_REGION}.`);
-      collected = collectRegion(state, queue, input.known, CAMPAIGN_COMPANIES_PER_PASS);
+      collected = collectRegion(state, queue, input.known, perPass);
       state = collected.state;
       taken = collected.taken;
     } else if (taken.length === 0 && !key) {
-      const missingKey = "Apollo key is not set, so no company page was pulled.";
+      const missingKey = peopleFirst
+        ? "Apollo key is not set, so no people page was pulled."
+        : "Apollo key is not set, so no company page was pulled.";
       if (!lines.includes(missingKey)) lines.push(missingKey);
     } else if (taken.length === 0 && state.exhausted[queue]) {
       lines.push(`The signed list has no queued companies left in ${target.name}. Hunter keeps the signed segment and does not pick a new one.`);
@@ -2175,13 +2356,12 @@ async function prepareCampaignDrafts(
   }
   state = { ...state, drawCursor: state.drawCursor + 1, planNote: note };
   await saveCampaign(redis, holdFilingRows(state, pendingFile.map((row) => row.orgId)));
-  const monthCredits = Number(await redis.get<string | number>(apolloCreditKey(input.today.slice(0, 7)))) || 0;
   return {
-    drafts: draftsFromRanked(taken, input.today),
+    drafts: draftsFromRanked(taken, input.today, peopleByDomain, peopleFirst && pushWindowOpen(input.today, hunterCyclePushEnd())),
     query: lineageQueryForCampaign({ segmentId: segment.id, queue: drawnQueue }, briefDerivation),
     regionId: region,
     note,
-    alarm: creditAlarm(monthCredits),
+    alarm: "",
     pendingFile,
     source,
     emptyWhy,
@@ -2336,6 +2516,7 @@ export async function runHunterBatch(
   }
 
   const token = crypto.randomUUID();
+  resetApolloSpendTally();
   const passStages: HunterPassStage[] = [];
   let reachedVerification = false;
   const requeueTally = { count: 0 };
@@ -2639,7 +2820,8 @@ export async function runHunterBatch(
         actualDollars += usage.dollars;
       });
       const idsBeforeFile = new Set(companies.map((company) => company.id));
-      const filed = fileHunterCards(companies, judged, { today, dnc, pages });
+      const segmentMap = segmentMapFromRaw(await loadBriefDerivation(redis));
+      const filed = fileHunterCards(companies, applyHeadcountGate(judged), { today, dnc, pages, segmentMap });
       companies = filed.companies.map((company) => {
         const stamped = stampCard(company, limited, pages, today);
         return mxYes.has(company.domain) ? { ...stamped, emailMx: true } : stamped;
@@ -2676,8 +2858,9 @@ export async function runHunterBatch(
           companies,
           domains: companies.filter((company) => company.filedOn === today && !countryHoldReason(company)).map((company) => company.domain),
           today,
-          limit: 18,
+          limit: hunterUsesPeopleSearch() ? hunterRevealCapCeiling() : 18,
           timeLeft: () => runClock.clip(20_000),
+          peopleFirst: hunterUsesPeopleSearch(),
         });
     if (campaignFailureNotes.length > 0 || Object.keys(campaignFailures).length > 0) {
       apollo = {
@@ -2696,6 +2879,7 @@ export async function runHunterBatch(
     if (apollo.reveals > 0) {
       await redis.incrby(apolloCreditKey(month), apollo.reveals);
       await redis.incrby(apolloCreditKey(today), apollo.reveals);
+      await redis.incrby(apolloCycleCreditKey(cycleBounds(today, hunterCycleResetDay()).start), apollo.reveals);
     }
     actualDollars += apollo.buyerDollars;
     const contactReady = countContactReadyGain(loaded.book.companies, companies);
@@ -2720,7 +2904,51 @@ export async function runHunterBatch(
       if (value != null) previous.push(value);
     }
     const todaySoFar = (filedThroughHour(history, today, hour, (at) => edmontonClock(new Date(at))) ?? 0) + funnel.filed;
+    const cycleNow = cycleBounds(today, hunterCycleResetDay());
+    const cycleUsed = cycleCreditsUsed(Number(await redis.get<string | number>(apolloCycleCreditKey(cycleNow.start))) || 0, cycleNow.start);
+    const cycleAllowance = hunterCycleAllowance();
+    const revealCapNow = dailyRevealCap({
+      today,
+      peopleFirst: hunterUsesPeopleSearch(),
+      remaining: Math.max(0, cycleAllowance - cycleUsed),
+      steady: apolloCreditCap(),
+      ceiling: hunterRevealCapCeiling(),
+      pushEnd: hunterCyclePushEnd(),
+      resetDay: hunterCycleResetDay(),
+    });
+    const peopleSearchCalls = apolloSpendTally.peopleSearchCalls + apollo.searches;
+    const creditsThisRun = apolloCreditsForRun({
+      peopleSearchCalls,
+      companySearchPages: apolloSpendTally.companySearchPages,
+      organizationEnrichments: apolloSpendTally.organizationEnrichments,
+      reveals: apollo.reveals,
+    });
+    try {
+      console.info(
+        JSON.stringify({
+          hunter: "apollo-credit-check",
+          credits: creditsThisRun,
+          reveals: apollo.reveals,
+          peopleSearchCalls,
+          companySearchPages: apolloSpendTally.companySearchPages,
+          organizationEnrichments: apolloSpendTally.organizationEnrichments,
+        }),
+      );
+    } catch {
+      // A broken log must not stop the run.
+    }
     const alarms: string[] = [...priorAlarms, ...campaignAlarms];
+    alarms.push(
+      ...cycleCreditAlarms({
+        used: cycleUsed,
+        dailyCap: cycleHardStop(cycleUsed, cycleAllowance) ? 0 : revealCapNow,
+        daysLeft: cycleNow.daysLeft,
+        allowance: cycleAllowance,
+      }),
+    );
+    if (cycleHardStop(cycleUsed, cycleAllowance)) {
+      alarms.push(`Apollo cycle allowance of ${cycleAllowance} is reached. Reveals are stopped.`);
+    }
     const quietStop = stopReason !== "" && funnel.searched === 0;
     if (xaiFailed) alarms.push("xAI search failed.");
     if (apollo.failed) alarms.push("Apollo request failed.");
@@ -3079,6 +3307,30 @@ export function expiredUnreviewedAlarmCount(
   }).length;
 }
 
+async function cycleAlarmText(
+  redis: { get<T>(key: string): Promise<T | null> } | null,
+  today: string,
+) {
+  const allowance = hunterCycleAllowance();
+  const resetDay = hunterCycleResetDay();
+  const bounds = cycleBounds(today, resetDay);
+  const used = cycleCreditsUsed(redis ? Number(await redis.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0, bounds.start);
+  const cap = cycleHardStop(used, allowance)
+    ? 0
+    : dailyRevealCap({
+        today,
+        peopleFirst: hunterUsesPeopleSearch(),
+        remaining: Math.max(0, allowance - used),
+        steady: apolloCreditCap(),
+        ceiling: hunterRevealCapCeiling(),
+        pushEnd: hunterCyclePushEnd(),
+        resetDay,
+      });
+  const lines = cycleCreditAlarms({ used, dailyCap: cap, daysLeft: bounds.daysLeft, allowance });
+  if (cycleHardStop(used, allowance)) lines.push(`Apollo cycle allowance of ${allowance} is reached. Reveals are stopped.`);
+  return lines.join(" ");
+}
+
 export async function readHunterDesk(today = edmontonToday(), now = new Date()) {
   const redis = (await getRedisClient()) as HunterRedis | null;
   const state = redis ? parseHunterState(await redis.get<unknown>(HUNTER_KEY)) : freshHunterState();
@@ -3166,7 +3418,7 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
     },
     apolloCreditsMonth,
     apolloCreditsToday: Number(dailyRaw) || 0,
-    apolloCreditAlarm: creditAlarm(apolloCreditsMonth),
+    apolloCreditAlarm: await cycleAlarmText(redis, today),
     cocoWakeFailures,
     cocoWebhookReady: cocoWebhook.ready,
   };

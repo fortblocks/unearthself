@@ -19,7 +19,6 @@ import {
   companyBuyerBlock,
   CAMPAIGN_STATE_VERSION,
   companySource,
-  creditAlarm,
   freshCampaign,
   keywordSignalsOnPage,
   loadCampaignState,
@@ -249,12 +248,6 @@ test("buyer titles raise only the companies that have one, and weights wait for 
   const raised = nextWeights(STARTING_WEIGHTS, rows);
   assert.equal(raised.weights.funding, STARTING_WEIGHTS.funding + 5);
   assert.match(raised.note, /without a separate sign-off/);
-});
-
-test("the credit alarm names the published allowance and does not invent a stop", () => {
-  assert.equal(creditAlarm(10), "");
-  assert.match(creditAlarm(2000), /not verified/);
-  assert.match(creditAlarm(2000), /2500/);
 });
 
 test("an apollo-backed company keeps its place and its apollo signal when the page does not repeat them", () => {

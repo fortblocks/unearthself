@@ -1,0 +1,374 @@
+/**
+ * People-first Apollo search, the daily reveal cap, and the 19th billing cycle.
+ * People search is not billed. A reveal is billed, and only after the buyer judge passes.
+ * Phone numbers are never requested. This file does not enable email waterfall.
+ */
+
+import { companyCountry } from "../data/hunter-profile.ts";
+import {
+  HUNTER_CYCLE_ALLOWANCE_DEFAULT,
+  HUNTER_CYCLE_PUSH_END_DEFAULT,
+  HUNTER_CYCLE_RESET_DAY_DEFAULT,
+  HUNTER_DAILY_REVEAL_CAP_DEFAULT,
+  HUNTER_REVEAL_CAP_CEILING_DEFAULT,
+  HUNTER_SEGMENT_BOOST_POINTS,
+  HUNTER_SEGMENT_BOOSTERS,
+  HUNTER_SEGMENT_ORDER,
+  HUNTER_SIZE_WEIGHTS,
+  type HunterSizeWeightBand,
+} from "./hunter-config.ts";
+
+/** Credits Apollo charges for a call this code can make. People search is zero. */
+export const APOLLO_CALL_CREDITS = {
+  peopleSearch: 0,
+  companySearchPage: 1,
+  organizationEnrichment: 1,
+  reveal: 1,
+} as const;
+
+export function apolloCycleCreditKey(cycleId: string) {
+  return `unearth:hunter:apollo-credits:v1:cycle:${cycleId}`;
+}
+
+/**
+ * Credits already used in a cycle before the cycle counter existed.
+ * Added when used and remaining are computed. Not written to KV.
+ * 2026-11-19 is Hunter's 8 Dec figure: about 1,910 left of 2,500. Confirm before merge.
+ * The per-day credit keys cannot supply this. Their writer landed on 20 Nov, and the
+ * November month key still includes 1–18 Nov from the previous cycle.
+ */
+export const HUNTER_CYCLE_OPENING_USAGE: Readonly<Record<string, number>> = {
+  "2026-11-19": 590,
+};
+
+export function cycleOpeningUsage(cycleStart: string) {
+  const opening = HUNTER_CYCLE_OPENING_USAGE[cycleStart];
+  if (typeof opening !== "number" || !Number.isFinite(opening) || opening <= 0) return 0;
+  return Math.floor(opening);
+}
+
+/** Counter value plus the known opening for that cycle. A later cycle with no entry stays at the counter. */
+export function cycleCreditsUsed(stored: number, cycleStart: string) {
+  const counted = Number.isFinite(stored) && stored > 0 ? Math.floor(stored) : 0;
+  return counted + cycleOpeningUsage(cycleStart);
+}
+
+/**
+ * Steady daily reveal cap. The default is 80. An env value can only lower it.
+ * hunterCap is HUNTER_DAILY_REVEAL_CAP when set. apolloCap is APOLLO_DAILY_CREDIT_CAP when set.
+ */
+export function steadyRevealCap(hunterCap: number, apolloCap: number | null) {
+  const hunter = Number.isFinite(hunterCap) ? Math.max(0, Math.floor(hunterCap)) : HUNTER_DAILY_REVEAL_CAP_DEFAULT;
+  const base = Math.min(hunter, HUNTER_DAILY_REVEAL_CAP_DEFAULT);
+  if (apolloCap == null || !Number.isFinite(apolloCap)) return base;
+  return Math.min(base, Math.max(0, Math.floor(apolloCap)));
+}
+
+export function apolloCreditsForRun(input: {
+  peopleSearchCalls: number;
+  companySearchPages: number;
+  organizationEnrichments: number;
+  reveals: number;
+}) {
+  return (
+    nonNegative(input.peopleSearchCalls) * APOLLO_CALL_CREDITS.peopleSearch +
+    nonNegative(input.companySearchPages) * APOLLO_CALL_CREDITS.companySearchPage +
+    nonNegative(input.organizationEnrichments) * APOLLO_CALL_CREDITS.organizationEnrichment +
+    nonNegative(input.reveals) * APOLLO_CALL_CREDITS.reveal
+  );
+}
+
+function nonNegative(value: number) {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.floor(value);
+}
+
+function utcDate(year: number, monthIndex: number, day: number) {
+  return new Date(Date.UTC(year, monthIndex, day)).toISOString().slice(0, 10);
+}
+
+/** The cycle that contains today. It starts on the reset day and the next reset is resetOn. daysLeft counts today and stops the day before resetOn. */
+export function cycleBounds(today: string, resetDay = HUNTER_CYCLE_RESET_DAY_DEFAULT) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) {
+    return { id: today, start: today, resetOn: today, daysLeft: 1 };
+  }
+  const year = Number(today.slice(0, 4));
+  const monthIndex = Number(today.slice(5, 7)) - 1;
+  const day = Number(today.slice(8, 10));
+  const start = day >= resetDay ? utcDate(year, monthIndex, resetDay) : utcDate(year, monthIndex - 1, resetDay);
+  const resetOn = day >= resetDay ? utcDate(year, monthIndex + 1, resetDay) : utcDate(year, monthIndex, resetDay);
+  const daysLeft = Math.round((Date.parse(`${resetOn}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+  return { id: start, start, resetOn, daysLeft: Math.max(0, daysLeft) };
+}
+
+export function pushWindowOpen(today: string, pushEnd = HUNTER_CYCLE_PUSH_END_DEFAULT) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(today) && today < pushEnd;
+}
+
+/**
+ * Reveals allowed today.
+ * People-first search, before the push end: floor(remaining / days left), ceiling 190, never above the balance.
+ * From the push end, and on the company search, the steady cap. Still never above the balance.
+ */
+export function dailyRevealCap(input: {
+  today: string;
+  peopleFirst: boolean;
+  remaining: number;
+  steady?: number;
+  ceiling?: number;
+  pushEnd?: string;
+  resetDay?: number;
+}) {
+  const steady = input.steady ?? HUNTER_DAILY_REVEAL_CAP_DEFAULT;
+  const ceiling = input.ceiling ?? HUNTER_REVEAL_CAP_CEILING_DEFAULT;
+  const remaining = Math.max(0, Math.floor(input.remaining));
+  const pushEnd = input.pushEnd ?? HUNTER_CYCLE_PUSH_END_DEFAULT;
+  if (!input.peopleFirst || !pushWindowOpen(input.today, pushEnd)) {
+    return Math.min(steady, remaining);
+  }
+  const daysLeft = cycleBounds(input.today, input.resetDay ?? HUNTER_CYCLE_RESET_DAY_DEFAULT).daysLeft;
+  if (daysLeft < 1) return Math.min(steady, remaining);
+  const paced = Math.floor(remaining / daysLeft);
+  return Math.max(0, Math.min(ceiling, paced, remaining));
+}
+
+export function projectionOverAllowance(used: number, dailyCap: number, daysLeft: number, allowance: number) {
+  return used + dailyCap * daysLeft > allowance;
+}
+
+export function floorReached(used: number, dailyCap: number, allowance: number) {
+  return allowance - used <= 5 * dailyCap;
+}
+
+/** Block reveals once every credit this code can see has used the allowance. */
+export function cycleHardStop(used: number, allowance = HUNTER_CYCLE_ALLOWANCE_DEFAULT) {
+  return used >= allowance;
+}
+
+export function cycleCreditAlarms(input: { used: number; dailyCap: number; daysLeft: number; allowance: number }) {
+  const alarms: string[] = [];
+  if (projectionOverAllowance(input.used, input.dailyCap, input.daysLeft, input.allowance)) {
+    alarms.push(
+      `Apollo cycle projection exceeds the allowance of ${input.allowance}. Used ${input.used}, daily cap ${input.dailyCap}, ${input.daysLeft} days left in the cycle.`,
+    );
+  }
+  if (floorReached(input.used, input.dailyCap, input.allowance)) {
+    const left = input.allowance - input.used;
+    alarms.push(`Apollo credits left are ${left}, at or under 5 times the daily cap of ${input.dailyCap}.`);
+  }
+  return alarms;
+}
+
+export function cycleCreditAlarmText(input: { used: number; dailyCap: number; daysLeft: number; allowance: number }) {
+  return cycleCreditAlarms(input).join(" ");
+}
+
+export function parseHeadcount(value: string | number | null | undefined): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.floor(value);
+  const text = String(value ?? "").trim().replace(/,/g, "");
+  if (!text || text === "unknown") return null;
+  if (!/^\d+$/.test(text)) return null;
+  const n = Number(text);
+  return n > 0 ? n : null;
+}
+
+export function sizeWeightBand(employees: number | null): HunterSizeWeightBand {
+  if (employees == null || !Number.isFinite(employees) || employees < 1) return "unknown";
+  if (employees <= 10) return "1-10";
+  if (employees <= 50) return "11-50";
+  if (employees <= 200) return "51-200";
+  if (employees <= 500) return "201-500";
+  return "501+";
+}
+
+export function sizeWeight(employees: number | null, weights: Record<HunterSizeWeightBand, number> = HUNTER_SIZE_WEIGHTS) {
+  return weights[sizeWeightBand(employees)];
+}
+
+export type TitleClass = "people" | "learning" | "events" | "operations-chief" | "founder" | "ceo" | "owner" | "coo" | "other";
+
+function normTitle(title: string) {
+  return title
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function titleClass(title: string): TitleClass {
+  const hay = normTitle(title);
+  if (!hay) return "other";
+  if (/\b(assistant|ea)\b/.test(hay) && (/\bceo\b/.test(hay) || hay.includes("chief executive"))) return "other";
+  if (hay.includes("chief of staff")) return "operations-chief";
+  if (
+    /chief people|chief human|\bchro\b|people officer|head of people|vp of people|vp people|vice president of people|people lead|director of people|head of hr|hr director|human resources director|people and culture/.test(
+      hay,
+    )
+  ) {
+    return "people";
+  }
+  if (/learning and development|l and d|head of learning|learning lead/.test(hay)) return "learning";
+  if (/head of events|events manager|events lead|director of events/.test(hay)) return "events";
+  if (/\bcoo\b|chief operating/.test(hay)) return "coo";
+  if (/\bceo\b|chief executive/.test(hay)) return "ceo";
+  if (/founder|co founder/.test(hay)) return "founder";
+  if (/\bowner\b|proprietor/.test(hay)) return "owner";
+  if (/\bpeople\b|\bhr\b|human resources|\btalent\b/.test(hay)) return "people";
+  if (/\bevents\b/.test(hay)) return "events";
+  if (/learning/.test(hay) && /head|director|lead|manager|chief/.test(hay)) return "learning";
+  return "other";
+}
+
+const EXECUTIVE: ReadonlySet<TitleClass> = new Set(["founder", "ceo", "owner", "coo"]);
+const TEAM_LEAD: ReadonlySet<TitleClass> = new Set(["people", "learning", "events"]);
+
+/**
+ * Up to 200 staff, a founder, CEO, owner, or COO can be a buyer.
+ * 201 to 500: only a people chief or an operations chief (chief of staff).
+ * Above 500: a people, learning, or events lead. A founder or CEO does not count.
+ * Unknown headcount does not get the small-company executive exception.
+ * Any other title is left to the model at 200 or fewer, and does not count above that.
+ */
+export function headcountCountsAsBuyer(title: string, employees: number | null) {
+  const kind = titleClass(title);
+  if (employees == null) {
+    if (EXECUTIVE.has(kind) || kind === "operations-chief") return false;
+    return true;
+  }
+  if (employees <= 200) return true;
+  if (employees <= 500) return kind === "people" || kind === "operations-chief";
+  return TEAM_LEAD.has(kind);
+}
+
+/** People lead first when a company has more than one named person. */
+export function preferPeopleLead<T extends { title: string }>(people: readonly T[]): T | null {
+  if (people.length === 0) return null;
+  const rank = (title: string) => {
+    const kind = titleClass(title);
+    if (kind === "people") return 0;
+    if (kind === "learning") return 1;
+    if (kind === "events") return 2;
+    if (kind === "operations-chief") return 3;
+    if (EXECUTIVE.has(kind)) return 4;
+    return 5;
+  };
+  return [...people].sort((a, b) => rank(a.title) - rank(b.title) || a.title.localeCompare(b.title))[0] ?? null;
+}
+
+export type SegmentMap = { order: string[]; boosters: string[] };
+
+export function defaultSegmentMap(): SegmentMap {
+  return { order: [...HUNTER_SEGMENT_ORDER], boosters: [...HUNTER_SEGMENT_BOOSTERS] };
+}
+
+function slug(value: unknown) {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
+  if (id.length < 1 || id.length > 40) return null;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) ? id : null;
+}
+
+function slugList(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const item of value) {
+    const id = slug(item);
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** The brief-derivation value. A missing order keeps the code default. This does not write. */
+export function segmentMapFromRaw(raw: unknown): SegmentMap {
+  const base = defaultSegmentMap();
+  try {
+    let value = raw;
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (!text) return base;
+      value = JSON.parse(text);
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return base;
+    const row = value as Record<string, unknown>;
+    const order = slugList(Array.isArray(row.order) ? row.order : row.segments);
+    if (order.length === 0) return base;
+    const boosters = Array.isArray(row.boosters) ? slugList(row.boosters) : base.boosters;
+    return { order, boosters };
+  } catch {
+    return base;
+  }
+}
+
+export type SegmentTags = {
+  segment: string;
+  titleClass: string;
+  sizeBand: string;
+  country: string;
+  fitBand: string;
+};
+
+function signalSet(ids: readonly string[] | undefined) {
+  return new Set((ids ?? []).map((id) => id.trim()).filter(Boolean));
+}
+
+function segmentMatches(
+  id: string,
+  input: { place?: string; city?: string; industry?: string; keywords?: readonly string[]; signalIds?: readonly string[] },
+) {
+  const signals = signalSet(input.signalIds);
+  const text = `${input.place ?? ""} ${input.city ?? ""} ${input.industry ?? ""} ${(input.keywords ?? []).join(" ")}`.toLowerCase();
+  if (id === "ab-drive") return /alberta|edmonton|calgary|red deer/.test(text);
+  if (id === "tech") return signals.has("big-tech") || /tech|software|information technology/.test(text);
+  if (id === "growth") return signals.has("growth") || signals.has("funding") || /funding|series [abc]/.test(text);
+  if (id === "distributed") return signals.has("distributed") || /distributed|remote team/.test(text);
+  if (id === "energy") return /energy|oil|gas/.test(`${input.industry ?? ""} ${(input.keywords ?? []).join(" ")}`.toLowerCase());
+  if (id === "purpose") return signals.has("purpose") || /b corp|sustainab|purpose/.test(text);
+  if (id === "outdoor") return signals.has("outdoor") || /outdoor|adventure/.test(text);
+  return signals.has(id);
+}
+
+export function segmentTagsFor(
+  input: {
+    place?: string;
+    city?: string;
+    industry?: string;
+    keywords?: readonly string[];
+    signalIds?: readonly string[];
+    title?: string;
+    employees?: number | null;
+    headcount?: string | number | null;
+    fitBand?: string;
+  },
+  map: SegmentMap = defaultSegmentMap(),
+): { tags: SegmentTags; boosterPoints: number } {
+  let segment = "unassigned";
+  for (const id of map.order) {
+    if (segmentMatches(id, input)) {
+      segment = id;
+      break;
+    }
+  }
+  const employees = input.employees === undefined ? parseHeadcount(input.headcount) : input.employees;
+  const named = companyCountry({ place: [input.place, input.city].filter(Boolean).join(", ") });
+  const country = named === "Canada" || named === "United States" ? named : named === "unknown" ? "" : "other";
+  const fit = input.fitBand === "strong" || input.fitBand === "maybe" || input.fitBand === "weak" ? input.fitBand : "";
+  let boosterPoints = 0;
+  for (const id of map.boosters) {
+    if (segmentMatches(id, input)) boosterPoints += HUNTER_SEGMENT_BOOST_POINTS;
+  }
+  return {
+    tags: {
+      segment,
+      titleClass: titleClass(input.title ?? ""),
+      sizeBand: sizeWeightBand(employees),
+      country,
+      fitBand: fit,
+    },
+    boosterPoints,
+  };
+}
+
+export function isHeldReview(review: string | null | undefined) {
+  return review === "held";
+}

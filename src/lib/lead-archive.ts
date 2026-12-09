@@ -91,6 +91,7 @@ export function archiveEligible(
 ) {
   if (cocoDraftBlocksBacklog(company)) return false;
   if (liveDraftBlocksArchive(record)) return false;
+  if (company.review === "held") return false;
   if ((company.review ?? "unreviewed") !== "unreviewed") return false;
   if (pipelineBlocksArchive(company)) return false;
   const filed = cardFiledOn(company);

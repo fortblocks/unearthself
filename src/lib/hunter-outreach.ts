@@ -2100,7 +2100,7 @@ export async function handleCardRead(url: URL) {
       const passed: CocoCard[] = [];
       for (const company of loaded.book.companies) {
         if (!hasUsableEmail(company)) continue;
-        if (company.review === "skipped" || company.review === "expired-unreviewed") {
+        if (company.review === "skipped" || company.review === "expired-unreviewed" || company.review === "held") {
           skipped.review += 1;
           continue;
         }
