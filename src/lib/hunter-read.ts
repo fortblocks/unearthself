@@ -21,6 +21,7 @@ import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } 
 import { briefSegmentFromQuery, briefSegmentLabel, loadHunterState } from "./leads-hunter.ts";
 import { countExpiredBook } from "./expired-book.ts";
 import { isHeldReview } from "./hunter-people.ts";
+import { parseOutcomeMonth, readLeadOutcomes } from "./lead-outcomes.ts";
 import { isTestCard } from "./test-card.ts";
 
 export { briefSegmentFromQuery };
@@ -130,12 +131,20 @@ export async function handleHunterRead(request: Request) {
     url = null;
   }
   const view = url?.searchParams.get("view")?.trim() ?? "";
-  if (!view || view === "snapshot" || view === "weekly") {
+  if (!view || view === "snapshot" || view === "weekly" || view === "outcomes") {
     const token = process.env.HUNTER_READ_TOKEN ?? "";
     if (!hunterReadAuthorized(request.headers.get("authorization"), token)) {
       return Response.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
     }
     try {
+      if (view === "outcomes") {
+        const parsed = parseOutcomeMonth(url?.searchParams.get("month") ?? null);
+        if ("error" in parsed) throw new HunterReadParamError("month");
+        return Response.json(
+          { month: parsed.month, outcomes: await readLeadOutcomes(parsed.month) },
+          { status: 200, headers: NO_STORE },
+        );
+      }
       if (view === "weekly") {
         return Response.json(await readHunterWeekly(), { status: 200, headers: NO_STORE });
       }
