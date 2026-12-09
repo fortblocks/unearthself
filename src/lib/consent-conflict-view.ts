@@ -15,13 +15,24 @@ import {
 } from "./consent-conflict.ts";
 import type { Company, ConsentPendingReview } from "./lead-score.ts";
 
-/** Heading on a conflict Hunter opened. Archer's heading stays "Archer finding". */
+/** Heading on a US state conflict Hunter opened. Archer's heading stays "Archer finding". */
 export const HUNTER_CONFLICT_HEADING = "Apollo company data (Hunter, bot)";
-/** Column heading in that conflict's comparison. */
+/** Heading on a Canadian email-source conflict Hunter opened. */
+export const HUNTER_PERSON_CONFLICT_HEADING = "Apollo data (Hunter, bot)";
+/** Column heading in a US state conflict's comparison. */
 export const HUNTER_CONFLICT_COLUMN = "Apollo company data";
-/** The blocked-send sentence when every open conflict on the card is Hunter's. */
+/** Column heading in a Canadian email-source conflict's comparison. */
+export const HUNTER_PERSON_CONFLICT_COLUMN = "Apollo data";
+/** The blocked-send sentence for a US state conflict Hunter opened. */
 export const HUNTER_CONFLICT_INTRO =
   "Sending is blocked because the human record and the Apollo company data disagree. Compare the rows, choose a resolution, and enter a reason.";
+/** The blocked-send sentence for a Canadian email-source conflict Hunter opened. */
+export const HUNTER_PERSON_CONFLICT_INTRO =
+  "Sending is blocked because the human record and the Apollo data disagree. Compare the rows, choose a resolution, and enter a reason.";
+/** Shown when a US state conflict's pending row is missing. */
+export const HUNTER_CONFLICT_MISSING = "The Apollo company data is not on this card.";
+/** Shown when a Canadian email-source conflict's pending row is missing. */
+export const HUNTER_PERSON_CONFLICT_MISSING = "The Apollo data is not on this card.";
 /** Who recorded a Hunter conflict. */
 export const HUNTER_CONFLICT_RECORDED_BY = "Hunter (bot)";
 /** Label for the Apollo org id and pull date. */
@@ -97,6 +108,32 @@ function hunterConflict(conflict: ConsentConflict) {
   return conflict.findingId.startsWith("hunter:");
 }
 
+/** A Canadian email-source conflict. Its source is an Apollo person record, not the company. */
+function hunterEmailConflict(conflict: ConsentConflict, company: Company) {
+  return (
+    conflict.fields.includes("emailSource") ||
+    conflict.finding?.country === "Canada" ||
+    company.consent?.country === "Canada"
+  );
+}
+
+function hunterHeading(conflict: ConsentConflict, company: Company) {
+  if (!hunterConflict(conflict)) return "Archer finding";
+  return hunterEmailConflict(conflict, company) ? HUNTER_PERSON_CONFLICT_HEADING : HUNTER_CONFLICT_HEADING;
+}
+
+function hunterColumn(conflict: ConsentConflict, company: Company) {
+  return hunterEmailConflict(conflict, company) ? HUNTER_PERSON_CONFLICT_COLUMN : HUNTER_CONFLICT_COLUMN;
+}
+
+function hunterIntro(conflict: ConsentConflict, company: Company) {
+  return hunterEmailConflict(conflict, company) ? HUNTER_PERSON_CONFLICT_INTRO : HUNTER_CONFLICT_INTRO;
+}
+
+function hunterMissing(conflict: ConsentConflict, company: Company) {
+  return hunterEmailConflict(conflict, company) ? HUNTER_PERSON_CONFLICT_MISSING : HUNTER_CONFLICT_MISSING;
+}
+
 function apolloSource(finding: ConsentPendingReview) {
   return [finding.apolloId?.trim() ?? "", formatConsentPulledDate(finding.pulledOn ?? "")].filter(Boolean).join(", ");
 }
@@ -104,9 +141,7 @@ function apolloSource(finding: ConsentPendingReview) {
 function FindingRows({ conflict, company }: { conflict: ConsentConflict; company: Company }) {
   const finding = findingForConflict(company.consentPendingReview, conflict);
   if (!finding) {
-    const missing = hunterConflict(conflict)
-      ? "The Apollo company data is not on this card."
-      : "The Archer finding is not on this card.";
+    const missing = hunterConflict(conflict) ? hunterMissing(conflict, company) : "The Archer finding is not on this card.";
     return createElement("p", { className: "text-sm text-coal" }, missing);
   }
   const rows: Array<[string, string]> = hunterConflict(conflict)
@@ -181,7 +216,7 @@ function comparisonTable(company: Company, conflict: ConsentConflict) {
         createElement(
           "th",
           { className: "border border-shale px-2 py-1 text-left" },
-          hunterConflict(conflict) ? HUNTER_CONFLICT_COLUMN : "Archer finding",
+          hunterConflict(conflict) ? hunterColumn(conflict, company) : "Archer finding",
         ),
       ),
     ),
@@ -366,7 +401,7 @@ function ConflictCard({
       createElement(
         "p",
         { className: "text-xs tracking-widest text-[#7A5B2B] uppercase" },
-        hunterConflict(conflict) ? HUNTER_CONFLICT_HEADING : "Archer finding",
+        hunterHeading(conflict, company),
       ),
       createElement(FindingRows, { conflict, company }),
     ),
@@ -406,7 +441,7 @@ export function ConsentConflictPanel({
   const intros: string[] = [];
   for (const conflict of conflicts) {
     const line = hunterConflict(conflict)
-      ? HUNTER_CONFLICT_INTRO
+      ? hunterIntro(conflict, company)
       : "Sending is blocked because the human record and the Archer finding disagree. Compare the rows, choose a resolution, and enter a reason.";
     if (!intros.includes(line)) intros.push(line);
   }
