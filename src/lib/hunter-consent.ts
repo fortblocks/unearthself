@@ -30,7 +30,7 @@ import {
   parseBook,
   releaseBookLock,
 } from "./leads-book.ts";
-import type { CanadaConsent, Company, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
+import type { CanadaConsent, Company, ConsentEvidence, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
 
 export const APOLLO_ONLY_FLAG = "Apollo only";
 /** Appended when a Hunter-only email stamp is cleared because the mailbox is gone. */
@@ -158,6 +158,15 @@ function protectedOwner(consent: LeadConsent | undefined, owner: string) {
   return owner !== "" && owner !== HUNTER_CONSENT_WRITER;
 }
 
+/** Hunter evidence is the Apollo id already stored by the filing, plus the pull date when it is a calendar date. */
+function hunterEvidence(apolloId: string, pulledOn: string): ConsentEvidence | null {
+  const id = apolloId.trim();
+  if (!id || id.length > 80 || /\s/.test(id) || id.includes("@") || id.includes("/")) return null;
+  const evidence: ConsentEvidence = { apolloId: id };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pulledOn)) evidence.pulledOn = pulledOn;
+  return evidence;
+}
+
 /**
  * US state from the organization fields already stored on the card.
  * No person row, place text, raw address, or company site is read here.
@@ -190,6 +199,11 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
     );
   }
   const pulledOn = company.apolloPulledOn || "";
+  const proof = hunterEvidence(company.apolloOrgId, pulledOn);
+  if (!proof) {
+    logUnusableApolloId(company, "unusable-apollo-id");
+    return company;
+  }
   const proposed: UnitedStatesConsent = {
     country: "United States",
     state,
@@ -197,6 +211,7 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
     apolloId: company.apolloOrgId,
     ...(pulledOn ? { pulledOn } : {}),
     wrote: ["state"],
+    evidence: { state: proof },
   };
   const recordedAt = nextRecordedAt(next.consent?.recordedAt, nowIso);
   return { ...next, consent: stampConsentRecord(proposed, next.consent, recordedAt, HUNTER_CONSENT_WRITER) };
@@ -231,6 +246,15 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     );
   }
   const flagged = withFlag(company, APOLLO_ONLY_FLAG);
+  if (!personId) {
+    logUnusableApolloId(company, "no-apollo-id");
+    return flagged;
+  }
+  const proof = hunterEvidence(personId, pulledOn);
+  if (!proof) {
+    logUnusableApolloId(company, "unusable-apollo-id");
+    return flagged;
+  }
   const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
   const proposed: CanadaConsent = {
     country: "Canada",
@@ -238,9 +262,11 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     ...(previous?.checkedOn ? { checkedOn: previous.checkedOn } : {}),
     ...(previous?.noUnsolicitedStatement ? { noUnsolicitedStatement: previous.noUnsolicitedStatement } : {}),
     ...(previous?.roleFit ? { roleFit: previous.roleFit } : {}),
-    ...(personId ? { source: personId, apolloId: personId } : {}),
+    source: personId,
+    apolloId: personId,
     ...(pulledOn ? { pulledOn } : {}),
     wrote: ["emailSource"],
+    evidence: { emailSource: proof },
   };
   const recordedAt = nextRecordedAt(previous?.recordedAt, nowIso);
   return { ...flagged, consent: stampConsentRecord(proposed, previous, recordedAt, HUNTER_CONSENT_WRITER) };
@@ -273,6 +299,11 @@ export type HunterConsentCommit = { companies: Company[] | null; skippedStamps: 
 
 function skippedStampLog(cardIds: readonly string[], reason: string) {
   console.error(JSON.stringify({ consent: "hunter-stamp-skipped", skipped: cardIds.length, cardIds, reason }));
+}
+
+/** A filing with no usable Apollo id writes no stamp. The log names the card, not the id or the email. */
+function logUnusableApolloId(company: Company, reason: "no-apollo-id" | "unusable-apollo-id") {
+  console.error(JSON.stringify({ consent: "hunter-stamp-skipped", cardId: company.id, reason }));
 }
 
 /** One fence write, then one more while the same lock is still held. */

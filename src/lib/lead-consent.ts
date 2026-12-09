@@ -17,7 +17,15 @@
  */
 
 import { companyCountry, type PhaseOneCountry } from "../data/hunter-profile.ts";
-import { edmontonToday, type CanadaConsent, type LeadConsent, type UnitedStatesConsent } from "./lead-score.ts";
+import {
+  edmontonToday,
+  type CanadaConsent,
+  type ConsentEvidence,
+  type ConsentEvidenceMap,
+  type ConsentFieldName,
+  type LeadConsent,
+  type UnitedStatesConsent,
+} from "./lead-score.ts";
 
 export const CONSENT_UNKNOWN_COUNTRY = "The card's country is unknown.";
 export const CONSENT_OUTSIDE_COUNTRY = "This card is outside Canada and the United States.";
@@ -191,6 +199,15 @@ export type ConsentDeskLine = {
   chipText?: string;
   /** Muted detail under the line. Not a chip. */
   detail?: string;
+  /** Set when `detail` is Hunter's Apollo id and pull date. */
+  evidenceKind?: "apollo";
+  /** Visible only. Set when this line's send snapshot evidence is `none`. It does not refuse a send. */
+  evidenceNote?: string;
+  /**
+   * Archer evidence. The label is the page name, never the bare URL.
+   * `before` and `after` sit around the link, for example "Checked " and " on 4 Dec 2026".
+   */
+  detailLink?: { href: string; label: string; before: string; after: string };
 };
 
 export type ConsentDesk = {
@@ -294,34 +311,48 @@ function canadaLines(consent: LeadConsent | null | undefined): ConsentDeskLine[]
   const statement = record ? yesNo(record.noUnsolicitedStatement) : "";
   const role = record ? roleFitLine(record.roleFit) : "";
   return [
-    sourceLine(source),
-    date
-      ? { label: "checkedOn", text: `Date checked: ${date}`, missing: false }
-      : missingLine("checkedOn", "date checked"),
-    statement
-      ? { label: "noUnsolicitedStatement", text: `No unsolicited statement: ${statement}`, missing: false }
-      : missingLine("noUnsolicitedStatement", "no unsolicited statement"),
-    role ? { label: "roleFit", text: `Role fit: ${role}`, missing: false } : missingLine("roleFit", "role fit"),
+    withFieldEvidence(sourceLine(source), record, "emailSource"),
+    withFieldEvidence(
+      date ? { label: "checkedOn", text: `Date checked: ${date}`, missing: false } : missingLine("checkedOn", "date checked"),
+      record,
+      "checkedOn",
+    ),
+    withFieldEvidence(
+      statement
+        ? { label: "noUnsolicitedStatement", text: `No unsolicited statement: ${statement}`, missing: false }
+        : missingLine("noUnsolicitedStatement", "no unsolicited statement"),
+      record,
+      "noUnsolicitedStatement",
+    ),
+    withFieldEvidence(
+      role ? { label: "roleFit", text: `Role fit: ${role}`, missing: false } : missingLine("roleFit", "role fit"),
+      record,
+      "roleFit",
+    ),
   ];
 }
 
 function unitedStatesLine(consent: LeadConsent | null | undefined, flags: readonly string[]): ConsentDeskLine {
   const state = consent?.country === "United States" ? canonicalUsState(consent.state) : "";
   if (!state) {
-    if (flags.includes(APOLLO_STATE_UNKNOWN)) {
-      return { label: "state", text: "Missing: state", missing: true, chip: "warn", chipText: APOLLO_STATE_UNKNOWN };
-    }
-    return missingLine("state", "state");
+    const missing = flags.includes(APOLLO_STATE_UNKNOWN)
+      ? { label: "state", text: "Missing: state", missing: true, chip: "warn" as const, chipText: APOLLO_STATE_UNKNOWN }
+      : missingLine("state", "state");
+    return missing;
   }
   if (consent?.country === "United States" && consent.writer === HUNTER_CONSENT_WRITER) {
-    return {
-      label: "state",
-      text: hunterApolloStateLine(state, consent.apolloId || consent.source || "", consent.pulledOn ?? ""),
-      missing: false,
-      detail: HUNTER_BOT_LINE,
-    };
+    return markUnrecorded(
+      {
+        label: "state",
+        text: hunterApolloStateLine(state, consent.apolloId || consent.source || "", consent.pulledOn ?? ""),
+        missing: false,
+        detail: HUNTER_BOT_LINE,
+      },
+      consent,
+      "state",
+    );
   }
-  return { label: "state", text: `State: ${state}`, missing: false };
+  return withFieldEvidence({ label: "state", text: `State: ${state}`, missing: false }, consent, "state");
 }
 
 /** What the lead card shows above Send. */
@@ -373,6 +404,8 @@ export const CONSENT_HOLD_INCOMPLETE = "Sending is on hold until the consent rul
 export const CONSENT_HOLD_NONE = "No consent record yet.";
 export const CONSENT_FROM_LINE = "From chris@badlandsbootcamp.com";
 export const CONSENT_NOT_SENT = "Not sent";
+/** Desk label when a line's send snapshot evidence is `none`. Visible only. It does not refuse a send. */
+export const EVIDENCE_NOT_RECORDED = "Evidence not recorded";
 export const SEND_ALL_HELD_LABEL = "Sending held";
 export const SEND_ALL_HELD_HELPER = CONSENT_HOLD_INCOMPLETE;
 
@@ -447,6 +480,226 @@ export function consentFieldOwner(consent: LeadConsent | undefined, field: strin
     if (stampWrote(entry, field)) owner = entry.writer ?? "";
   }
   return owner;
+}
+
+const CONSENT_FIELDS: ConsentFieldName[] = ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit", "state"];
+
+function isConsentField(value: string): value is ConsentFieldName {
+  return (CONSENT_FIELDS as readonly string[]).includes(value);
+}
+
+type FieldStamp = {
+  writer: string;
+  recordedAt: string;
+  evidence?: ConsentEvidence;
+};
+
+/**
+ * Writer, time, and evidence for one legal field.
+ * History is oldest first, then the current stamp. A stamp with `wrote` owns only those fields.
+ */
+export function consentFieldStamp(consent: LeadConsent | undefined, field: string): FieldStamp | null {
+  if (!consent) return null;
+  const entries = [...(consent.history ?? []), consent];
+  let found: FieldStamp | null = null;
+  for (const entry of entries) {
+    if (!stampWrote(entry, field)) continue;
+    const evidence = isConsentField(field) ? entry.evidence?.[field] : undefined;
+    found = {
+      writer: entry.writer ?? "",
+      recordedAt: entry.recordedAt ?? "",
+      ...(evidence ? { evidence } : {}),
+    };
+  }
+  return found;
+}
+
+/**
+ * Visible name for a Legal page. This repo has no Legal page list, so the name is the
+ * hostname and path. The scheme and query are left off. The href stays the full https URL.
+ */
+export function consentPageLabel(pageUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(pageUrl);
+  } catch {
+    return pageUrl;
+  }
+  const host = parsed.hostname.replace(/^www\./i, "");
+  let path = parsed.pathname;
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  if (!path || path === "/") return host;
+  return `${host}${path}`;
+}
+
+function evidenceWasRecorded(evidence: ConsentEvidence | undefined) {
+  return Boolean(evidence?.pageUrl || evidence?.checkedOn || evidence?.apolloId || evidence?.pulledOn);
+}
+
+/** A line with no recorded evidence is labelled. The label is not a send refusal. */
+function markUnrecorded(line: ConsentDeskLine, consent: LeadConsent | null | undefined, field: ConsentFieldName): ConsentDeskLine {
+  const evidence = consent ? consentFieldStamp(consent, field)?.evidence : undefined;
+  if (evidenceWasRecorded(evidence)) return line;
+  return { ...line, evidenceNote: EVIDENCE_NOT_RECORDED };
+}
+
+function withFieldEvidence(line: ConsentDeskLine, consent: LeadConsent | null | undefined, field: ConsentFieldName): ConsentDeskLine {
+  if (line.missing || !consent) return line;
+  const evidence = consentFieldStamp(consent, field)?.evidence;
+  if (!evidenceWasRecorded(evidence) || !evidence) return markUnrecorded(line, consent, field);
+  if (evidence.pageUrl && evidence.checkedOn) {
+    const date = formatConsentPulledDate(evidence.checkedOn);
+    if (!date) return line;
+    return {
+      ...line,
+      detailLink: {
+        href: evidence.pageUrl,
+        label: consentPageLabel(evidence.pageUrl),
+        before: "Checked ",
+        after: ` on ${date}`,
+      },
+    };
+  }
+  if (evidence.apolloId) {
+    const date = evidence.pulledOn ? formatConsentPulledDate(evidence.pulledOn) : "";
+    return {
+      ...line,
+      detail: date ? `${evidence.apolloId}, ${date}` : evidence.apolloId,
+      evidenceKind: "apollo",
+    };
+  }
+  return markUnrecorded(line, consent, field);
+}
+
+const ARCHER_EVIDENCE_KEYS = new Set(["pageUrl", "checkedOn"]);
+
+type ArcherEvidenceResult =
+  | { ok: true; pageUrl: string; checkedOn: string }
+  | { ok: false; field: "evidence"; message: string };
+
+/**
+ * Archer evidence for the fields this stamp actually changes.
+ * A Canadian write that changes a field must supply pageUrl and checkedOn.
+ * pageUrl must equal the write's https email source. checkedOn must equal consent.checkedOn.
+ * An unchanged Apollo email source is not credited, so a page is not stored on it.
+ * A US write still needs an https page and a date. It has no email source to match.
+ */
+export function readArcherEvidence(supplied: unknown, consent: LeadConsent): ArcherEvidenceResult {
+  if (consent.country === "Canada") return readCanadianArcherEvidence(supplied, consent);
+  return readPageEvidence(supplied, false);
+}
+
+/**
+ * Fields whose value changed. A key Archer re-sends with the same value is not credited.
+ * An empty list is stored as `wrote: []` so this stamp does not claim every filled field.
+ * An unchanged Apollo email source keeps the id and pull date already on the record.
+ */
+export function creditArcherWrote(consent: LeadConsent, existing: LeadConsent | undefined): LeadConsent {
+  if (consent.country !== "Canada") return consent;
+  const prior = existing?.country === "Canada" ? existing : null;
+  const claimed = consent.wrote ?? [];
+  const wrote: string[] = [];
+  if (claimed.includes("emailSource") && canadaEmailSource(consent) !== (prior ? canadaEmailSource(prior) : "")) {
+    wrote.push("emailSource");
+  }
+  if (claimed.includes("checkedOn") && (consent.checkedOn ?? "") !== (prior?.checkedOn ?? "")) wrote.push("checkedOn");
+  if (claimed.includes("noUnsolicitedStatement") && (consent.noUnsolicitedStatement ?? "") !== (prior?.noUnsolicitedStatement ?? "")) {
+    wrote.push("noUnsolicitedStatement");
+  }
+  if (claimed.includes("roleFit") && (consent.roleFit ?? "") !== (prior?.roleFit ?? "")) wrote.push("roleFit");
+  const next: CanadaConsent = { ...consent, wrote };
+  if (
+    !wrote.includes("emailSource") &&
+    prior &&
+    canadaEmailSource(consent) === APOLLO_EMAIL_SOURCE &&
+    canadaEmailSource(prior) === APOLLO_EMAIL_SOURCE
+  ) {
+    if (prior.apolloId) next.apolloId = prior.apolloId;
+    if (prior.pulledOn) next.pulledOn = prior.pulledOn;
+    if (prior.source) next.source = prior.source;
+  }
+  return next;
+}
+
+function readCanadianArcherEvidence(supplied: unknown, consent: CanadaConsent): ArcherEvidenceResult {
+  const wrote = consent.wrote ?? [];
+  const source = canadaEmailSource(consent);
+  if (wrote.includes("emailSource") && source === APOLLO_EMAIL_SOURCE) {
+    return { ok: false, field: "evidence", message: "An Apollo email source cannot take a page as evidence." };
+  }
+  if (wrote.length === 0) return { ok: true, pageUrl: "", checkedOn: "" };
+  if (source !== APOLLO_EMAIL_SOURCE && !source.startsWith("https://")) {
+    return { ok: false, field: "evidence", message: "Evidence page must be the https email source." };
+  }
+  const page = readPageEvidence(supplied, true);
+  if (!page.ok) return page;
+  if (isoDate(consent.checkedOn) !== page.checkedOn) {
+    return { ok: false, field: "evidence", message: "Evidence date must be the date checked." };
+  }
+  if (source.startsWith("https://") && page.pageUrl !== source) {
+    return { ok: false, field: "evidence", message: "Evidence page must be the https email source." };
+  }
+  return page;
+}
+
+/** https page and date. Canadian writes require both keys. A US write accepts the same pair and does not infer one. */
+function readPageEvidence(supplied: unknown, requireBoth: boolean): ArcherEvidenceResult {
+  if (supplied === undefined || supplied === null) {
+    return { ok: false, field: "evidence", message: "Evidence needs the page and the date checked." };
+  }
+  if (typeof supplied !== "object" || Array.isArray(supplied)) {
+    return { ok: false, field: "evidence", message: "Evidence needs the page and the date checked." };
+  }
+  const row = supplied as Record<string, unknown>;
+  if (unexpectedKey(row, ARCHER_EVIDENCE_KEYS)) {
+    return { ok: false, field: "evidence", message: "Evidence needs the page and the date checked." };
+  }
+  const hasPage = "pageUrl" in row;
+  const hasDate = "checkedOn" in row;
+  if (requireBoth && (!hasPage || !hasDate)) {
+    return { ok: false, field: "evidence", message: "Evidence needs both the page and the date checked." };
+  }
+  let pageUrl = "";
+  let checkedOn = "";
+  if (hasPage) {
+    pageUrl = httpsPageUrl(row.pageUrl);
+    if (!pageUrl) return { ok: false, field: "evidence", message: "Evidence page must be an https page." };
+  }
+  if (hasDate) {
+    checkedOn = isoDate(row.checkedOn);
+    if (!checkedOn || checkedOn > edmontonToday()) {
+      return { ok: false, field: "evidence", message: "Evidence date must be a real date on or before today." };
+    }
+  }
+  if (!pageUrl || !checkedOn) {
+    return { ok: false, field: "evidence", message: "Evidence needs the page and the date checked." };
+  }
+  return { ok: true, pageUrl, checkedOn };
+}
+
+/** Puts one proof object on every field this stamp wrote. */
+export function applyFieldEvidence(consent: LeadConsent, evidence: ConsentEvidence): LeadConsent {
+  const map: ConsentEvidenceMap = {};
+  for (const field of consent.wrote ?? []) {
+    if (!isConsentField(field)) continue;
+    map[field] = { ...evidence };
+  }
+  if (Object.keys(map).length === 0) return consent;
+  return { ...consent, evidence: map };
+}
+
+/**
+ * Staff evidence only when this stamp wrote an https email source the desk already sent.
+ * Apollo, a US state, and a role line do not invent a source.
+ */
+export function staffFieldEvidence(consent: LeadConsent): ConsentEvidenceMap | undefined {
+  if (consent.country !== "Canada") return undefined;
+  if (!consent.wrote?.includes("emailSource")) return undefined;
+  const source = canadaEmailSource(consent);
+  if (!source.startsWith("https://")) return undefined;
+  const evidence: ConsentEvidence = { pageUrl: source };
+  if (consent.checkedOn) evidence.checkedOn = consent.checkedOn;
+  return { emailSource: evidence };
 }
 
 /** True when a person other than Hunter or Archer owns any filled legal field. */

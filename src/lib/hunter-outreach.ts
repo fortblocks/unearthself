@@ -10,6 +10,7 @@
 import { createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { getRedisClient, loadBook, saveBook, type LeadsRedis } from "./leads-book.ts";
 import { bearerConfigured } from "./hunter-read.ts";
+import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
   appendDoNotContact,
@@ -215,6 +216,14 @@ export type OutreachEvent = {
   /** Consent record version this send relied on. Server stamp, not a client value. */
   consentRecordedAt?: string;
   consentHash?: string;
+  /** Canonical JSON of the consent record at send time, including writer, time, and evidence. */
+  consentCopy?: string;
+  /** SHA-256 of consentCopy. */
+  consentCopyHash?: string;
+  /** history.length at send time. The current stamp is stored at this index on the next edit. -1 when there was no record. */
+  consentHistoryIndex?: number;
+  /** recordedAt of the stamp this send used. */
+  consentHistoryRecordedAt?: string;
   /** False when the card was still there and had no open conflict. Omitted when the card was gone. */
   conflictOpen?: boolean;
   /** "removed" when the card was gone after send. Never stored together with conflictOpen false. */
@@ -338,6 +347,10 @@ type ParsedEvent = {
   emailSource?: string;
   consentRecordedAt?: string;
   consentHash?: string;
+  consentCopy?: string;
+  consentCopyHash?: string;
+  consentHistoryIndex?: number;
+  consentHistoryRecordedAt?: string;
   conflictOpen?: boolean;
   consentCard?: "removed";
   subject?: string;
@@ -1122,6 +1135,10 @@ function toStoredEvent(event: ParsedEvent, extra?: { edited?: boolean; optOutSou
   if (event.emailSource) stored.emailSource = event.emailSource;
   if (event.consentRecordedAt) stored.consentRecordedAt = event.consentRecordedAt;
   if (event.consentHash) stored.consentHash = event.consentHash;
+  if (event.consentCopy) stored.consentCopy = event.consentCopy;
+  if (event.consentCopyHash) stored.consentCopyHash = event.consentCopyHash;
+  if (event.consentHistoryIndex != null) stored.consentHistoryIndex = event.consentHistoryIndex;
+  if (event.consentHistoryRecordedAt != null) stored.consentHistoryRecordedAt = event.consentHistoryRecordedAt;
   if (event.conflictOpen != null) stored.conflictOpen = event.conflictOpen;
   if (event.consentCard) stored.consentCard = event.consentCard;
   if (event.note) stored.note = event.note;
@@ -1364,6 +1381,8 @@ export async function recordHumanOutreachSend(input: {
         : "human-send";
     const variantId =
       draft?.variantId && SEND_SLUG.test(draft.variantId) && draft.variantId.length <= 64 ? draft.variantId : "desk";
+    const consentCopy = consentSendSnapshot(input.company.consent);
+    const pointer = consentHistoryPointer(input.company.consent);
     const event: ParsedEvent = {
       eventId: randomUUID(),
       cardId: input.company.id,
@@ -1377,6 +1396,10 @@ export async function recordHumanOutreachSend(input: {
       body: input.body,
       consentRecordedAt: input.consentRecordedAt,
       consentHash: input.consentHash,
+      consentCopy,
+      consentCopyHash: consentSendSnapshotHash(consentCopy),
+      consentHistoryIndex: pointer.index,
+      consentHistoryRecordedAt: pointer.recordedAt,
       conflictOpen: input.consentCard === "removed" ? undefined : input.conflictOpen,
       consentCard: input.consentCard,
     };
@@ -1660,6 +1683,12 @@ function dncView(entries: DncEntry[], domain: string, email: string, today: stri
   };
 }
 
+function summaryEvent(event: OutreachEvent) {
+  const rest: OutreachEvent = { ...event };
+  delete rest.consentCopy;
+  return rest;
+}
+
 function summaryOf(record: OutreachRecord, includeEmail: boolean) {
   return {
     cardId: record.cardId,
@@ -1682,7 +1711,7 @@ function summaryOf(record: OutreachRecord, includeEmail: boolean) {
     bouncedAt: record.bouncedAt ?? "",
     ...(includeEmail ? { bouncedEmail: record.bouncedEmail ?? "" } : {}),
     bookedAt: record.bookedAt ?? "",
-    events: record.events,
+    events: record.events.map(summaryEvent),
   };
 }
 

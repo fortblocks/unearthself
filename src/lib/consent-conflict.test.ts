@@ -579,6 +579,7 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
           checkedOn: "2026-12-04",
           narrows: true,
         },
+        evidence: { pageUrl: "https://other.example/team", checkedOn: "2026-12-01" },
         conflict: { findingOptedOut: false, humanOptedOut: false, narrows: true },
       });
     const first = await write();

@@ -62,9 +62,30 @@ export type ContactSource = "Apollo" | "Public page";
 /** yes means the published page has no "no unsolicited email" statement. */
 export type ConsentYesNo = "yes" | "no";
 
+/** Legal fields a stamp can own. Evidence is stored per field, beside that stamp's writer and time. */
+export type ConsentFieldName = "emailSource" | "checkedOn" | "noUnsolicitedStatement" | "roleFit" | "state";
+
+/**
+ * Proof for the fields one stamp wrote.
+ * Archer stores the https Legal page and the date it was checked.
+ * Hunter stores the Apollo organization or person id and the pull date.
+ * A staff stamp stores a page only when the save already carried an https source.
+ */
+export type ConsentEvidence = {
+  pageUrl?: string;
+  /** ISO calendar date. The desk prints the human form. */
+  checkedOn?: string;
+  /** Apollo organization id or person id. Not an email address. */
+  apolloId?: string;
+  /** ISO calendar date the Apollo row was pulled. */
+  pulledOn?: string;
+};
+
+export type ConsentEvidenceMap = Partial<Record<ConsentFieldName, ConsentEvidence>>;
+
 /**
  * One earlier consent record kept on the card.
- * A stamp lists the legal fields it wrote, who wrote them, when, and the Apollo source id.
+ * A stamp lists the legal fields it wrote, who wrote them, when, and the evidence for those fields.
  * Older stamps have no `wrote` list. Those writers own every legal field that has a value.
  * History is append-only and unbounded. No path caps or trims it.
  */
@@ -88,6 +109,8 @@ export type ConsentHistoryEntry = {
   wrote?: string[];
   /** Why this stamp was written when it is not a legal-field change. A cleared mailbox records one. */
   reason?: string;
+  /** Evidence for the fields in `wrote`. Absent on stamps written before evidence was stored. */
+  evidence?: ConsentEvidenceMap;
 };
 
 /**
@@ -124,6 +147,8 @@ export type CanadaConsent = {
   wrote?: string[];
   /** Why this stamp was written when it is not a legal-field change. A cleared mailbox records one. */
   reason?: string;
+  /** Evidence for the fields in `wrote`. Absent on stamps written before evidence was stored. */
+  evidence?: ConsentEvidenceMap;
 };
 
 /** Legal consent for a United States card. state is the full state name. */
@@ -145,6 +170,8 @@ export type UnitedStatesConsent = {
   wrote?: string[];
   /** Why this stamp was written when it is not a legal-field change. */
   reason?: string;
+  /** Evidence for the fields in `wrote`. Absent on stamps written before evidence was stored. */
+  evidence?: ConsentEvidenceMap;
 };
 
 /** The consent record. Which fields it holds follows the card's country. */
@@ -295,7 +322,7 @@ export type Company = {
    * Canada holds the email source (Apollo, or an https page), the date checked, the unsolicited-statement answer, and the role line.
    * A record that still has publishedEmailUrl is read as that email source.
    * The United States holds the state. The shape follows the card's country.
-   * A stamped save sets recordedAt, writer, and history. History records the fields that stamp wrote, with writer, time, and source.
+   * A stamped save sets recordedAt, writer, and history. History records the fields that stamp wrote, with writer, time, and evidence.
    * history is append-only and unbounded. No path caps or trims it.
    */
   consent?: LeadConsent;

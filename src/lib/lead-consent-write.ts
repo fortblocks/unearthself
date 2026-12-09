@@ -16,7 +16,7 @@ import {
   CONSENT_RESOLUTIONS,
   type ConsentResolution,
 } from "./consent-conflict.ts";
-import { consentHasHumanField } from "./lead-consent.ts";
+import { applyFieldEvidence, consentHasHumanField, creditArcherWrote, readArcherEvidence, staffFieldEvidence } from "./lead-consent.ts";
 import { consentNowIso, nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import {
   LEADS_KEY,
@@ -28,7 +28,7 @@ import {
   type LeadsBook,
   type LeadsRedis,
 } from "./leads-book.ts";
-import type { Company, ConsentHistoryEntry, ConsentPendingReview, LeadConsent } from "./lead-score.ts";
+import type { Company, ConsentFieldName, ConsentHistoryEntry, ConsentPendingReview, LeadConsent } from "./lead-score.ts";
 
 export { useConsentClockForTests };
 
@@ -59,7 +59,7 @@ export type PendingReviewDraft = {
 
 export type StampedConsentResult =
   | { ok: true; book: LeadsBook; consent: LeadConsent }
-  | { ok: false; field: string }
+  | { ok: false; field: string; message?: string }
   | { ok: false; reason: typeof CONSENT_CHANGED }
   | { ok: false; reason: typeof CONSENT_STAFF_RECORD }
   | { ok: false; error: string };
@@ -98,6 +98,12 @@ export async function writeStampedCardConsent(input: {
    * A difference appends a conflict. A match appends a confirmation. Neither replaces the gate record.
    */
   conflict?: { findingOptedOut: boolean; humanOptedOut: boolean; narrows: boolean };
+  /**
+   * Archer's page and date for the fields this stamp changes. Both must be present, the page must
+   * equal the https email source, and the date must equal checkedOn. Hunter does not use this argument.
+   * Staff evidence is taken from an https email source on the save.
+   */
+  evidence?: unknown;
 }): Promise<StampedConsentResult> {
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "Redis is not configured" };
@@ -119,9 +125,22 @@ export async function writeStampedCardConsent(input: {
       result = { ok: false, field: written.field };
       return result;
     }
+    let consentBody = written.consent;
+    if (input.writer === "archer") {
+      consentBody = creditArcherWrote(consentBody, company.consent);
+      const evidence = readArcherEvidence(input.evidence, consentBody);
+      if (!evidence.ok) {
+        result = { ok: false, field: evidence.field, message: evidence.message };
+        return result;
+      }
+      if (evidence.pageUrl) consentBody = applyFieldEvidence(consentBody, { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn });
+    } else if (input.writer !== "hunter") {
+      const staff = staffFieldEvidence(consentBody);
+      if (staff) consentBody = { ...consentBody, evidence: staff };
+    }
 
     if (input.writer === "archer" && staffConsentPresent(company.consent)) {
-      result = await keepStaffRecord(redis, token, current, company, written.consent, input.pendingReview, input.conflict);
+      result = await keepStaffRecord(redis, token, current, company, consentBody, input.pendingReview, input.conflict);
       return result;
     }
 
@@ -135,7 +154,7 @@ export async function writeStampedCardConsent(input: {
     if (beforeConsentCommit) await beforeConsentCommit();
 
     const recordedAt = nextRecordedAt(company.consent?.recordedAt, consentNowIso());
-    const consent = stampConsentRecord(written.consent, company.consent, recordedAt, input.writer);
+    const consent = stampConsentRecord(consentBody, company.consent, recordedAt, input.writer);
     // Patch this card's consent on the book just read. Do not write a snapshot from before the lock.
     const companies = current.companies.map((item) => (item.id === cardId ? { ...item, consent } : item));
     const next: LeadsBook = { ...current, companies };
@@ -308,8 +327,16 @@ function copyStampMeta(entry: ConsentHistoryEntry, consent: LeadConsent) {
   if (consent.source) entry.source = consent.source;
   if (consent.apolloId) entry.apolloId = consent.apolloId;
   if (consent.pulledOn) entry.pulledOn = consent.pulledOn;
-  if (consent.wrote?.length) entry.wrote = [...consent.wrote];
+  if (Array.isArray(consent.wrote)) entry.wrote = [...consent.wrote];
   if (consent.reason) entry.reason = consent.reason;
+  if (consent.evidence) {
+    const evidence: NonNullable<ConsentHistoryEntry["evidence"]> = {};
+    for (const field of Object.keys(consent.evidence) as ConsentFieldName[]) {
+      const proof = consent.evidence[field];
+      if (proof) evidence[field] = { ...proof };
+    }
+    entry.evidence = evidence;
+  }
 }
 
 function historySnapshot(consent: LeadConsent): ConsentHistoryEntry {

@@ -1,0 +1,168 @@
+# CO-28 acceptance map
+
+Conditions for this run: evidence on each new consent write, a 400 when that evidence is missing, a full consent copy with its SHA-256 and history pointer on every send, a test that the stored hash matches the stored copy, one copy per card Send All actually sends and none for a refused card, and the desk link labelled with the page name, underlined, with the desk focus ring and hidden new-tab text.
+
+Legal's later note replaces the earlier evidence wording. The send snapshot copies whatever evidence exists. A missing evidence field is the explicit value `none`, never omitted and never left undefined. On the desk, a line whose snapshot evidence is `none` shows "Evidence not recorded". That label is visible only. Missing evidence never refuses or skips a send. There is no "evidence missing" send gate. The existing consent hold still refuses, as before. A legacy unstamped record is still refused by the existing consent check.
+
+No consent or compliance register, and no consent decision log, exists under `docs/`. `docs/operating-system/17_OPEN_DECISIONS.md` is the product open-decisions list. It was not changed. The decision is recorded here instead: Chris Mair, 8 Dec 2026, 6:43 PM MT: "No, leave the evidence block out of CO-28" and "no, leave it out, we're gonna leave it out 'cause I just want to be able to send." Effect: missing consent evidence is recorded as `none` and labelled on the desk, and never refuses a send. Legal flagged this as LAWYER NEEDED, a warning, not a block.
+
+The change-order file named for this work is not in this repository.
+
+## Evidence per field, and a 400 on a new write without it
+
+A stamp stores evidence only for the fields it wrote. A new Canadian Archer write that changes a field must supply `pageUrl` and `checkedOn`. `pageUrl` must equal the write's https email source, and `checkedOn` must equal `consent.checkedOn`. Missing evidence, partial evidence, and mismatched evidence return 400 and store nothing. Hunter still needs an Apollo id. Staff evidence is still taken only from an https email source the stamp already wrote. An existing record with no evidence still sends.
+
+| What | Where |
+| --- | --- |
+| Evidence shape on the Canada record, the US record, and each history entry | `src/lib/lead-score.ts:74-84`, `src/lib/lead-score.ts:112-113`, `src/lib/lead-score.ts:150-151`, `src/lib/lead-score.ts:173-174` |
+| Archer page and date checked before the write, including the 400 | `src/lib/archer-facts.ts:287-295` |
+| Credit only the fields whose value changed, then require matching evidence for those fields | `src/lib/lead-consent.ts:597-642`, `src/lib/lead-consent-write.ts:128-136` |
+| The page copied onto each changed field in `wrote` | `src/lib/lead-consent.ts:681-688` |
+| Hunter writes no stamp when the Apollo id is missing or unusable, and logs the card id | `src/lib/hunter-consent.ts:202-206`, `src/lib/hunter-consent.ts:248-256`, `src/lib/hunter-consent.ts:305-307` |
+| Staff evidence only for an https email source | `src/lib/lead-consent.ts:695-702` |
+
+Tests:
+
+- `an Archer consent write without an https page is a 400` — `src/lib/archer-research.test.ts:1248-1276`. Apollo email source, an http page, and a US state with no page are each 400 field `evidence`, and no consent is stored.
+- `an Archer write with no evidence returns 400 and saves nothing` — `src/lib/archer-research.test.ts:1287-1313`.
+- `an Archer write with only part of the evidence returns 400` — `src/lib/archer-research.test.ts:1315-1343`. A page without a date, and a date without a page, each store nothing.
+- `an Archer write with matching evidence saves` — `src/lib/archer-research.test.ts:1345-1373`. The page and the date are the https email source and `checkedOn`.
+- `an Archer evidence page on a different site returns 400` — `src/lib/archer-research.test.ts:1375-1402`.
+- `an Archer evidence date that differs returns 400` — `src/lib/archer-research.test.ts:1404-1430`.
+- `a non-https email source with evidence returns 400` — `src/lib/archer-research.test.ts:1432-1456`.
+- `an Apollo email source with a page is not accepted as evidence` — `src/lib/archer-research.test.ts:1458-1485`. A new Apollo email source with a page is 400 and stores nothing.
+- `a Hunter email write without an Apollo person id is refused` — `src/lib/hunter-consent.test.ts:1011-1026`. No consent stamp.
+- `Archer can add the three Canadian fields when Hunter already stored the email source` — `src/lib/hunter-consent.test.ts:344-398`. Archer's page is on the fields Archer wrote. Hunter's Apollo id stays on the history entry for email source.
+
+## Full consent copy, SHA-256, and history pointer on every send
+
+`recordHumanOutreachSend` is the only production recorder for a send that left the mailbox. It stores the canonical JSON, the SHA-256 of that string, the history index, and the stamp's `recordedAt`. A refusal returns before this call, so it stores no copy.
+
+| What | Where |
+| --- | --- |
+| Canonical JSON, SHA-256, and the pointer (`history.length`, or `-1` when there is no record) | `src/lib/lead-consent-evidence.ts:96-113` |
+| Those four fields written onto the send event | `src/lib/hunter-outreach.ts:1379-1397` |
+
+Test: `a send stores the consent copy, and a later edit does not change it` — `src/lib/outreach-send.test.ts:1908-2060`.
+
+- The stored copy equals the snapshot taken at send.
+- Send current stores its own copy.
+- A refused send stores no copy.
+- A later consent edit leaves the stored copy, hash, index, and recordedAt unchanged.
+
+## The stored hash matches the stored copy
+
+Same test: `a send stores the consent copy, and a later edit does not change it`.
+
+- `src/lib/outreach-send.test.ts:1947` compares `consentSendSnapshotHash` with `sha256` from `node:crypto` over the same string.
+- The stored `consentCopyHash` must equal that hash of the stored `consentCopy`.
+
+## Send All: one copy per card sent, none for a refused card
+
+Test: `Send All stores one consent copy per card sent and none for a refused card` — `src/lib/desk-outreach.test.ts:585-639`.
+
+- Two complete cards each have a `sent` event whose copy and hash match that card.
+- The incomplete card is refused and has no `sent` or `followup_sent` event and no `consentCopy`.
+
+## Desk link: page name, underline, focus ring, new-tab text
+
+There is no Legal page list in this repo. The visible name is the hostname and path, with `www` and a trailing slash removed. The href stays the full https URL. The link is underlined, uses the desk focus ring, opens in a new tab, and includes visually hidden `(opens in new tab)` text.
+
+| What | Where |
+| --- | --- |
+| Page name | `src/lib/lead-consent.ts:521-533` |
+| Sentence `Checked <name> on <human date>` | `src/lib/lead-consent.ts:546-561` |
+| Underline and focus ring | `src/lib/lead-card-view.ts:62-63` |
+| New tab and the screen-reader text | `src/lib/lead-card-view.ts:254-276` |
+
+Test: `consent evidence names the page, underlines the link, and keeps the focus ring` — `src/lib/lead-card-view.test.ts:936-1023`.
+
+- Label `unearthself.xyz/privacy`, not the bare URL, and the date `4 Dec 2026`.
+- Underline, `focus-visible:outline-2`, and `focus-visible:outline-ember`.
+- `target="_blank"` and `(opens in new tab)` inside `sr-only`.
+- Hunter's line stays the muted Apollo id and human date.
+
+## Snapshot evidence is copied, or the explicit value `none`
+
+A field that has evidence is copied onto the send. A field that does not is written `evidence: "none"`. The key is always present. It is never omitted and never left undefined. A send with missing evidence still goes out.
+
+| What | Where |
+| --- | --- |
+| `none` or the copied evidence object, on every field and on the evidence map | `src/lib/lead-consent-evidence.ts:26-43` |
+
+Test: `a send snapshot copies recorded evidence and writes none for each missing field` — `src/lib/outreach-send.test.ts:2112-2250`.
+
+- A send whose five legal fields all have evidence copies each one (`src/lib/outreach-send.test.ts:2184-2194`) and still sends.
+- A send with some evidence copies those fields and writes `none` for the others, including history fields that were not recorded (`src/lib/outreach-send.test.ts:2208-2230`).
+- A send with no evidence writes `none` on every field and still sends (`src/lib/outreach-send.test.ts:2243-2249`). The stored JSON does not contain `undefined`.
+
+## Desk label "Evidence not recorded"
+
+Any desk line whose snapshot evidence is `none` shows the label. A line that has evidence does not. The label does not refuse a send.
+
+| What | Where |
+| --- | --- |
+| The label | `src/lib/lead-consent.ts:408`, `src/lib/lead-consent.ts:540-543` |
+| Rendered as its own muted line | `src/lib/lead-card-view.ts:294-306` |
+| The consent check does not read evidence | `src/lib/lead-consent.ts:376-394`, `src/lib/outreach-send.ts:472-478` |
+
+Test: `a desk line with no recorded evidence says Evidence not recorded and the send still goes through` — `src/lib/outreach-send.test.ts:2252-2307`.
+
+- The page link and the Apollo line do not include the label (`src/lib/outreach-send.test.ts:2295-2298`).
+- The two lines with no evidence do (`src/lib/outreach-send.test.ts:2299-2300`).
+- That card still sends, and the reason is not an evidence refusal (`src/lib/outreach-send.test.ts:2301-2306`).
+
+`a card with consent and no evidence still passes the consent check, and the hold still refuses` — `src/lib/outreach-send.test.ts:2062-2110`. With the hold on, Send now refuses with `CONSENT_SENDING_HELD_REASON`. With the hold off, the consent gate is true and the send is recorded.
+
+`a stored consent record without evidence still reads` — `src/lib/hunter-consent.test.ts:1098-1131`. The desk shows the label and `consentSendRefusal` is empty.
+
+The label is on a filled line only. A `Missing:` line does not show it (`src/lib/lead-consent.ts:547`, `src/lib/lead-consent.ts:341`).
+
+Test: `Evidence not recorded is shown on a filled line and not on a missing line` — `src/lib/hunter-consent.test.ts:1133-1157`.
+
+## Legacy unstamped records are still refused
+
+The existing consent check still refuses a complete record that has no writer or no `recordedAt`. That check is unchanged, and it runs before the hold.
+
+| What | Where |
+| --- | --- |
+| The refusal | `src/lib/lead-consent.ts:376-386` |
+| The send gate | `src/lib/outreach-send.ts:462-465` |
+
+Test: `a legacy unstamped record is still refused on send` — `src/lib/outreach-send.test.ts:2309-2333`. The hold is off. The reason is `CONSENT_LEGACY_UNSTAMPED` and nothing is sent.
+
+## Read route
+
+`src/lib/hunter-read.ts` is unchanged. The snapshot keys do not include `email` or `emailSource`.
+
+Test: `GET /api/hunter/read keeps the 40-card snapshot when no page params are sent` — `src/lib/hunter-read.test.ts:820-866`. The card keys are the fixed list, and the body does not contain `email`, `emailSource`, or `ada@`.
+
+## The card views leave consentCopy off the outreach summary
+
+`view=card`, `view=qualifying`, `view=in-sequence`, `view=queued`, and `view=outreach` build the outreach summary in `summaryOf`. Each event keeps `consentCopyHash`, `consentHistoryIndex`, and `consentHistoryRecordedAt`. `consentCopy` is left off, so the email-source URL, Apollo ids, and history are not on the read response.
+
+| What | Where |
+| --- | --- |
+| The copy is dropped, and the hash and pointer stay | `src/lib/hunter-outreach.ts:1680-1707` |
+| The card, qualifying, in-sequence, and queued views use that summary | `src/lib/hunter-outreach.ts` `cocoCard` |
+| The outreach view uses the same summary | `src/lib/hunter-outreach.ts` outreach branch of `handleCardRead` |
+
+Test: `card views omit consentCopy and keep the hash and history pointer` — `src/lib/hunter-outreach.test.ts:1190-1256`. All five views return the hash and both pointer fields, and the stored copy's URL and Apollo id are absent.
+
+## An unchanged Apollo email source stays Hunter's
+
+Archer is credited only for fields whose value changed. Re-sending email source `Apollo` does not put Archer's page on that field, and Hunter's Apollo id stays the field's evidence. Evidence is required and matched only for the fields that did change.
+
+Test: `an Archer re-send of an unchanged Apollo emailSource keeps Hunter's Apollo evidence` — `src/lib/hunter-consent.test.ts:400-446`.
+
+## A missing Apollo id is logged
+
+When Hunter has no usable Apollo id, the filing still writes no stamp. The log is `{ consent: "hunter-stamp-skipped", cardId, reason }` with `no-apollo-id` or `unusable-apollo-id`. The id and the email are not in the log.
+
+Test: `a Hunter email write without an Apollo person id is refused` — `src/lib/hunter-consent.test.ts:1060-1096`.
+
+## #129 and #121
+
+`cursor/co-26-hunter-consent-filing-dbb6` is still `2fc3c761de193d5d26ca99b448501c64a0f4c385`. Nothing newer was merged.
+
+This branch meets #121's head `157eb80` in `src/lib/hunter-outreach.ts` where the removed-card marker meets the copy fields. That conflict is left for the later merge of #121 through #129. #121 is not merged here.

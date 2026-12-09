@@ -932,3 +932,95 @@ test("a sendable card stays disabled with one hold banner while sending is held"
   const button = released.match(/<button id="send-now-held-send"[^>]*>/)?.[0] ?? "";
   assert.equal(button.includes('disabled=""'), false);
 });
+
+test("consent evidence names the page, underlines the link, and keeps the focus ring", () => {
+  const card = deskCard({ id: "evidence", place: "Calgary, Alberta, Canada", city: "Calgary" });
+  card.consent = {
+    country: "Canada",
+    emailSource: "Apollo",
+    checkedOn: "2026-12-04",
+    noUnsolicitedStatement: "yes",
+    roleFit: "People Lead books team offsites.",
+    recordedAt: "2026-12-04T18:00:00.000Z",
+    writer: "archer",
+    wrote: ["checkedOn", "noUnsolicitedStatement", "roleFit"],
+    evidence: {
+      checkedOn: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-04" },
+      noUnsolicitedStatement: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-04" },
+      roleFit: { pageUrl: "https://www.unearthself.xyz/privacy/", checkedOn: "2026-12-04" },
+    },
+    history: [
+      {
+        country: "Canada",
+        emailSource: "Apollo",
+        recordedAt: "2026-12-01T15:00:00.000Z",
+        writer: "hunter",
+        apolloId: "person-9",
+        pulledOn: "2026-12-01",
+        wrote: ["emailSource"],
+        evidence: { emailSource: { apolloId: "person-9", pulledOn: "2026-12-01" } },
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: card.id,
+      coco: emptyCoco({
+        stage: "draft-ready",
+        stageLabel: "Wording approved",
+        touch: 1,
+        subject: "A note",
+        body: "Hello from Drumheller.",
+      }),
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      consent: consentDesk(card),
+    }),
+  );
+  const evidence = html.match(/<p\b[^>]*data-consent-evidence="page"[^>]*>[\s\S]*?<\/p>/g) ?? [];
+  assert.equal(evidence.length, 3);
+  const link = evidence[0] ?? "";
+  assert.match(link, /Checked /);
+  assert.match(link, / on 4 Dec 2026/);
+  assert.match(link, /href="https:\/\/unearthself\.xyz\/privacy"/);
+  assert.match(link, />unearthself\.xyz\/privacy</);
+  assert.equal(link.includes(">https://unearthself.xyz/privacy<"), false);
+  assert.match(link, /underline/);
+  assert.match(link, /focus-visible:outline/);
+  assert.match(link, /focus-visible:outline-2/);
+  assert.match(link, /focus-visible:outline-offset-2/);
+  assert.match(link, /focus-visible:outline-ember/);
+  assert.match(link, /target="_blank"/);
+  assert.match(link, /class="sr-only"/);
+  assert.match(link, /\(opens in new tab\)/);
+  assert.equal(link.includes("2026-12-04"), false);
+  assert.match(evidence[2] ?? "", />unearthself\.xyz\/privacy</);
+  const apollo = html.match(/<p\b[^>]*data-consent-evidence="apollo"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? "";
+  assert.match(apollo, /person-9, 1 Dec 2026/);
+  assert.match(apollo, /text-muted/);
+  assert.equal(apollo.includes("2026-12-01"), false);
+  assert.equal(html.includes("ada@"), false);
+
+  const united = deskCard({ id: "evidence-tx", place: "Austin, Texas, United States", city: "Elsewhere" });
+  united.consent = {
+    country: "United States",
+    state: "TX",
+    recordedAt: "2026-12-04T18:00:00.000Z",
+    writer: "archer",
+    wrote: ["state"],
+    evidence: { state: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-04" } },
+  };
+  const stateHtml = renderToStaticMarkup(
+    createElement(LeadCardActions, {
+      cardId: united.id,
+      coco: emptyCoco({ stage: "draft-ready", touch: 1, subject: "A note", body: "Hello from Drumheller." }),
+      subject: "A note",
+      body: "Hello from Drumheller.",
+      consent: consentDesk(united),
+    }),
+  );
+  assert.equal(stateHtml.includes("State: Texas"), true);
+  assert.equal(stateHtml.includes(">TX<"), false);
+  assert.match(stateHtml, /Checked /);
+  assert.match(stateHtml, / on 4 Dec 2026/);
+});

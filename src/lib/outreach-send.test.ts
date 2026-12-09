@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -34,8 +37,10 @@ import {
 } from "./hunter-outreach.ts";
 import { dncField, makeDncEntry, reserveCounter, resetMayTouch } from "./hunter-phase.ts";
 import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED, consentFacts, consentRecordHash, useConsentConflictReadForTests } from "./consent-conflict.ts";
-import { resolveConsentConflictRecord } from "./lead-consent-write.ts";
-import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
+import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
+import { LeadCardActions, emptyCoco } from "./lead-card-view.ts";
+import { readConsentWrite, CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, EVIDENCE_NOT_RECORDED, consentDesk, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
+import { resolveConsentConflictRecord, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { HUMAN_SEND_FROM, buildOutreachRfc822, outreachMessageId, renderOutreachParts } from "./outreach-rfc822.ts";
@@ -1898,6 +1903,433 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(event?.consentRecordedAt, "2026-12-04T18:00:00.000Z");
     assert.equal(event?.consentHash, consentRecordHash(card.consent));
     assert.equal(event?.conflictOpen, false);
+  });
+
+  test("a send stores the consent copy, and a later edit does not change it", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const consent = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-04T18:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+      wrote: ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"],
+      evidence: {
+        emailSource: { pageUrl: "https://northwind.example/team", checkedOn: "2026-12-01" },
+        checkedOn: { pageUrl: "https://northwind.example/team", checkedOn: "2026-12-01" },
+        noUnsolicitedStatement: { pageUrl: "https://northwind.example/team", checkedOn: "2026-12-01" },
+        roleFit: { pageUrl: "https://northwind.example/team", checkedOn: "2026-12-01" },
+      },
+      history: [
+        {
+          country: "Canada" as const,
+          emailSource: "Apollo",
+          recordedAt: "2026-12-01T15:00:00.000Z",
+          writer: "hunter",
+          apolloId: "person-9",
+          pulledOn: "2026-12-01",
+          wrote: ["emailSource"],
+          evidence: { emailSource: { apolloId: "person-9", pulledOn: "2026-12-01" } },
+        },
+      ],
+    };
+    const card = company({ id: "copy-send", consent });
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    const snapshot = consentSendSnapshot(card.consent);
+    const hash = consentSendSnapshotHash(snapshot);
+    assert.equal(hash, createHash("sha256").update(snapshot).digest("hex"));
+    const pointer = consentHistoryPointer(card.consent);
+    assert.equal(pointer.index, 1);
+    assert.equal(pointer.recordedAt, consent.recordedAt);
+    const readEvent = () => {
+      const raw = redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "";
+      const record = JSON.parse(raw || "{}") as {
+        events?: Array<{
+          type?: string;
+          consentCopy?: string;
+          consentCopyHash?: string;
+          consentHistoryIndex?: number;
+          consentHistoryRecordedAt?: string;
+        }>;
+      };
+      return record.events?.find((item) => item.type === "sent");
+    };
+    const event = readEvent();
+    assert.equal(event?.consentCopy, snapshot);
+    assert.equal(event?.consentCopyHash, hash);
+    const storedCopy = JSON.parse(event?.consentCopy ?? "{}") as {
+      fields?: Array<{ name?: string; evidence?: { pageUrl?: string } }>;
+      history?: Array<{ evidence?: { emailSource?: { apolloId?: string } } }>;
+    };
+    assert.equal(storedCopy.fields?.find((field) => field.name === "emailSource")?.evidence?.pageUrl, "https://northwind.example/team");
+    assert.equal(storedCopy.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
+    assert.equal(event?.consentHistoryIndex, 1);
+    assert.equal(event?.consentHistoryRecordedAt, consent.recordedAt);
+
+    const currentCard = company({ id: "copy-current", consent });
+    const currentLetter = passingLetter(currentCard);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), currentCard] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [currentCard.id]: JSON.stringify({
+        cardId: currentCard.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: currentLetter.subject, body: currentLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    const preview = await previewOutreach(currentCard.id, 1);
+    const current = await sendOutreachCurrent({
+      cardId: currentCard.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(current.ok, true, current.reason);
+    const currentRaw = redis.hashes.get(HUNTER_OUTREACH_KEY)?.[currentCard.id] ?? "";
+    const currentEvent = (JSON.parse(currentRaw || "{}") as { events?: Array<{ type?: string; consentCopy?: string; consentCopyHash?: string }> }).events?.find(
+      (item) => item.type === "sent",
+    );
+    assert.equal(currentEvent?.consentCopy, consentSendSnapshot(currentCard.consent));
+    assert.equal(currentEvent?.consentCopyHash, consentSendSnapshotHash(currentEvent?.consentCopy ?? ""));
+    assert.equal(preview.contentHash.length > 0, true);
+
+    const refused = company({
+      id: "copy-refused",
+      consent: {
+        country: "Canada",
+        emailSource: "Apollo",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
+      },
+    });
+    const refusedLetter = passingLetter(refused);
+    const withRefused = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(withRefused?.companies ?? []), refused] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [refused.id]: JSON.stringify({
+        cardId: refused.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: refusedLetter.subject, body: refusedLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    const refusedPreview = await previewOutreach(refused.id, 1);
+    const refusedSend = await sendOutreachNow({
+      cardId: refused.id,
+      touch: 1,
+      contentHash: refusedPreview.contentHash,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(refusedSend.ok, false);
+    const refusedRaw = redis.hashes.get(HUNTER_OUTREACH_KEY)?.[refused.id] ?? "";
+    const refusedRecord = JSON.parse(refusedRaw || "{}") as { events?: Array<{ consentCopy?: string }> };
+    assert.equal(refusedRecord.events?.some((item) => item.consentCopy), false);
+
+    const edited = await writeStampedCardConsent({
+      cardId: card.id,
+      writer: "desk@unearthself.xyz",
+      expectedRecordedAt: consent.recordedAt ?? "",
+      consentFor: (stored) =>
+        readConsentWrite(stored, {
+          country: "Canada",
+          emailSource: "https://northwind.example/legal",
+          checkedOn: "2026-12-03",
+          noUnsolicitedStatement: "yes",
+          roleFit: "People Lead books the next offsite.",
+        }),
+    });
+    assert.equal(edited.ok, true);
+    if (edited.ok && edited.consent.country === "Canada") {
+      assert.notEqual(edited.consent.roleFit, consent.roleFit);
+      assert.equal(edited.consent.evidence?.emailSource?.pageUrl, "https://northwind.example/legal");
+    }
+    const after = readEvent();
+    assert.equal(after?.consentCopy, snapshot);
+    assert.equal(after?.consentCopyHash, hash);
+    assert.equal(after?.consentHistoryIndex, 1);
+    assert.equal(after?.consentHistoryRecordedAt, consent.recordedAt);
+  });
+
+  test("a card with consent and no evidence still passes the consent check, and the hold still refuses", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({
+      id: "no-evidence-send",
+      consent: {
+        country: "Canada",
+        emailSource: "https://northwind.example/team",
+        checkedOn: "2026-12-01",
+        noUnsolicitedStatement: "yes",
+        roleFit: "People Lead books team offsites.",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
+      },
+    });
+    assert.equal(card.consent != null && !("evidence" in card.consent), true);
+    assert.equal(consentSendRefusal(card), "");
+    const united = company({
+      id: "no-evidence-us",
+      place: "Austin, Texas, United States",
+      city: "Elsewhere",
+      consent: {
+        country: "United States",
+        state: "Texas",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
+      },
+    });
+    assert.equal(consentSendRefusal(united), "");
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    useConsentSendingHeldForTests(null);
+    const held = await sendReady(redis, card, mail);
+    assert.equal(held.result.ok, false);
+    assert.equal(held.result.reason, CONSENT_SENDING_HELD_REASON);
+    assert.equal(mail.sent.length, 0);
+    useConsentSendingHeldForTests(false);
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(sent.result.reason.includes("evidence"), false);
+    const log = (await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).map(
+      (line) => JSON.parse(line) as { result?: string; reason?: string; gates?: { consent?: boolean | null } },
+    );
+    assert.equal(log[0]?.reason, CONSENT_SENDING_HELD_REASON);
+    assert.equal(log.at(-1)?.result, "sent");
+    assert.equal(log.at(-1)?.gates?.consent, true);
+    assert.equal(log.at(-1)?.reason?.includes("evidence"), false);
+  });
+
+  test("a send snapshot copies recorded evidence and writes none for each missing field", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const page = { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-04" };
+    const fullConsent = {
+      country: "Canada" as const,
+      emailSource: "https://unearthself.xyz/privacy",
+      checkedOn: "2026-12-04",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-04T18:00:00.000Z",
+      writer: "archer",
+      wrote: ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit", "state"],
+      evidence: {
+        emailSource: page,
+        checkedOn: page,
+        noUnsolicitedStatement: page,
+        roleFit: page,
+        state: page,
+      },
+    };
+    const partialConsent = {
+      country: "Canada" as const,
+      emailSource: "Apollo",
+      checkedOn: "2026-12-04",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-04T18:00:00.000Z",
+      writer: "archer",
+      wrote: ["checkedOn", "noUnsolicitedStatement", "roleFit"],
+      evidence: { checkedOn: page },
+      history: [
+        {
+          country: "Canada" as const,
+          emailSource: "Apollo",
+          recordedAt: "2026-12-01T15:00:00.000Z",
+          writer: "hunter",
+          apolloId: "person-9",
+          pulledOn: "2026-12-01",
+          wrote: ["emailSource"],
+          evidence: { emailSource: { apolloId: "person-9", pulledOn: "2026-12-01" } },
+        },
+      ],
+    };
+    const bareConsent = {
+      country: "Canada" as const,
+      emailSource: "https://northwind.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes" as const,
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "desk@unearthself.xyz",
+    };
+    type SnapField = { name?: string; evidence?: { pageUrl?: string; checkedOn?: string; apolloId?: string } | "none" };
+    type Snap = {
+      fields?: SnapField[];
+      evidence?: Record<string, { pageUrl?: string; apolloId?: string } | "none">;
+      history?: Array<{ evidence?: Record<string, { apolloId?: string } | "none"> }>;
+    };
+    const names = ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit", "state"];
+    function readCopy(cardId: string) {
+      const raw = redis.hashes.get(HUNTER_OUTREACH_KEY)?.[cardId] ?? "";
+      const event = (JSON.parse(raw || "{}") as { events?: Array<{ type?: string; consentCopy?: string }> }).events?.find(
+        (item) => item.type === "sent",
+      );
+      return { copy: event?.consentCopy ?? "", parsed: JSON.parse(event?.consentCopy ?? "{}") as Snap };
+    }
+    const mail = sender();
+    const full = company({ id: "evidence-full", consent: fullConsent });
+    const fullLetter = passingLetter(full);
+    await seed(redis, full, fullLetter.body, fullLetter.subject);
+    const fullSent = await sendReady(redis, full, mail);
+    assert.equal(fullSent.result.ok, true, fullSent.result.reason);
+    const fullCopy = readCopy(full.id);
+    assert.equal(fullCopy.copy, consentSendSnapshot(full.consent));
+    assert.deepEqual(fullCopy.parsed.fields?.map((field) => field.name), names);
+    for (const field of fullCopy.parsed.fields ?? []) {
+      assert.equal(field.evidence === "none", false);
+      if (field.evidence === "none" || !field.evidence) continue;
+      assert.equal(field.evidence.pageUrl, page.pageUrl);
+      assert.equal(field.evidence.checkedOn, page.checkedOn);
+    }
+    assert.equal(fullCopy.copy.includes("undefined"), false);
+
+    const partial = company({ id: "evidence-partial", consent: partialConsent });
+    const partialLetter = passingLetter(partial);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), partial] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [partial.id]: JSON.stringify({
+        cardId: partial.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: partialLetter.subject, body: partialLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    const partialSent = await sendReady(redis, partial, mail);
+    assert.equal(partialSent.result.ok, true, partialSent.result.reason);
+    const partialCopy = readCopy(partial.id);
+    assert.equal(partialCopy.copy, consentSendSnapshot(partial.consent));
+    const byName = new Map((partialCopy.parsed.fields ?? []).map((field) => [field.name, field.evidence]));
+    assert.deepEqual([...byName.keys()], names);
+    const checked = byName.get("checkedOn");
+    const source = byName.get("emailSource");
+    assert.equal(checked === "none", false);
+    if (checked && checked !== "none") assert.equal(checked.pageUrl, page.pageUrl);
+    assert.equal(source === "none", false);
+    if (source && source !== "none") assert.equal(source.apolloId, "person-9");
+    assert.equal(byName.get("noUnsolicitedStatement"), "none");
+    assert.equal(byName.get("roleFit"), "none");
+    assert.equal(byName.get("state"), "none");
+    const historySource = partialCopy.parsed.history?.[0]?.evidence?.emailSource;
+    assert.equal(historySource === "none", false);
+    if (historySource && historySource !== "none") assert.equal(historySource.apolloId, "person-9");
+    assert.equal(partialCopy.parsed.history?.[0]?.evidence?.checkedOn, "none");
+    assert.equal(partialCopy.parsed.evidence?.checkedOn === "none", false);
+    assert.equal(partialCopy.parsed.evidence?.roleFit, "none");
+    assert.equal(partialCopy.copy.includes("undefined"), false);
+
+    const bare = company({ id: "evidence-none", consent: bareConsent });
+    const bareLetter = passingLetter(bare);
+    const withBare = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(withBare?.companies ?? []), bare] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [bare.id]: JSON.stringify({
+        cardId: bare.id,
+        touches: 0,
+        events: [],
+        drafts: { "1": { subject: bareLetter.subject, body: bareLetter.body, experimentId: "exp-1", variantId: "var-a" } },
+      }),
+    });
+    const bareSent = await sendReady(redis, bare, mail);
+    assert.equal(bareSent.result.ok, true, bareSent.result.reason);
+    const bareCopy = readCopy(bare.id);
+    assert.equal(bareCopy.copy, consentSendSnapshot(bare.consent));
+    assert.equal((bareCopy.parsed.fields ?? []).every((field) => field.evidence === "none"), true);
+    assert.equal(Object.values(bareCopy.parsed.evidence ?? {}).every((item) => item === "none"), true);
+    assert.equal(bareCopy.copy.includes("undefined"), false);
+  });
+
+  test("a desk line with no recorded evidence says Evidence not recorded and the send still goes through", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({
+      id: "evidence-label",
+      consent: {
+        country: "Canada",
+        emailSource: "Apollo",
+        checkedOn: "2026-12-04",
+        noUnsolicitedStatement: "yes",
+        roleFit: "People Lead books team offsites.",
+        recordedAt: "2026-12-04T18:00:00.000Z",
+        writer: "archer",
+        wrote: ["checkedOn"],
+        evidence: {
+          checkedOn: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-04" },
+        },
+        history: [
+          {
+            country: "Canada",
+            emailSource: "Apollo",
+            recordedAt: "2026-12-01T15:00:00.000Z",
+            writer: "hunter",
+            apolloId: "person-9",
+            pulledOn: "2026-12-01",
+            wrote: ["emailSource"],
+            evidence: { emailSource: { apolloId: "person-9", pulledOn: "2026-12-01" } },
+          },
+        ],
+      },
+    });
+    const html = renderToStaticMarkup(
+      createElement(LeadCardActions, {
+        cardId: card.id,
+        coco: emptyCoco({ stage: "draft-ready", touch: 1, subject: "A note", body: "Hello from Drumheller." }),
+        subject: "A note",
+        body: "Hello from Drumheller.",
+        consent: consentDesk(card),
+      }),
+    );
+    const page = html.match(/<p\b[^>]*data-consent-evidence="page"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? "";
+    const apollo = html.match(/<p\b[^>]*data-consent-evidence="apollo"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? "";
+    const missing = html.match(/<p\b[^>]*data-consent-evidence="none"[^>]*>[\s\S]*?<\/p>/g) ?? [];
+    assert.match(page, /unearthself\.xyz\/privacy/);
+    assert.equal(page.includes(EVIDENCE_NOT_RECORDED), false);
+    assert.match(apollo, /person-9/);
+    assert.equal(apollo.includes(EVIDENCE_NOT_RECORDED), false);
+    assert.equal(missing.length, 2);
+    assert.equal(missing.every((line) => line.includes(EVIDENCE_NOT_RECORDED)), true);
+    assert.equal(consentSendRefusal(card), "");
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const sent = await sendReady(redis, card, sender());
+    assert.equal(sent.result.ok, true, sent.result.reason);
+    assert.equal(sent.result.reason.includes("evidence"), false);
+  });
+
+  test("a legacy unstamped record is still refused on send", async () => {
+    useConsentSendingHeldForTests(false);
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const card = company({
+      id: "legacy-still-refused",
+      domain: "legacy-still.example",
+      email: "ada@legacy-still.example",
+      consent: {
+        country: "Canada",
+        emailSource: "https://legacy-still.example/team",
+        checkedOn: "2026-12-01",
+        noUnsolicitedStatement: "yes",
+        roleFit: "People Lead books team offsites.",
+      },
+    });
+    assert.equal(consentSendRefusal(card), CONSENT_LEGACY_UNSTAMPED);
+    const letter = passingLetter(card);
+    await seed(redis, card, letter.body, letter.subject);
+    const mail = sender();
+    const sent = await sendReady(redis, card, mail);
+    assert.equal(sent.result.ok, false);
+    assert.equal(sent.result.reason, CONSENT_LEGACY_UNSTAMPED);
+    assert.equal(mail.sent.length, 0);
   });
 
   test("a differing finding refuses Send, and a resolve then allows it when the hold hook is off", async () => {
