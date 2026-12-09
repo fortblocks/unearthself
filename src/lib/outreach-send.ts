@@ -733,12 +733,15 @@ export async function sendOutreachNow(input: {
   entry.threadId = sent.threadId.trim();
 
   // The message already went. A conflict written during sendRaw is recorded as open. This does not unsend.
-  let conflictOpen = false;
+  // A card that is gone is marked removed. It is not stored as conflictOpen false.
+  let conflictOpen: boolean | undefined;
+  let consentCard: "removed" | undefined;
   try {
     const afterSend = await loadBook();
     const after =
       afterSend.storage === "redis" ? afterSend.book.companies.find((item) => item.id === input.cardId) : undefined;
-    if (after) conflictOpen = openConflicts(consentConflictsForSend(after)).length > 0;
+    if (!after) consentCard = "removed";
+    else conflictOpen = openConflicts(consentConflictsForSend(after)).length > 0;
   } catch {
     conflictOpen = true;
   }
@@ -754,6 +757,7 @@ export async function sendOutreachNow(input: {
     consentRecordedAt: sendingCompany.consent?.recordedAt ?? "",
     consentHash: consentRecordHash(sendingCompany.consent),
     conflictOpen,
+    consentCard,
   });
   if (!recorded.ok) return finish("sent", `record:${recorded.error}`);
   return finish("sent", "");

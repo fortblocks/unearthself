@@ -223,8 +223,10 @@ export type OutreachEvent = {
   consentHistoryIndex?: number;
   /** recordedAt of the stamp this send used. */
   consentHistoryRecordedAt?: string;
-  /** False when the send was allowed. An open conflict never reaches a sent event. */
+  /** False when the card was still there and had no open conflict. Omitted when the card was gone. */
   conflictOpen?: boolean;
+  /** "removed" when the card was gone after send. Never stored together with conflictOpen false. */
+  consentCard?: "removed";
   note?: string;
   reason?: string;
 };
@@ -349,6 +351,7 @@ type ParsedEvent = {
   consentHistoryIndex?: number;
   consentHistoryRecordedAt?: string;
   conflictOpen?: boolean;
+  consentCard?: "removed";
   subject?: string;
   body?: string;
   sources?: DraftSource[];
@@ -1136,6 +1139,7 @@ function toStoredEvent(event: ParsedEvent, extra?: { edited?: boolean; optOutSou
   if (event.consentHistoryIndex != null) stored.consentHistoryIndex = event.consentHistoryIndex;
   if (event.consentHistoryRecordedAt != null) stored.consentHistoryRecordedAt = event.consentHistoryRecordedAt;
   if (event.conflictOpen != null) stored.conflictOpen = event.conflictOpen;
+  if (event.consentCard) stored.consentCard = event.consentCard;
   if (event.note) stored.note = event.note;
   if (event.reason) stored.reason = event.reason;
   return stored;
@@ -1362,6 +1366,7 @@ export async function recordHumanOutreachSend(input: {
   consentRecordedAt?: string;
   consentHash?: string;
   conflictOpen?: boolean;
+  consentCard?: "removed";
 }): Promise<{ ok: true; record: OutreachRecord } | { ok: false; error: string }> {
   const dnc = await loadDoNotContact(input.redis);
   const outcome = await withOutreachLock(input.redis, input.company.id, async () => {
@@ -1394,7 +1399,8 @@ export async function recordHumanOutreachSend(input: {
       consentCopyHash: consentSendSnapshotHash(consentCopy),
       consentHistoryIndex: pointer.index,
       consentHistoryRecordedAt: pointer.recordedAt,
-      conflictOpen: input.conflictOpen,
+      conflictOpen: input.consentCard === "removed" ? undefined : input.conflictOpen,
+      consentCard: input.consentCard,
     };
     if (input.touch === 1) {
       event.experimentId = experimentId;
@@ -1676,6 +1682,12 @@ function dncView(entries: DncEntry[], domain: string, email: string, today: stri
   };
 }
 
+function summaryEvent(event: OutreachEvent) {
+  const rest: OutreachEvent = { ...event };
+  delete rest.consentCopy;
+  return rest;
+}
+
 function summaryOf(record: OutreachRecord, includeEmail: boolean) {
   return {
     cardId: record.cardId,
@@ -1698,7 +1710,7 @@ function summaryOf(record: OutreachRecord, includeEmail: boolean) {
     bouncedAt: record.bouncedAt ?? "",
     ...(includeEmail ? { bouncedEmail: record.bouncedEmail ?? "" } : {}),
     bookedAt: record.bookedAt ?? "",
-    events: record.events,
+    events: record.events.map(summaryEvent),
   };
 }
 

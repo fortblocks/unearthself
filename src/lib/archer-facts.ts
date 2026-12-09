@@ -16,9 +16,10 @@
  * Canada: { cardId, consent: { country, emailSource, checkedOn, noUnsolicitedStatement, roleFit } }.
  * emailSource is the literal "Apollo" or an https page URL. A stored publishedEmailUrl is still read as the email source.
  * United States: { cardId, consent: { country, state } }.
- * Evidence is { pageUrl, checkedOn }: the https Legal page and the date it was checked.
- * It may sit beside consent or inside it. A Canadian https email source supplies the page when pageUrl is omitted.
- * An Archer write with no https page is 400. checkedOn must be a real YYYY-MM-DD. The country must match the card.
+ * Evidence is { pageUrl, checkedOn }. On a Canadian write that changes a field, both are required.
+ * pageUrl must equal the https email source. checkedOn must equal the consent date. A missing or
+ * different value is 400 and stores nothing. An unchanged Apollo email source keeps Hunter's evidence.
+ * checkedOn must be a real YYYY-MM-DD. The country must match the card.
  * This file does not set the token.
  *
  * {
@@ -52,7 +53,7 @@ import {
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
 import { checkedOnInEdmonton, consentClockDate } from "./lead-consent-clock.ts";
-import { canadaEmailSource, consentFindingNarrows, readArcherEvidence, readConsentWrite } from "./lead-consent.ts";
+import { canadaEmailSource, consentFindingNarrows, creditArcherWrote, readArcherEvidence, readConsentWrite } from "./lead-consent.ts";
 import { CONSENT_STAFF_RECORD, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
@@ -288,9 +289,10 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
       const adjusted = adjustArcherCheckedOn(split.consent);
       const preview = readConsentWrite(company, adjusted);
       if (!preview.ok) return finish(400, { error: "invalid", field: preview.field });
+      const credited = creditArcherWrote(preview.consent, company.consent);
       const supplied = row.evidence !== undefined ? row.evidence : split.evidence;
-      const evidence = readArcherEvidence(supplied, preview.consent);
-      if (!evidence.ok) return finish(400, { error: "invalid", field: evidence.field });
+      const evidence = readArcherEvidence(supplied, credited);
+      if (!evidence.ok) return finish(400, { error: "invalid", field: evidence.field, message: evidence.message });
       const optedOut = await optedOutOf(redis, company);
       const priorSource =
         company.consent?.country === "Canada" ? canadaEmailSource(company.consent) : (company.emailSource ?? "");
@@ -298,8 +300,12 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
         cardId,
         writer: "archer",
         expectedRecordedAt: null,
-        consentFor: (stored) => readConsentWrite(stored, adjustArcherCheckedOn(splitArcherEvidence(row.consent).consent)),
-        evidence: { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn },
+        consentFor: (stored) => {
+          const written = readConsentWrite(stored, adjustArcherCheckedOn(splitArcherEvidence(row.consent).consent));
+          if (!written.ok) return written;
+          return { ok: true, consent: creditArcherWrote(written.consent, stored.consent) };
+        },
+        ...(evidence.pageUrl ? { evidence: { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn } } : {}),
         pendingReview: preview.ok
           ? {
               sourceUrl: evidence.pageUrl,

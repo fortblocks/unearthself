@@ -5,6 +5,7 @@
  * Secrets stay in the environment. Nothing here is a credential.
  */
 
+import { ConsentLogRemovalError, consentLogBlocksRemoval } from "./consent-conflict.ts";
 import { nextRecordedAt } from "./lead-consent-clock.ts";
 import { readConsentWrite, staffFieldEvidence } from "./lead-consent.ts";
 import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
@@ -131,6 +132,16 @@ let lockAttemptsForTests: number | null = null;
 /** Tests shorten the wait so a held lock returns busy without an 80-attempt pause. Production leaves this unset. */
 export function useBookLockAttemptsForTests(attempts: number | null) {
   lockAttemptsForTests = attempts;
+}
+
+let beforeBookSaveLockForTests: (() => Promise<void>) | null = null;
+
+/**
+ * Runs after a caller has already checked removal, and before this save takes the book lock.
+ * Tests use it to write a consent log in that gap. Production leaves this unset.
+ */
+export function useBeforeBookSaveLockForTests(hook: (() => Promise<void>) | null) {
+  beforeBookSaveLockForTests = hook;
 }
 /**
  * Same compare-and-delete the Hunter lock uses. eval is part of LeadsRedis,
@@ -348,10 +359,22 @@ export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): 
   if (!redis) throw new Error("Redis is not configured");
   const today = edmontonToday();
   const desired = await withOutreachMarks(redis, liveCompanies(book.companies));
+  if (beforeBookSaveLockForTests) await beforeBookSaveLockForTests();
   const token = crypto.randomUUID();
   if (!(await acquireBookLock(redis, token))) throw new Error("Lead book is busy");
   try {
     const current = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const removeIds = options.removeIds ?? [];
+    if (removeIds.length > 0) {
+      const currentById = new Map(current.companies.map((company) => [company.id, company]));
+      const blocked = removeIds.flatMap((id) => {
+        const company = currentById.get(id);
+        return company && consentLogBlocksRemoval(company) ? [company] : [];
+      });
+      if (blocked.length > 0) {
+        throw new ConsentLogRemovalError(blocked.map((company) => company.org || company.id));
+      }
+    }
     const removed = parseRemovedCards(await redis.get<unknown>(LEADS_REMOVED_KEY));
     const merged = mergeSavedCompanies(current.companies, desired, removed, options);
     const companies = liveCompanies(merged.companies).map((company) => withTimingCache(company, today));
@@ -476,7 +499,12 @@ export async function replaceLeadsCompaniesBook(
     draftRevision: draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
   };
   const submitted = new Set(companies.map((company) => company.id));
-  const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
+  const dropping = loaded.book.companies.filter((company) => !submitted.has(company.id));
+  const blocked = dropping.filter((company) => consentLogBlocksRemoval(company));
+  if (blocked.length > 0) {
+    throw new ConsentLogRemovalError(blocked.map((company) => company.org || company.id));
+  }
+  const removeIds = dropping.map((company) => company.id);
   return (await saveBook(next, { removeIds, consentWriter: writer.trim() || "staff" })).book;
 }
 

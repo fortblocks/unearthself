@@ -699,6 +699,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
         checkedOn: "2026-12-01",
         narrows: true,
       },
+      evidence: { pageUrl: "https://other.example/team", checkedOn: "2026-12-01" },
     });
     assert.deepEqual(result, { ok: false, error: CONSENT_NOT_SAVED });
   });
@@ -749,6 +750,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
         checkedOn: "2026-12-01",
         narrows: true,
       },
+      evidence: { pageUrl: "https://other.example/team", checkedOn: "2026-12-01" },
     });
     assert.equal(result.ok, false);
     if (result.ok || !("reason" in result)) return;
@@ -876,6 +878,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
         checkedOn: "2026-12-01",
         narrows: true,
       },
+      evidence: { pageUrl: "https://other.example/team", checkedOn: "2026-12-01" },
     });
     assert.equal(first.ok, false);
     useConsentClockForTests(() => "2026-12-04T17:00:00.000Z");
@@ -890,6 +893,7 @@ describe("SOW D10 consent save", { concurrency: 1 }, () => {
         checkedOn: "2026-12-01",
         narrows: true,
       },
+      evidence: { pageUrl: "https://other.example/team", checkedOn: "2026-12-01" },
     });
     assert.equal(second.ok, false);
     const saved = (await redis.get<LeadsBook>(LEADS_KEY))?.companies.find((company) => company.id === "ada");

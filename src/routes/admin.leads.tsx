@@ -28,7 +28,7 @@ import {
   LeadCardActions,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
-import { consentDesk } from "@/lib/lead-consent";
+import { CONSENT_LEGACY_UNSTAMPED, consentDesk } from "@/lib/lead-consent";
 import { ConsentConflictPanel, skippedConsentCardsLine } from "@/lib/consent-conflict-view";
 import {
   clampMorningCount,
@@ -571,8 +571,10 @@ function LeadsPage() {
           {conflictSkip.length > 0 ? (
             <p className="mb-3 text-sm text-coal" data-conflict-skipped={String(conflictSkip.length)}>
               {skippedConsentCardsLine(
-                conflictSkip.length,
-                conflictSkip.map((id) => rows?.find((company) => company.id === id)?.org ?? id),
+                conflictSkip.map((id) => ({
+                  name: rows?.find((company) => company.id === id)?.org ?? id,
+                  legacy: bulkLines[id]?.reason === CONSENT_LEGACY_UNSTAMPED,
+                })),
               )}
             </p>
           ) : null}

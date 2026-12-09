@@ -1187,6 +1187,74 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
     assert.equal(sequence.cards[0]?.dnc.blocked, false);
   });
 
+  test("card views omit consentCopy and keep the hash and history pointer", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const copy = JSON.stringify({
+      emailSource: "https://secret.example/team",
+      apolloId: "person-secret",
+      history: [{ emailSource: "https://secret.example/team" }],
+    });
+    const event = {
+      eventId: "evt-copy",
+      type: "sent",
+      at: "2026-12-04T15:00:00.000Z",
+      consentCopy: copy,
+      consentCopyHash: "abc123hash",
+      consentHistoryIndex: 2,
+      consentHistoryRecordedAt: "2026-12-02T15:00:00.000Z",
+    };
+    const qualify = company({ id: "copy-qualify", domain: "qualify.example", email: "ada@qualify.example", hunterScore: 90 });
+    const sequenceCard = company({ id: "copy-sequence", domain: "sequence.example", email: "ada@sequence.example" });
+    const queued = company({ id: "copy-queued", domain: "queued.example", email: "ada@queued.example" });
+    await seed(redis, [qualify, sequenceCard, queued]);
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [qualify.id]: JSON.stringify({ cardId: qualify.id, touches: 0, domain: qualify.domain, events: [event] }),
+      [sequenceCard.id]: JSON.stringify({
+        cardId: sequenceCard.id,
+        touches: 1,
+        firstSentAt: event.at,
+        lastSentAt: event.at,
+        domain: sequenceCard.domain,
+        events: [event],
+      }),
+      [queued.id]: JSON.stringify({
+        cardId: queued.id,
+        touches: 0,
+        domain: queued.domain,
+        queue: { queuedAt: "2026-12-04T12:00:00.000Z", queuedBy: "desk@unearthself.xyz" },
+        events: [event],
+      }),
+    });
+    const views = [
+      "/api/hunter/read?view=outreach",
+      "/api/hunter/read?view=card&id=copy-qualify",
+      "/api/hunter/read?view=qualifying&limit=50",
+      "/api/hunter/read?view=in-sequence",
+      "/api/hunter/read?view=queued",
+    ];
+    for (const path of views) {
+      const response = await read(path);
+      assert.equal(response.status, 200, path);
+      const body = (await response.json()) as {
+        card?: { id?: string; outreach?: { events?: Array<Record<string, unknown>> } };
+        cards?: Array<{ id?: string; outreach?: { events?: Array<Record<string, unknown>> } }>;
+      };
+      const cards = body.card ? [body.card] : (body.cards ?? []);
+      const events = cards.flatMap((item) => item.outreach?.events ?? []);
+      assert.ok(events.length > 0, path);
+      for (const item of events) {
+        assert.equal("consentCopy" in item, false, path);
+        assert.equal(item.consentCopyHash, "abc123hash", path);
+        assert.equal(item.consentHistoryIndex, 2, path);
+        assert.equal(item.consentHistoryRecordedAt, "2026-12-02T15:00:00.000Z", path);
+      }
+      const text = JSON.stringify(body);
+      assert.equal(text.includes("secret.example"), false, path);
+      assert.equal(text.includes("person-secret"), false, path);
+    }
+  });
+
   test("unsubscribe: a valid link, a tampered link, and GET writes nothing", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);

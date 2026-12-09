@@ -16,7 +16,7 @@ import {
   CONSENT_RESOLUTIONS,
   type ConsentResolution,
 } from "./consent-conflict.ts";
-import { applyFieldEvidence, consentHasHumanField, readArcherEvidence, staffFieldEvidence } from "./lead-consent.ts";
+import { applyFieldEvidence, consentHasHumanField, creditArcherWrote, readArcherEvidence, staffFieldEvidence } from "./lead-consent.ts";
 import { consentNowIso, nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import {
   LEADS_KEY,
@@ -59,7 +59,7 @@ export type PendingReviewDraft = {
 
 export type StampedConsentResult =
   | { ok: true; book: LeadsBook; consent: LeadConsent }
-  | { ok: false; field: string }
+  | { ok: false; field: string; message?: string }
   | { ok: false; reason: typeof CONSENT_CHANGED }
   | { ok: false; reason: typeof CONSENT_STAFF_RECORD }
   | { ok: false; error: string };
@@ -99,8 +99,9 @@ export async function writeStampedCardConsent(input: {
    */
   conflict?: { findingOptedOut: boolean; humanOptedOut: boolean; narrows: boolean };
   /**
-   * Archer's Legal page. Omitted when the write already carries an https email source and a check date.
-   * Hunter does not use this argument. Staff evidence is taken from an https email source on the save.
+   * Archer's page and date for the fields this stamp changes. Both must be present, the page must
+   * equal the https email source, and the date must equal checkedOn. Hunter does not use this argument.
+   * Staff evidence is taken from an https email source on the save.
    */
   evidence?: unknown;
 }): Promise<StampedConsentResult> {
@@ -126,12 +127,13 @@ export async function writeStampedCardConsent(input: {
     }
     let consentBody = written.consent;
     if (input.writer === "archer") {
+      consentBody = creditArcherWrote(consentBody, company.consent);
       const evidence = readArcherEvidence(input.evidence, consentBody);
       if (!evidence.ok) {
-        result = { ok: false, field: evidence.field };
+        result = { ok: false, field: evidence.field, message: evidence.message };
         return result;
       }
-      consentBody = applyFieldEvidence(consentBody, { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn });
+      if (evidence.pageUrl) consentBody = applyFieldEvidence(consentBody, { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn });
     } else if (input.writer !== "hunter") {
       const staff = staffFieldEvidence(consentBody);
       if (staff) consentBody = { ...consentBody, evidence: staff };
@@ -325,7 +327,7 @@ function copyStampMeta(entry: ConsentHistoryEntry, consent: LeadConsent) {
   if (consent.source) entry.source = consent.source;
   if (consent.apolloId) entry.apolloId = consent.apolloId;
   if (consent.pulledOn) entry.pulledOn = consent.pulledOn;
-  if (consent.wrote?.length) entry.wrote = [...consent.wrote];
+  if (Array.isArray(consent.wrote)) entry.wrote = [...consent.wrote];
   if (consent.reason) entry.reason = consent.reason;
   if (consent.evidence) {
     const evidence: NonNullable<ConsentHistoryEntry["evidence"]> = {};

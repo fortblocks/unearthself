@@ -579,6 +579,7 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
           checkedOn: "2026-12-04",
           narrows: true,
         },
+        evidence: { pageUrl: "https://other.example/team", checkedOn: "2026-12-01" },
         conflict: { findingOptedOut: false, humanOptedOut: false, narrows: true },
       });
     const first = await write();
@@ -649,12 +650,33 @@ describe("CO-15 consent conflicts", { concurrency: 1 }, () => {
     assert.equal(html.includes(">Yes<"), false);
     assert.equal(html.includes(">No<"), false);
     assert.equal(
-      skippedConsentCardsLine(1, ["Northwind"]),
+      skippedConsentCardsLine([{ name: "Northwind", legacy: false }]),
       "1 card skipped: Northwind. Resolve the consent conflict on each card, then send again.",
     );
     assert.equal(
-      skippedConsentCardsLine(2, ["Northwind", "Range"]),
+      skippedConsentCardsLine([
+        { name: "Northwind", legacy: false },
+        { name: "Range", legacy: false },
+      ]),
       "2 cards skipped: Northwind, Range. Resolve the consent conflict on each card, then send again.",
+    );
+    assert.equal(
+      skippedConsentCardsLine([{ name: "Northwind", legacy: true }]),
+      "Sending skipped: this card needs a staff consent re-check. Northwind.",
+    );
+    assert.equal(
+      skippedConsentCardsLine([
+        { name: "Northwind", legacy: true },
+        { name: "Range", legacy: true },
+      ]),
+      "Sending skipped: these cards need a staff consent re-check. Northwind, Range.",
+    );
+    assert.equal(
+      skippedConsentCardsLine([
+        { name: "Northwind", legacy: true },
+        { name: "Range", legacy: false },
+      ]),
+      "1 card skipped: Range. Resolve the consent conflict on each card, then send again. Sending skipped: this card needs a staff consent re-check. Northwind.",
     );
   });
 
