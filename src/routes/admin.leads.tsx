@@ -28,7 +28,7 @@ import {
   LeadCardActions,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
-import { consentDesk, consentSendingHeld } from "@/lib/lead-consent";
+import { consentDesk } from "@/lib/lead-consent";
 import { ConsentConflictPanel, skippedConsentCardsLine } from "@/lib/consent-conflict-view";
 import {
   clampMorningCount,
@@ -755,7 +755,6 @@ function CompanyList({
           }}
           onOpenConfirm={() => {
             const opened = openLeadBulkConfirm({
-              held: consentSendingHeld(),
               selectionLocked,
               googleConnected: bulk.googleConnected,
               cards,
@@ -766,7 +765,6 @@ function CompanyList({
           }}
           onConfirm={() => {
             const decision = confirmLeadBulkSend({
-              held: consentSendingHeld(),
               sending: sendingRef.current || bulk.sending,
               items: confirmState?.items ?? null,
               cards,

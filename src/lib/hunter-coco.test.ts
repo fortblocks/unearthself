@@ -2269,8 +2269,11 @@ Chris`,
     assert.equal(page.includes("Consent saved, sending held."), false);
     assert.equal(page.includes("consent sending held pending CO-15"), false);
     const consent = readFileSync(new URL("./lead-consent.ts", import.meta.url), "utf8");
-    assert.equal(consent.includes("Consent saved. Sending is on hold until the consent rules are signed off."), true);
-    assert.equal(consent.includes('CONSENT_SENDING_HELD_REASON = "consent sending held pending CO-15"'), true);
+    assert.equal(consent.includes("Consent saved. Sending is on hold until the consent rules are signed off."), false);
+    assert.equal(consent.includes("Sending is on hold until the consent rules are signed off."), false);
+    assert.equal(consent.includes("CONSENT_SENDING_HELD"), false);
+    assert.equal(consent.includes("consent sending held pending CO-15"), false);
+    assert.equal(consent.includes("Sending held"), false);
     setOutreachSendEnabledForTests(null);
     assert.equal(OUTREACH_SEND_ENABLED, true);
     globalThis.fetch = (async () => {

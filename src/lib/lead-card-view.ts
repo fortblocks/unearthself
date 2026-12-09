@@ -13,15 +13,7 @@ import { greetingNameCheck } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { sentDeskLine } from "./chris-gmail-desk.ts";
 import { wordCount } from "./lead-copy.ts";
-import {
-  CONSENT_FROM_LINE,
-  CONSENT_HOLD_NONE,
-  CONSENT_NOT_SENT,
-  CONSENT_SENDING_HELD_REASON,
-  consentHoldSentence,
-  consentSendingHeld,
-  type ConsentDesk,
-} from "./lead-consent.ts";
+import type { ConsentDesk } from "./lead-consent.ts";
 import type { Company } from "./lead-score.ts";
 import { StatusChip } from "../components/desk/StatusChip.ts";
 import { isTestCard } from "./test-card.ts";
@@ -309,29 +301,7 @@ function consentPanel(consent?: ConsentDesk) {
   );
 }
 
-/** One hold banner per card, beside Send now. The internal CO-15 reason is not in this copy. */
-function holdBanner(cardId: string, consent?: ConsentDesk) {
-  if (!consentSendingHeld()) return null;
-  return createElement(
-    "div",
-    { id: `send-hold-${cardId}`, className: "grid gap-1", "data-send-hold": "true", "data-send-path": "explicit" },
-    createElement("p", { className: "text-sm text-coal" }, consentHoldSentence(Boolean(consent?.complete))),
-    createElement("p", { className: "text-sm text-coal" }, CONSENT_FROM_LINE),
-    createElement(
-      "p",
-      null,
-      createElement(
-        "span",
-        { className: "inline-flex border border-line bg-fossil px-2 py-0.5 text-xs font-semibold text-coal" },
-        CONSENT_NOT_SENT,
-      ),
-    ),
-    consent?.recorded ? null : createElement("p", { className: "text-sm text-coal" }, CONSENT_HOLD_NONE),
-  );
-}
-
 function sendNowButton(cardId: string, onClick: (() => void) | undefined, disabled: boolean) {
-  const held = consentSendingHeld();
   return createElement(
     "button",
     {
@@ -340,7 +310,6 @@ function sendNowButton(cardId: string, onClick: (() => void) | undefined, disabl
       className: disabled ? heldDisabledClass : primaryClass,
       disabled,
       "aria-disabled": disabled ? "true" : "false",
-      ...(held ? { "aria-describedby": `send-hold-${cardId}` } : {}),
       onClick: disabled ? undefined : onClick,
     },
     "Send now",
@@ -517,9 +486,8 @@ export function LeadCardActions({
               : null,
             createElement("button", { type: "button", className: buttonClass, onClick: onPreview }, "Preview"),
             consentBlock,
-            holdBanner(cardId, consent),
-            sendNowButton(cardId, onSend, !sendEnabled || consentSendingHeld()),
-            sendReason && sendReason !== CONSENT_SENDING_HELD_REASON
+            sendNowButton(cardId, onSend, !sendEnabled),
+            sendReason
               ? createElement("p", { className: "text-sm text-coal", "data-send-refusal": "true" }, sendReason)
               : null,
             ...sendRules.map((rule) => createElement("p", { key: rule, className: "text-sm text-shale" }, rule)),

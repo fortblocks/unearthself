@@ -39,7 +39,7 @@ import { dncField, makeDncEntry, reserveCounter, resetMayTouch } from "./hunter-
 import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED, consentFacts, consentRecordHash, useConsentConflictReadForTests } from "./consent-conflict.ts";
 import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
 import { LeadCardActions, emptyCoco } from "./lead-card-view.ts";
-import { readConsentWrite, CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, EVIDENCE_NOT_RECORDED, consentDesk, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
+import { readConsentWrite, EVIDENCE_NOT_RECORDED, consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { resolveConsentConflictRecord, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
@@ -299,12 +299,10 @@ describe("human outreach send", { concurrency: 1 }, () => {
     process.env.HUNTER_WRITE_TOKEN = WRITE;
     process.env.VERCEL_GIT_COMMIT_SHA = "abc123deadbeef";
     setHumanSendModeForTests("live");
-    useConsentSendingHeldForTests(false);
   });
 
   afterEach(() => {
     setHumanSendModeForTests(null);
-    useConsentSendingHeldForTests(null);
     useConsentConflictReadForTests(null);
     useBeforeOutreachSendRawForTests(null);
     useRedisClientForTests(null);
@@ -1769,32 +1767,56 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(hookedKept.drafts?.["1"]?.body, hookedStored);
   });
 
-  test("send now and send current refuse while the consent hold is on and sending is enabled", async () => {
+  test("a fully consented checked card passes the send gate", async () => {
     assert.equal(OUTREACH_SEND_ENABLED, true);
-    assert.equal(CONSENT_SENDING_HELD, true);
-    useConsentSendingHeldForTests(null);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
-    const card = company({ id: "held-send" });
-    const letter = passingLetter(card);
-    await seed(redis, card, letter.body, letter.subject);
+    const nowCard = company({ id: "consented-now" });
+    const currentCard = company({
+      id: "consented-current",
+      domain: "current.example",
+      email: "ada@current.example",
+    });
+    assert.equal(nowCard.cocoDraft, "checked");
+    assert.equal(currentCard.cocoDraft, "checked");
+    assert.equal(consentSendRefusal(nowCard), "");
+    assert.equal(consentSendRefusal(currentCard), "");
+    const nowLetter = passingLetter(nowCard);
+    const currentLetter = passingLetter(currentCard);
+    await seed(redis, nowCard, nowLetter.body, nowLetter.subject);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), currentCard] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [currentCard.id]: JSON.stringify({
+        cardId: currentCard.id,
+        touches: 0,
+        events: [],
+        drafts: {
+          "1": { subject: currentLetter.subject, body: currentLetter.body, experimentId: "exp-1", variantId: "var-a" },
+        },
+      }),
+    });
     const mail = sender();
-    const now = await sendReady(redis, card, mail);
-    assert.equal(now.result.ok, false);
-    assert.equal(now.result.reason, CONSENT_SENDING_HELD_REASON);
-    const current = await sendOutreachCurrent({ cardId: card.id, touch: 1, sender: mail, actor: "chris@unearthself.xyz" });
-    assert.equal(current.ok, false);
-    assert.equal(current.reason, CONSENT_SENDING_HELD_REASON);
-    assert.equal(mail.sent.length, 0);
-    await redis.set(HUMAN_SEND_HALT_KEY, "1");
-    const halted = await sendReady(redis, card, mail);
-    assert.equal(halted.result.reason, "halt");
-    await redis.del(HUMAN_SEND_HALT_KEY);
-    const entry = makeDncEntry({ domain: card.domain, reason: "dont-contact", today: edmontonToday() });
-    await redis.hset(HUNTER_DNC_KEY, { [dncField(entry)]: JSON.stringify(entry) });
-    const listed = await sendReady(redis, card, mail);
-    assert.equal(listed.result.reason, "do-not-contact");
-    assert.equal(mail.sent.length, 0);
+    const now = await sendReady(redis, nowCard, mail);
+    assert.equal(now.result.ok, true, now.result.reason);
+    const current = await sendOutreachCurrent({
+      cardId: currentCard.id,
+      touch: 1,
+      sender: mail,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(current.ok, true, current.reason);
+    assert.equal(mail.sent.length, 2);
+    const log = (await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).map(
+      (line) => JSON.parse(line) as { result?: string; gates?: { consent?: boolean | null } },
+    );
+    assert.equal(log.length, 2);
+    assert.equal(log.every((row) => row.result === "sent" && row.gates?.consent === true), true);
+  });
+
+  test("an open conflict, a legacy unstamped record, an unchecked draft, and the daily cap still refuse", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
     const conflicted = company({
       id: "open-conflict",
       domain: "conflict.example",
@@ -1815,6 +1837,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     ];
     const conflictLetter = passingLetter(conflicted);
     await seed(redis, conflicted, conflictLetter.body, conflictLetter.subject);
+    const mail = sender();
     const blocked = await sendReady(redis, conflicted, mail);
     assert.equal(blocked.result.reason, CONSENT_CONFLICT_OPEN);
     const malformed = company({
@@ -1870,12 +1893,36 @@ describe("human outreach send", { concurrency: 1 }, () => {
     });
     const unread = await sendReady(redis, legacy, mail);
     assert.equal(unread.result.reason, CONSENT_CONFLICT_OPEN);
+    useConsentConflictReadForTests(null);
+    const unchecked = company({
+      id: "unchecked-draft",
+      domain: "unchecked.example",
+      email: "ada@unchecked.example",
+      cocoDraft: "drafted",
+    });
+    assert.equal(unchecked.cocoDraft, "drafted");
+    const uncheckedLetter = passingLetter(unchecked);
+    await seed(redis, unchecked, uncheckedLetter.body, uncheckedLetter.subject);
+    const uncheckedMail = sender();
+    const uncheckedSend = await sendReady(redis, unchecked, uncheckedMail);
+    assert.equal(uncheckedSend.result.ok, false);
+    assert.equal(uncheckedSend.result.reason, "coco-draft");
+    assert.equal(uncheckedMail.sent.length, 0);
+    await redis.set(humanSendCapKey(edmontonToday()), HUMAN_SEND_DAILY_CAP);
+    const capped = company({ id: "cap-still", domain: "cap.example", email: "ada@cap.example" });
+    assert.equal(capped.cocoDraft, "checked");
+    assert.equal(consentSendRefusal(capped), "");
+    const capLetter = passingLetter(capped);
+    await seed(redis, capped, capLetter.body, capLetter.subject);
+    const capMail = sender();
+    const capSend = await sendReady(redis, capped, capMail);
+    assert.equal(capSend.result.ok, false);
+    assert.equal(capSend.result.reason, "cap");
+    assert.equal(capMail.sent.length, 0);
     assert.equal(mail.sent.length, 0);
   });
 
-  test("a sent event stores the consent record version when the hold is off for the test", async () => {
-    assert.equal(CONSENT_SENDING_HELD, true);
-    useConsentSendingHeldForTests(false);
+  test("a sent event stores the consent record version", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({
@@ -2059,7 +2106,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(after?.consentHistoryRecordedAt, consent.recordedAt);
   });
 
-  test("a card with consent and no evidence still passes the consent check, and the hold still refuses", async () => {
+  test("a card with consent and no evidence still passes the consent check and the send", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({
@@ -2091,19 +2138,13 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const letter = passingLetter(card);
     await seed(redis, card, letter.body, letter.subject);
     const mail = sender();
-    useConsentSendingHeldForTests(null);
-    const held = await sendReady(redis, card, mail);
-    assert.equal(held.result.ok, false);
-    assert.equal(held.result.reason, CONSENT_SENDING_HELD_REASON);
-    assert.equal(mail.sent.length, 0);
-    useConsentSendingHeldForTests(false);
     const sent = await sendReady(redis, card, mail);
     assert.equal(sent.result.ok, true, sent.result.reason);
     assert.equal(sent.result.reason.includes("evidence"), false);
+    assert.equal(mail.sent.length, 1);
     const log = (await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).map(
       (line) => JSON.parse(line) as { result?: string; reason?: string; gates?: { consent?: boolean | null } },
     );
-    assert.equal(log[0]?.reason, CONSENT_SENDING_HELD_REASON);
     assert.equal(log.at(-1)?.result, "sent");
     assert.equal(log.at(-1)?.gates?.consent, true);
     assert.equal(log.at(-1)?.reason?.includes("evidence"), false);
@@ -2307,7 +2348,6 @@ describe("human outreach send", { concurrency: 1 }, () => {
   });
 
   test("a legacy unstamped record is still refused on send", async () => {
-    useConsentSendingHeldForTests(false);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({
@@ -2332,9 +2372,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(mail.sent.length, 0);
   });
 
-  test("a differing finding refuses Send, and a resolve then allows it when the hold hook is off", async () => {
-    assert.equal(CONSENT_SENDING_HELD, true);
-    useConsentSendingHeldForTests(false);
+  test("a differing finding refuses Send, and a resolve then allows it", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({
@@ -2385,11 +2423,9 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(saved?.consent?.history?.length, 1);
     assert.equal(saved?.consentConflicts?.length, 1);
     assert.equal(saved?.consentConflicts?.[0]?.events.length, 1);
-    assert.equal(CONSENT_SENDING_HELD, true);
   });
 
   test("a conflict written after the first check and before sendRaw is refused", async () => {
-    useConsentSendingHeldForTests(false);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({
@@ -2439,7 +2475,6 @@ describe("human outreach send", { concurrency: 1 }, () => {
   });
 
   test("a missing card at the re-read before sendRaw is refused", async () => {
-    useConsentSendingHeldForTests(false);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "missing-reread" });
@@ -2459,7 +2494,6 @@ describe("human outreach send", { concurrency: 1 }, () => {
   });
 
   test("a conflict written during sendRaw is recorded open and the message is not unsent", async () => {
-    useConsentSendingHeldForTests(false);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const card = company({ id: "during-send" });
@@ -2501,7 +2535,6 @@ describe("human outreach send", { concurrency: 1 }, () => {
   });
 
   test("a DNC card with an Archer opt-out conflict stays refused by DNC after either resolution", async () => {
-    useConsentSendingHeldForTests(false);
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const consent = {
