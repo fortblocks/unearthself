@@ -31,5 +31,5 @@ export function countHeldNoEmail<T extends { email?: string | null; isTestCard?:
 export function leadsForCounts<
   T extends { email?: string | null; isTestCard?: boolean; place?: string | null; city?: string | null; review?: string | null },
 >(cards: readonly T[]): T[] {
-  return cards.filter((card) => !isTestCard(card) && hasUsableEmail(card) && !countryHoldReason(card) && card.review !== "held");
+  return cards.filter((card) => !isTestCard(card) && hasUsableEmail(card) && !countryHoldReason(card) && card.review !== "held" && card.review !== "research");
 }

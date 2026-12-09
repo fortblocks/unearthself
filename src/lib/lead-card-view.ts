@@ -80,7 +80,7 @@ export function storedJudgmentHides(company: { buyerJudgment?: unknown }) {
  */
 export function leadOnDesk(company: Company, _blocked: readonly string[] = []) {
   if (isTestCard(company)) return false;
-  if (company.review === "held") return false;
+  if (company.review === "held" || company.review === "research") return false;
   return leadInPhaseOne(company) && hasPublishedEmail(company) && emailableLead(company) && !storedJudgmentHides(company);
 }
 

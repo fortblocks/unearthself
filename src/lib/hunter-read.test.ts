@@ -668,6 +668,13 @@ type SnapshotBody = {
   month: { spendActual: number };
   runs: unknown[];
   cards: SnapshotCard[];
+  feed: {
+    nightly: number;
+    held: { total: number };
+    fedTonight: { total: number };
+    shortfall: { total: number; canada: number; unitedStates: number };
+  };
+  reveal: { cap: number; weekdaysLeft: number };
   total?: number;
   limit?: number;
   offset?: number;
@@ -850,7 +857,15 @@ test("GET /api/hunter/read keeps the 40-card snapshot when no page params are se
     assert.equal(plain.status, 200);
     assert.equal(plain.headers.get("cache-control"), "no-store");
     const body = (await plain.json()) as SnapshotBody;
-    assert.deepEqual(Object.keys(body).sort(), ["cards", "expiredBook", "month", "paused", "runs", "today"]);
+    assert.deepEqual(Object.keys(body).sort(), ["cards", "expiredBook", "feed", "month", "paused", "reveal", "runs", "today"]);
+    assert.equal(body.feed.nightly, 48);
+    assert.equal(typeof body.feed.held.total, "number");
+    assert.equal(typeof body.feed.fedTonight.total, "number");
+    assert.equal(typeof body.feed.shortfall.total, "number");
+    assert.equal(typeof body.feed.shortfall.canada, "number");
+    assert.equal(typeof body.feed.shortfall.unitedStates, "number");
+    assert.equal(typeof body.reveal.cap, "number");
+    assert.equal(typeof body.reveal.weekdaysLeft, "number");
     assert.equal(body.paused, true);
     assert.equal(body.today.calls, 3);
     assert.equal(body.today.cardsFiled, 2);

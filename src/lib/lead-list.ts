@@ -14,7 +14,7 @@ export function companiesForLeadCounts<
 }
 
 export function companiesForLeadLists<T extends { review?: string | null }>(companies: readonly T[], showArchived: boolean): T[] {
-  const open = companies.filter((company) => company.review !== "held");
+  const open = companies.filter((company) => company.review !== "held" && company.review !== "research");
   if (showArchived) return open;
   return open.filter((company) => !leadIsArchived(company));
 }
