@@ -12,8 +12,12 @@
  * A company-wide stop is still only removeCompany on an opt-out. It is keyed on each matched card's company domain, never on a free-mail host.
  * An opt-out or a hard bounce is applied to every card on that address.
  * The same type and Gmail message id posted again changes nothing. A different type, or an opt-out that widens to the company, is stored.
- * A soft bounce is stored and marked soft. It does not write a permanent suppression.
- * An opt-out or hard bounce with no matching card is kept on the do-not-contact list and appended to the unmatched log.
+ * A bounce whose bounceKind is missing or invalid is hard when bounceCode is a permanent SMTP code:
+ * an enhanced 5.x.x or a three-digit 5xx. An explicit bounceKind of soft stays soft, whatever the code says.
+ * The stored bounceCode is kept as sent. A soft bounce is stored and marked soft. It does not write a permanent suppression.
+ * An event with no matching card is appended to the unmatched log. A reply or a soft bounce is logged only.
+ * An opt-out or a hard bounce with no matching card is kept on the do-not-contact list and appended to the unmatched log.
+ * An explicit cardId that does not exist, or that does not match the email, is refused.
  * This route does not send, reply, or draft. This file does not set the token.
  *
  * {
@@ -59,6 +63,8 @@ const MAX_BODY_BYTES = 4_096;
 const MAX_EVENTS = 50;
 const MAX_TEXT = 500;
 const CARD_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const PERMANENT_ENHANCED = /^5\.\d{1,3}\.\d{1,3}$/;
+const PERMANENT_BASIC = /^5\d{2}$/;
 const KINDS = new Set(["reply", "opt-out", "bounce"]);
 const ALLOWED = new Set([
   "type",
@@ -130,8 +136,16 @@ function eventTime(value: unknown, now: number): { at: string; rawAt?: string } 
   return at === raw ? { at } : { at, rawAt: raw.slice(0, MAX_TEXT) };
 }
 
-function bounceKindOf(value: unknown): BounceKind | undefined {
-  return value === "hard" || value === "soft" ? value : undefined;
+function permanentSmtpCode(value: unknown) {
+  const code = clip(value);
+  return PERMANENT_ENHANCED.test(code) || PERMANENT_BASIC.test(code);
+}
+
+/** Explicit hard or soft wins. A missing or invalid kind is hard when the SMTP code is permanent. */
+function bounceKindOf(kind: unknown, type: string, bounceCode: unknown): BounceKind | undefined {
+  if (kind === "hard" || kind === "soft") return kind;
+  if (type === "bounce" && permanentSmtpCode(bounceCode)) return "hard";
+  return undefined;
 }
 
 function suppresses(type: Kind, bounceKind: BounceKind | undefined) {
@@ -386,7 +400,7 @@ function readWatch(row: Record<string, unknown>, now: number, lenient: boolean):
   const messageId = text(row.messageId);
   if (!messageId || messageId.length > 2000) return { event: null, field: "messageId", unknown: Boolean(unknown) };
   const timed = eventTime(row.at, now);
-  const bounceKind = bounceKindOf(row.bounceKind);
+  const bounceKind = bounceKindOf(row.bounceKind, type, row.bounceCode);
   let removeCompany = false;
   if ("removeCompany" in row && row.removeCompany != null) {
     if (typeof row.removeCompany !== "boolean" || (row.removeCompany && type !== "opt-out")) {
@@ -450,7 +464,7 @@ export async function handleReplyWatcher(request: Request) {
     const now = Date.now();
     const type = typeof row.type === "string" && KINDS.has(row.type) ? (row.type as Kind) : "";
     const email = emailAddress(row.email);
-    const earlyKind = bounceKindOf(row.bounceKind);
+    const earlyKind = bounceKindOf(row.bounceKind, type, row.bounceCode);
     const redis = await getRedisClient();
     if (!redis) return finish(503, { error: "Unavailable", retryable: true });
     if (type && email && suppresses(type, earlyKind)) {
@@ -474,6 +488,9 @@ export async function handleReplyWatcher(request: Request) {
           recordedAt: new Date(now).toISOString(),
         };
         if (timed.rawAt) kept.rawAt = timed.rawAt;
+        if (earlyKind) kept.bounceKind = earlyKind;
+        const bounceCode = clip(row.bounceCode);
+        if (bounceCode) kept.bounceCode = bounceCode;
         await logUnmatched(redis, kept, parsed.field ?? "invalid");
         return finish(200, { ok: true, type, unmatched: true });
       }
@@ -495,11 +512,11 @@ export async function handleReplyWatcher(request: Request) {
       }
     }
     if (selected.length === 0) {
-      if (suppresses(event.type, event.bounceKind)) {
-        await logUnmatched(redis, event, "unmatched");
-        return finish(200, { ok: true, type: event.type, unmatched: true });
+      if (event.cardId && !suppresses(event.type, event.bounceKind)) {
+        return finish(404, { error: "unknown-recipient" });
       }
-      return finish(404, { error: "unknown-recipient" });
+      await logUnmatched(redis, event, "unmatched");
+      return finish(200, { ok: true, type: event.type, unmatched: true });
     }
     const capped = selected.filter((company) => capBlocks(company, event) && !replyWatchDuplicate(company.replyWatch?.events ?? [], event));
     if (capped.length === selected.length) return finish(409, { error: "event-cap" });
