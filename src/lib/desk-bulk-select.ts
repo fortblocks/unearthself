@@ -17,6 +17,7 @@ export const BULK_CONFIRM_BUTTON = "Send these";
 export const BULK_CANCEL_BUTTON = "Cancel";
 export const BULK_CLOSE_BUTTON = "Close";
 export const BULK_CONSENT_LINE = "Every card has a complete consent record.";
+export const BULK_READY_LINE = "These letters can send.";
 export const BULK_NOTHING_LINE = "Nothing to send. The selected letters are no longer ready.";
 
 export type BulkSelection = "none" | "some" | "all";
@@ -65,7 +66,7 @@ export type BulkLeftOut = {
 export type BulkConsentSplit = {
   /** Selected letters considered for Send All. */
   n: number;
-  /** How many of those consentSendRefusal left out. */
+  /** How many of those the remaining consent refusal left out. A Canadian record is not a refusal. */
   k: number;
   passIds: string[];
   leftOut: BulkLeftOut[];
@@ -104,7 +105,8 @@ function consentGapFields(card: ConsentFields) {
 
 /**
  * A visible card is sendable when Coco's letter is checked, that touch has not been sent,
- * and consentSendRefusal is empty. Anything else stays on the list with a disabled checkbox.
+ * and the remaining consent refusal is empty. A Canadian record is not a refusal.
+ * Anything else stays on the list with a disabled checkbox.
  */
 export function bulkSendChoice(card: LetterCard & ConsentFields) {
   const letter = letterChoice(card);
@@ -114,9 +116,18 @@ export function bulkSendChoice(card: LetterCard & ConsentFields) {
   return { sendable: true, reason: "" };
 }
 
+/** The all-clear line. It claims a complete record only when every passing card has one. */
+function passLine(cards: readonly BulkCard[], passIds: readonly string[]) {
+  if (passIds.length === 0) return BULK_CONSENT_LINE;
+  const passing = new Set(passIds);
+  const rows = cards.filter((card) => passing.has(card.id));
+  if (rows.every((card) => consentDesk(card).complete)) return BULK_CONSENT_LINE;
+  return BULK_READY_LINE;
+}
+
 /**
- * Split the selected letters by consentSendRefusal.
- * Only an empty refusal passes. n is the selected count. k is how many were left out.
+ * Split the selected letters by the remaining consent refusal.
+ * A Canadian record passes. Only an empty refusal passes. n is the selected count. k is how many were left out.
  */
 export function splitBulkConsent(cards: readonly BulkCard[]): BulkConsentSplit {
   const passIds: string[] = [];
@@ -136,7 +147,7 @@ export function splitBulkConsent(cards: readonly BulkCard[]): BulkConsentSplit {
   if (k > 0) {
     return { n, k, passIds, leftOut, line: bulkLeftOutLine(k, n), nothingToSend: false };
   }
-  return { n, k, passIds, leftOut, line: BULK_CONSENT_LINE, nothingToSend: false };
+  return { n, k, passIds, leftOut, line: passLine(cards, passIds), nothingToSend: false };
 }
 
 /** Letter-ready cards in the selection, then the consent split. Checked letters that fail consent stay in n and are left out. */

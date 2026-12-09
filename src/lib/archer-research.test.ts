@@ -8,7 +8,7 @@ import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
 import { applyApolloContact } from "./apollo.ts";
 import { applyHunterApolloEmail } from "./hunter-consent.ts";
-import { canonicalUsState, consentSendRefusal } from "./lead-consent.ts";
+import { canonicalUsState, consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { useConsentClockForTests } from "./lead-consent-clock.ts";
 import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
 import { leadOnDefaultView } from "./coco-draft.ts";
@@ -1487,7 +1487,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(stored?.consent, undefined);
   });
 
-  test("an Apollo-sourced Canadian card keeps Archer's check and still refuses without it", async () => {
+  test("an Apollo-sourced Canadian card keeps Archer's check and does not refuse Send without it", async () => {
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     const redis = use(memoryRedis());
     const revealed = applyApolloContact(
@@ -1515,12 +1515,17 @@ describe("archer predraft", { concurrency: 1 }, () => {
     );
     assert.equal(revealed.emailSource, "Apollo");
     assert.equal(revealed.consent, undefined);
-    assert.match(consentSendRefusal(revealed), /no unsolicited statement/);
-    assert.match(consentSendRefusal(revealed), /role fit/);
+    assert.equal(consentSendRefusal(revealed), "");
+    assert.equal(consentDesk(revealed).lines.some((line) => line.text === "Missing: no unsolicited statement"), true);
+    assert.equal(consentDesk(revealed).lines.some((line) => line.text === "Missing: role fit"), true);
     const hunter = applyHunterApolloEmail({ ...revealed, id: "apollo-hunter" });
     assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.noUnsolicitedStatement : "set", undefined);
     assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.roleFit : "set", undefined);
-    assert.equal(consentSendRefusal(hunter), "Missing: date checked, no unsolicited statement, role fit");
+    assert.equal(consentSendRefusal(hunter), "");
+    assert.equal(
+      consentDesk(hunter).lines.filter((line) => line.missing).map((line) => line.label).join(),
+      "checkedOn,noUnsolicitedStatement,roleFit",
+    );
     const dateOnly = { ...revealed, id: "apollo-date" };
     await seed(redis, [revealed, hunter, dateOnly]);
     const evidence = { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-01" };
@@ -1554,8 +1559,9 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.ok(savedBare && savedHunter && savedDate);
     assert.equal(consentSendRefusal(savedBare), "");
     assert.equal(consentSendRefusal(savedHunter), "");
-    assert.match(consentSendRefusal(savedDate), /no unsolicited statement/);
-    assert.match(consentSendRefusal(savedDate), /role fit/);
+    assert.equal(consentSendRefusal(savedDate), "");
+    assert.equal(consentDesk(savedDate).lines.some((line) => line.text === "Missing: no unsolicited statement"), true);
+    assert.equal(consentDesk(savedDate).lines.some((line) => line.text === "Missing: role fit"), true);
     assert.equal(savedDate.consent?.country === "Canada" ? savedDate.consent.noUnsolicitedStatement : "set", undefined);
     assert.equal(savedDate.consent?.country === "Canada" ? savedDate.consent.roleFit : "set", undefined);
     assert.equal(savedBare.consent?.country === "Canada" ? savedBare.consent.noUnsolicitedStatement : "", "yes");

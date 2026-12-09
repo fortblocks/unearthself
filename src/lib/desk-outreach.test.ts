@@ -596,12 +596,9 @@ describe("desk preview and send", { concurrency: 1 }, () => {
       email: HUMAN_SEND_ACCOUNT,
       buyerName: "Ada North",
       sourceUrl: "https://copy-refused.example/about",
-      consent: {
-        country: "Canada",
-        emailSource: "Apollo",
-        recordedAt: "2026-12-02T15:00:00.000Z",
-        writer: "desk@unearthself.xyz",
-      },
+      place: "Denver, Colorado, United States",
+      city: "Elsewhere",
+      consent: undefined,
     });
     await seedBook(
       redis,
@@ -616,6 +613,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(result.results[0]?.ok, true, result.results[0]?.reason);
     assert.equal(result.results[1]?.ok, true, result.results[1]?.reason);
     assert.equal(result.results[2]?.ok, false);
+    assert.equal(result.results[2]?.reason, "Missing: state");
     for (const card of [first, second]) {
       const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
       const record = JSON.parse(String(raw)) as {
@@ -935,26 +933,33 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.match(gmail, /runSendDeskOutreachAll\(/);
   });
 
-  test("Send All counts a legacy unstamped refusal in the blocked ids", async () => {
+  test("Send All counts a legacy unstamped United States refusal in the blocked ids", async () => {
     setHumanSendModeForTests("live");
     const cookie = await staffCookie();
     const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
     assert.equal(issued.ok, true);
     if (!issued.ok) return;
     await storeGrant(redis, new Date(GRANTED).toISOString());
-    const [legacy, clear] = await readyCards(redis, [
-      { id: "legacy-card", org: "Legacy Co" },
-      { id: "clear-card", org: "Clear Co" },
-    ]);
-    assert.ok(legacy?.consent && clear);
-    const unstamped = { ...legacy.consent };
-    delete unstamped.recordedAt;
-    delete unstamped.writer;
-    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
-    await redis.set(LEADS_KEY, {
-      ...(book ?? { companies: [] }),
-      companies: (book?.companies ?? []).map((item) => (item.id === legacy.id ? { ...item, consent: unstamped } : item)),
+    const legacy = company({
+      id: "legacy-card",
+      org: "Legacy Co",
+      domain: "legacy-card.example",
+      email: HUMAN_SEND_ACCOUNT,
+      buyerName: "Ada North",
+      sourceUrl: "https://legacy-card.example/about",
+      emailSource: "https://legacy-card.example/contact",
+      whySources: [{ url: "https://legacy-card.example/about", label: "About" }],
+      place: "Denver, Colorado, United States",
+      city: "Elsewhere",
+      consent: { country: "United States", state: "Colorado" },
     });
+    const clear = chrisCard("clear-card", "Clear Co");
+    const legacyLetter = passingLetter(legacy);
+    const clearLetter = passingLetter(clear);
+    await seedBook(redis, [
+      { card: legacy, body: legacyLetter.body, subject: legacyLetter.subject },
+      { card: clear, body: clearLetter.body, subject: clearLetter.subject },
+    ]);
     const bulk = await withStaff(cookie, ORIGIN, () =>
       runSendDeskOutreachAll({ cardIds: [legacy.id, clear.id], csrfToken: issued.token }),
     );
