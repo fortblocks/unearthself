@@ -201,6 +201,8 @@ export type ConsentDeskLine = {
   detail?: string;
   /** Set when `detail` is Hunter's Apollo id and pull date. */
   evidenceKind?: "apollo";
+  /** Visible only. Set when this line's send snapshot evidence is `none`. It does not refuse a send. */
+  evidenceNote?: string;
   /**
    * Archer evidence. The label is the page name, never the bare URL.
    * `before` and `after` sit around the link, for example "Checked " and " on 4 Dec 2026".
@@ -333,18 +335,22 @@ function canadaLines(consent: LeadConsent | null | undefined): ConsentDeskLine[]
 function unitedStatesLine(consent: LeadConsent | null | undefined, flags: readonly string[]): ConsentDeskLine {
   const state = consent?.country === "United States" ? canonicalUsState(consent.state) : "";
   if (!state) {
-    if (flags.includes(APOLLO_STATE_UNKNOWN)) {
-      return { label: "state", text: "Missing: state", missing: true, chip: "warn", chipText: APOLLO_STATE_UNKNOWN };
-    }
-    return missingLine("state", "state");
+    const missing = flags.includes(APOLLO_STATE_UNKNOWN)
+      ? { label: "state", text: "Missing: state", missing: true, chip: "warn" as const, chipText: APOLLO_STATE_UNKNOWN }
+      : missingLine("state", "state");
+    return markUnrecorded(missing, consent, "state");
   }
   if (consent?.country === "United States" && consent.writer === HUNTER_CONSENT_WRITER) {
-    return {
-      label: "state",
-      text: hunterApolloStateLine(state, consent.apolloId || consent.source || "", consent.pulledOn ?? ""),
-      missing: false,
-      detail: HUNTER_BOT_LINE,
-    };
+    return markUnrecorded(
+      {
+        label: "state",
+        text: hunterApolloStateLine(state, consent.apolloId || consent.source || "", consent.pulledOn ?? ""),
+        missing: false,
+        detail: HUNTER_BOT_LINE,
+      },
+      consent,
+      "state",
+    );
   }
   return withFieldEvidence({ label: "state", text: `State: ${state}`, missing: false }, consent, "state");
 }
@@ -398,6 +404,8 @@ export const CONSENT_HOLD_INCOMPLETE = "Sending is on hold until the consent rul
 export const CONSENT_HOLD_NONE = "No consent record yet.";
 export const CONSENT_FROM_LINE = "From chris@badlandsbootcamp.com";
 export const CONSENT_NOT_SENT = "Not sent";
+/** Desk label when a line's send snapshot evidence is `none`. Visible only. It does not refuse a send. */
+export const EVIDENCE_NOT_RECORDED = "Evidence not recorded";
 export const SEND_ALL_HELD_LABEL = "Sending held";
 export const SEND_ALL_HELD_HELPER = CONSENT_HOLD_INCOMPLETE;
 
@@ -524,10 +532,21 @@ export function consentPageLabel(pageUrl: string): string {
   return `${host}${path}`;
 }
 
+function evidenceWasRecorded(evidence: ConsentEvidence | undefined) {
+  return Boolean(evidence?.pageUrl || evidence?.checkedOn || evidence?.apolloId || evidence?.pulledOn);
+}
+
+/** A line with no recorded evidence is labelled. The label is not a send refusal. */
+function markUnrecorded(line: ConsentDeskLine, consent: LeadConsent | null | undefined, field: ConsentFieldName): ConsentDeskLine {
+  const evidence = consent ? consentFieldStamp(consent, field)?.evidence : undefined;
+  if (evidenceWasRecorded(evidence)) return line;
+  return { ...line, evidenceNote: EVIDENCE_NOT_RECORDED };
+}
+
 function withFieldEvidence(line: ConsentDeskLine, consent: LeadConsent | null | undefined, field: ConsentFieldName): ConsentDeskLine {
-  if (!consent || line.missing) return line;
+  if (!consent || line.missing) return markUnrecorded(line, consent, field);
   const evidence = consentFieldStamp(consent, field)?.evidence;
-  if (!evidence) return line;
+  if (!evidenceWasRecorded(evidence) || !evidence) return markUnrecorded(line, consent, field);
   if (evidence.pageUrl && evidence.checkedOn) {
     const date = formatConsentPulledDate(evidence.checkedOn);
     if (!date) return line;
@@ -549,7 +568,7 @@ function withFieldEvidence(line: ConsentDeskLine, consent: LeadConsent | null | 
       evidenceKind: "apollo",
     };
   }
-  return line;
+  return markUnrecorded(line, consent, field);
 }
 
 const ARCHER_EVIDENCE_KEYS = new Set(["pageUrl", "checkedOn"]);

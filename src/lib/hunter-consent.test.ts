@@ -19,6 +19,7 @@ import {
   APOLLO_STATE_UNKNOWN,
   HUNTER_BOT_LINE,
   CONSENT_LEGACY_UNSTAMPED,
+  EVIDENCE_NOT_RECORDED,
   consentDesk,
   consentFieldOwner,
   consentSendRefusal,
@@ -1041,6 +1042,7 @@ test("a stored consent record without evidence still reads", () => {
   const desk = consentDesk(canada);
   assert.equal(desk.lines.length, 4);
   assert.equal(desk.lines.some((line) => line.detailLink || line.evidenceKind), false);
+  assert.equal(desk.lines.every((line) => line.evidenceNote === EVIDENCE_NOT_RECORDED), true);
   assert.equal(consentSendRefusal(canada), "");
   const united = company({
     consent: {
@@ -1053,5 +1055,7 @@ test("a stored consent record without evidence still reads", () => {
   const html = renderConsent(united);
   assert.equal(html.includes("State: Texas"), true);
   assert.equal(html.includes(">TX<"), false);
-  assert.equal(html.includes("data-consent-evidence"), false);
+  assert.equal(html.includes(EVIDENCE_NOT_RECORDED), true);
+  assert.equal(html.includes('data-consent-evidence="none"'), true);
+  assert.equal(html.includes('data-consent-evidence="page"'), false);
 });

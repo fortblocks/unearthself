@@ -469,6 +469,7 @@ async function assessOutreachSend(input: {
   }
   // Beside the do-not-contact check. A listed contact is still refused as do-not-contact.
   // An unknown country is refused. There is no consent shape to check, so the send fails closed.
+  // Missing evidence is not a refusal. Evidence is required on a new consent write, not on send.
   const consentReason = consentSendRefusal(company);
   if (consentReason) {
     input.gates.consent = false;

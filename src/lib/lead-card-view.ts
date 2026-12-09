@@ -291,6 +291,19 @@ function consentPanel(consent?: ConsentDesk) {
           ),
         );
       }
+      if (line.evidenceNote) {
+        nodes.push(
+          createElement(
+            "p",
+            {
+              key: `${line.label}-unrecorded`,
+              className: consentDetailClass,
+              "data-consent-evidence": "none",
+            },
+            line.evidenceNote,
+          ),
+        );
+      }
       return nodes;
     }),
   );

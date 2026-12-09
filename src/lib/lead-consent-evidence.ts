@@ -23,22 +23,22 @@ function fieldValue(record: ConsentHistoryEntry | LeadConsent | undefined, field
   return "roleFit" in record ? text(record.roleFit) : "";
 }
 
-function canonicalEvidence(evidence: ConsentEvidence | undefined) {
-  if (!evidence) return null;
+/** Present evidence is copied. A missing field is the explicit value `none`, never omitted and never undefined. */
+export type SnapshotEvidence = "none" | { pageUrl: string; checkedOn: string; apolloId: string; pulledOn: string };
+
+function canonicalEvidence(evidence: ConsentEvidence | undefined): SnapshotEvidence {
+  if (!evidence) return "none";
   const pageUrl = text(evidence.pageUrl);
   const checkedOn = text(evidence.checkedOn);
   const apolloId = text(evidence.apolloId);
   const pulledOn = text(evidence.pulledOn);
-  if (!pageUrl && !checkedOn && !apolloId && !pulledOn) return null;
+  if (!pageUrl && !checkedOn && !apolloId && !pulledOn) return "none";
   return { pageUrl, checkedOn, apolloId, pulledOn };
 }
 
-function canonicalEvidenceMap(map: ConsentEvidenceMap | undefined) {
-  const out: Record<string, { pageUrl: string; checkedOn: string; apolloId: string; pulledOn: string }> = {};
-  for (const field of FIELDS) {
-    const item = canonicalEvidence(map?.[field]);
-    if (item) out[field] = item;
-  }
+function canonicalEvidenceMap(map: ConsentEvidenceMap | undefined): Record<ConsentFieldName, SnapshotEvidence> {
+  const out = {} as Record<ConsentFieldName, SnapshotEvidence>;
+  for (const field of FIELDS) out[field] = canonicalEvidence(map?.[field]);
   return out;
 }
 
