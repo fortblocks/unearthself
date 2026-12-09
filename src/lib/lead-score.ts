@@ -1,5 +1,7 @@
 /** Score 100 = Fit 60 + Access 25 + Timing 15. Computed, never guessed. */
 
+import type { ConsentConfirmation, ConsentConflict } from "./consent-conflict.ts";
+
 export type LeadCity = "Calgary" | "Edmonton" | "Red Deer" | "Alberta" | "Elsewhere";
 export type SizeBand = "1-49" | "50-79" | "80-800" | "801-1500" | "1500+" | "unknown";
 export type Industry =
@@ -257,6 +259,18 @@ export type Company = {
    * This is not consent and it is not consent history. It does not govern Send.
    */
   consentPendingReview?: ConsentPendingReview[];
+  /**
+   * Open and resolved consent conflicts. Append-only and unbounded.
+   * A resolved conflict has an events entry. The original fields are not rewritten.
+   */
+  consentConflicts?: ConsentConflict[];
+  /** Identical Archer findings. Append-only. These do not block Send. */
+  consentConfirmations?: ConsentConfirmation[];
+  /**
+   * Set only by a migration write, which is not enabled.
+   * This is not the consent stamp. recordedAt is never backdated.
+   */
+  consentMigratedAt?: string;
   emailMx?: boolean;
   contactLastSeenOn?: string;
   facts?: { sourceUrl: string; fetchedOn: string; snippet: string }[];

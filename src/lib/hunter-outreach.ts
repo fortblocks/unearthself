@@ -212,6 +212,13 @@ export type OutreachEvent = {
   optOutSource?: "reply" | "link";
   consentBasis?: "public-page" | "apollo-decision-5";
   emailSource?: string;
+  /** Consent record version this send relied on. Server stamp, not a client value. */
+  consentRecordedAt?: string;
+  consentHash?: string;
+  /** False when the card was still there and had no open conflict. Omitted when the card was gone. */
+  conflictOpen?: boolean;
+  /** "removed" when the card was gone after send. Never stored together with conflictOpen false. */
+  consentCard?: "removed";
   note?: string;
   reason?: string;
 };
@@ -329,6 +336,10 @@ type ParsedEvent = {
   optOutScope?: "person" | "company";
   consentBasis?: "public-page" | "apollo-decision-5";
   emailSource?: string;
+  consentRecordedAt?: string;
+  consentHash?: string;
+  conflictOpen?: boolean;
+  consentCard?: "removed";
   subject?: string;
   body?: string;
   sources?: DraftSource[];
@@ -1109,6 +1120,10 @@ function toStoredEvent(event: ParsedEvent, extra?: { edited?: boolean; optOutSou
   if (extra?.optOutSource) stored.optOutSource = extra.optOutSource;
   if (event.consentBasis) stored.consentBasis = event.consentBasis;
   if (event.emailSource) stored.emailSource = event.emailSource;
+  if (event.consentRecordedAt) stored.consentRecordedAt = event.consentRecordedAt;
+  if (event.consentHash) stored.consentHash = event.consentHash;
+  if (event.conflictOpen != null) stored.conflictOpen = event.conflictOpen;
+  if (event.consentCard) stored.consentCard = event.consentCard;
   if (event.note) stored.note = event.note;
   if (event.reason) stored.reason = event.reason;
   return stored;
@@ -1332,6 +1347,10 @@ export async function recordHumanOutreachSend(input: {
   body: string;
   messageId: string;
   threadId: string;
+  consentRecordedAt?: string;
+  consentHash?: string;
+  conflictOpen?: boolean;
+  consentCard?: "removed";
 }): Promise<{ ok: true; record: OutreachRecord } | { ok: false; error: string }> {
   const dnc = await loadDoNotContact(input.redis);
   const outcome = await withOutreachLock(input.redis, input.company.id, async () => {
@@ -1356,6 +1375,10 @@ export async function recordHumanOutreachSend(input: {
       fromAddress: FROM_ADDRESS,
       subject: input.subject,
       body: input.body,
+      consentRecordedAt: input.consentRecordedAt,
+      consentHash: input.consentHash,
+      conflictOpen: input.consentCard === "removed" ? undefined : input.conflictOpen,
+      consentCard: input.consentCard,
     };
     if (input.touch === 1) {
       event.experimentId = experimentId;

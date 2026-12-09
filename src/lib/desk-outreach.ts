@@ -5,14 +5,16 @@
  */
 
 import { edmontonClock } from "./chris-gmail-desk.ts";
+import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED, consentConflictsForSend, openConflicts } from "./consent-conflict.ts";
 import { getChrisGmailSender } from "./google-gmail-sender.ts";
 import { verifyGoogleCsrf } from "./google-oauth.ts";
 import { readOutreachRecord } from "./hunter-outreach.ts";
-import { getRedisClient } from "./leads-book.ts";
+import { LEADS_KEY, getRedisClient, parseBook } from "./leads-book.ts";
 import {
   OutreachPreviewError,
   outreachSendRefusal,
   previewOutreach,
+  logConflictSkip,
   sendOutreachCurrent,
   sendOutreachNow,
   type OutreachSendResult,
@@ -136,7 +138,18 @@ export type DeskBulkResult = {
   stopReason: string;
   notice: string;
   results: DeskBulkItem[];
+  blockedCount: number;
+  blockedIds: string[];
 };
+
+async function conflictSkip(cardId: string): Promise<boolean> {
+  const redis = await getRedisClient();
+  if (!redis) return false;
+  const book = parseBook(await redis.get<unknown>(LEADS_KEY));
+  const card = book.companies.find((item) => item.id === cardId);
+  if (!card) return false;
+  return openConflicts(consentConflictsForSend(card)).length > 0;
+}
 
 function uniqueCardIds(ids: string[]) {
   const seen = new Set<string>();
@@ -191,13 +204,20 @@ function bulkItem(
  */
 export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfToken: string }): Promise<DeskBulkResult> {
   const ids = uniqueCardIds(input.cardIds);
-  const finish = (reason: string, results: DeskBulkItem[]): DeskBulkResult => ({
-    ok: results.some((item) => item.ok),
-    stopped: BULK_STOP.has(reason),
-    stopReason: reason,
-    notice: reason === "reconnect" ? RECONNECT_GOOGLE : "",
-    results,
-  });
+  const finish = (reason: string, results: DeskBulkItem[]): DeskBulkResult => {
+    const blocked = results.filter(
+      (item) => item.reason === CONSENT_CONFLICT_OPEN || item.reason === CONSENT_LEGACY_UNSTAMPED,
+    );
+    return {
+      ok: results.some((item) => item.ok),
+      stopped: BULK_STOP.has(reason),
+      stopReason: reason,
+      notice: reason === "reconnect" ? RECONNECT_GOOGLE : "",
+      results,
+      blockedCount: blocked.length,
+      blockedIds: blocked.map((item) => item.cardId),
+    };
+  };
   const session = await staffEmail();
   if (!session.ok) return finish(session.reason, ids.map((cardId) => bulkItem(cardId, "stopped", session.reason)));
   const csrf = await verifyGoogleCsrf(input.csrfToken);
@@ -217,6 +237,27 @@ export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfTok
     if (!sender.ok) {
       stopReason = sender.error === "reconnect" ? "reconnect" : sender.error;
       results.push(bulkItem(cardId, "stopped", stopReason));
+      continue;
+    }
+    try {
+      if (await conflictSkip(cardId)) {
+        await logConflictSkip({
+          cardId,
+          actor: session.email,
+          googleEmail: sender.sender.accountEmail,
+          googleSub: sender.sender.googleSub,
+        });
+        results.push(bulkItem(cardId, "refused", CONSENT_CONFLICT_OPEN));
+        continue;
+      }
+    } catch {
+      await logConflictSkip({
+        cardId,
+        actor: session.email,
+        googleEmail: sender.sender.accountEmail,
+        googleSub: sender.sender.googleSub,
+      });
+      results.push(bulkItem(cardId, "refused", CONSENT_CONFLICT_OPEN));
       continue;
     }
     const picked = await resolveDeskTouch(cardId);

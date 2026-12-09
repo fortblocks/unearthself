@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { CONSENT_CONFLICT_OPEN } from "./consent-conflict.ts";
 import { CONSENT_LEGACY_UNSTAMPED, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import {
   BULK_ALREADY_SENT,
@@ -51,6 +52,7 @@ function card(partial: Partial<BulkCard> & { id: string }): BulkCard {
       partial.consent === undefined
         ? { country: "United States", state: "Colorado", recordedAt: "2026-12-02T15:00:00.000Z", writer: "desk@unearthself.xyz" }
         : partial.consent,
+    consentConflicts: partial.consentConflicts,
   };
 }
 
@@ -525,6 +527,24 @@ test("a legacy unstamped card is not sendable and is left out with the re-check 
     consent: { country: "United States", state: "Colorado", writer: "desk@unearthself.xyz" },
   });
   assert.equal(bulkSendChoice(writerOnly).reason, CONSENT_LEGACY_UNSTAMPED);
+});
+
+test("an open consent conflict is left out of Send All", () => {
+  const conflicted = card({
+    id: "conflict",
+    org: "Conflict Co",
+    consentConflicts: [{ id: "c1", cardId: "conflict", events: [] }],
+  });
+  const ready = card({ id: "ready" });
+  assert.equal(bulkSendChoice(conflicted).sendable, false);
+  assert.equal(bulkSendChoice(conflicted).reason, CONSENT_CONFLICT_OPEN);
+  assert.deepEqual(bulkSendableIds([ready, conflicted]), ["ready"]);
+  const split = splitBulkConsent([ready, conflicted]);
+  assert.deepEqual(split.passIds, ["ready"]);
+  assert.deepEqual(split.leftOut[0]?.fields, [CONSENT_CONFLICT_OPEN]);
+  const click = decideBulkSendClick(["ready", "conflict"], [ready, conflicted]);
+  assert.equal(click.send, false);
+  if (!click.send) assert.deepEqual(click.split.passIds, ["ready"]);
 });
 
 function elementButtons(node: unknown, found: Array<{ props: { id?: string; onClick?: () => void; disabled?: boolean } }> = []) {

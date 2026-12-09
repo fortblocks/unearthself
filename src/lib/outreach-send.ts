@@ -37,6 +37,14 @@ import {
 } from "./hunter-outreach.ts";
 import { dncBlocks, reserveCounter } from "./hunter-phase.ts";
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
+import {
+  CONSENT_CONFLICT_OPEN,
+  CONSENT_LEGACY_UNSTAMPED,
+  consentConflictsForSend,
+  consentRecordHash,
+  legacyUnstamped,
+  openConflicts,
+} from "./consent-conflict.ts";
 import { CONSENT_SENDING_HELD_REASON, consentSendRefusal, consentSendingHeld } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
@@ -217,6 +225,13 @@ async function releaseCap(redis: LeadsRedis, key: string) {
   await redis.decr(key);
 }
 
+let beforeSendRaw: (() => Promise<void>) | null = null;
+
+/** Tests change the book after the first consent check and before the send. Production leaves this unset. */
+export function useBeforeOutreachSendRawForTests(hook: (() => Promise<void>) | null) {
+  beforeSendRaw = hook;
+}
+
 type LogEntry = {
   time: string;
   card: string;
@@ -237,6 +252,38 @@ type LogEntry = {
   rules: string[];
   VERCEL_GIT_COMMIT_SHA: string;
 };
+
+/** A Send All conflict skip never reaches sendOutreachNow, so the refusal is logged here. */
+export async function logConflictSkip(input: {
+  cardId: string;
+  actor: string;
+  googleEmail: string;
+  googleSub: string;
+}) {
+  const redis = await getRedisClient();
+  const gates = blankGates();
+  gates.consent = false;
+  await writeSendLog(redis, {
+    time: new Date().toISOString(),
+    card: input.cardId,
+    touch: 0,
+    actor: input.actor,
+    googleEmail: input.googleEmail,
+    googleSub: input.googleSub,
+    recipient: "",
+    from: HUMAN_SEND_FROM,
+    subject: "",
+    contentHash: "",
+    gates,
+    cap: null,
+    gmailId: "",
+    threadId: "",
+    result: "refused",
+    reason: CONSENT_CONFLICT_OPEN,
+    rules: [],
+    VERCEL_GIT_COMMIT_SHA: deployCommit(),
+  });
+}
 
 async function writeSendLog(redis: LeadsRedis | null, entry: LogEntry) {
   const line = JSON.stringify(entry);
@@ -401,8 +448,21 @@ async function assessOutreachSend(input: {
     return { ok: false, reason: "do-not-contact", rules: [], recipient, subject: copy.subject };
   }
   input.gates.dnc = true;
-  // Halt, then DNC, then this hold, then the field check. The daily cap runs after assessOutreachSend returns.
+  // Halt, then DNC, then conflicts, then the hold, then the field check. The daily cap runs after this returns.
   // cocoDraft === "checked" is unchanged, above this step.
+  try {
+    if (openConflicts(consentConflictsForSend(company)).length > 0) {
+      input.gates.consent = false;
+      return { ok: false, reason: CONSENT_CONFLICT_OPEN, rules: [], recipient, subject: copy.subject };
+    }
+  } catch {
+    input.gates.consent = false;
+    return { ok: false, reason: CONSENT_CONFLICT_OPEN, rules: [], recipient, subject: copy.subject };
+  }
+  if (legacyUnstamped(company.consent)) {
+    input.gates.consent = false;
+    return { ok: false, reason: CONSENT_LEGACY_UNSTAMPED, rules: [], recipient, subject: copy.subject };
+  }
   if (consentSendingHeld()) {
     input.gates.consent = false;
     return { ok: false, reason: CONSENT_SENDING_HELD_REASON, rules: [], recipient, subject: copy.subject };
@@ -636,6 +696,26 @@ export async function sendOutreachNow(input: {
     return finish("refused", "mime");
   }
 
+  if (beforeSendRaw) await beforeSendRaw();
+  let sendingCompany = company;
+  try {
+    const freshBook = await loadBook();
+    const fresh =
+      freshBook.storage === "redis" ? freshBook.book.companies.find((item) => item.id === input.cardId) : undefined;
+    if (!fresh || openConflicts(consentConflictsForSend(fresh)).length > 0) {
+      gates.consent = false;
+      await releaseCap(redis, capKey);
+      await releaseClaim(redis, claimKey);
+      return finish("refused", CONSENT_CONFLICT_OPEN);
+    }
+    sendingCompany = fresh;
+  } catch {
+    gates.consent = false;
+    await releaseCap(redis, capKey);
+    await releaseClaim(redis, claimKey);
+    return finish("refused", CONSENT_CONFLICT_OPEN);
+  }
+
   let sent: { id: string; threadId: string };
   try {
     sent = await input.sender.sendRaw(built.rawRfc822Base64Url);
@@ -655,14 +735,32 @@ export async function sendOutreachNow(input: {
   entry.gmailId = sent.id.trim();
   entry.threadId = sent.threadId.trim();
 
+  // The message already went. A conflict written during sendRaw is recorded as open. This does not unsend.
+  // A card that is gone is marked removed. It is not stored as conflictOpen false.
+  let conflictOpen: boolean | undefined;
+  let consentCard: "removed" | undefined;
+  try {
+    const afterSend = await loadBook();
+    const after =
+      afterSend.storage === "redis" ? afterSend.book.companies.find((item) => item.id === input.cardId) : undefined;
+    if (!after) consentCard = "removed";
+    else conflictOpen = openConflicts(consentConflictsForSend(after)).length > 0;
+  } catch {
+    conflictOpen = true;
+  }
+
   const recorded = await recordHumanOutreachSend({
     redis,
-    company,
+    company: sendingCompany,
     touch: input.touch,
     subject: preview.subject,
     body: preview.text,
     messageId: entry.gmailId,
     threadId: input.touch > 1 && record?.threadId ? record.threadId : entry.threadId,
+    consentRecordedAt: sendingCompany.consent?.recordedAt ?? "",
+    consentHash: consentRecordHash(sendingCompany.consent),
+    conflictOpen,
+    consentCard,
   });
   if (!recorded.ok) return finish("sent", `record:${recorded.error}`);
   return finish("sent", "");

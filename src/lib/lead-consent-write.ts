@@ -7,6 +7,15 @@
  * There is no second fence beyond that token.
  */
 
+import {
+  appendConfirmation,
+  appendConflict,
+  conflictFromFinding,
+  conflictStatus,
+  CONSENT_REASON_MAX,
+  CONSENT_RESOLUTIONS,
+  type ConsentResolution,
+} from "./consent-conflict.ts";
 import { consentNowIso, nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import {
   LEADS_KEY,
@@ -83,6 +92,11 @@ export async function writeStampedCardConsent(input: {
   consentFor: (company: Company) => { ok: true; consent: LeadConsent } | { ok: false; field: string };
   /** Archer supplies this when the stored record belongs to a person. It is not written into consent. */
   pendingReview?: PendingReviewDraft;
+  /**
+   * Compared with the human record under the lock.
+   * A difference appends a conflict. A match appends a confirmation. Neither replaces the gate record.
+   */
+  conflict?: { findingOptedOut: boolean; humanOptedOut: boolean; narrows: boolean };
 }): Promise<StampedConsentResult> {
   const redis = await getRedisClient();
   if (!redis) return { ok: false, error: "Redis is not configured" };
@@ -106,7 +120,7 @@ export async function writeStampedCardConsent(input: {
     }
 
     if (input.writer === "archer" && staffConsentPresent(company.consent)) {
-      result = await keepStaffRecord(redis, token, current, company, written.consent, input.pendingReview);
+      result = await keepStaffRecord(redis, token, current, company, written.consent, input.pendingReview, input.conflict);
       return result;
     }
 
@@ -178,6 +192,7 @@ async function keepStaffRecord(
   company: Company,
   finding: LeadConsent,
   draft: PendingReviewDraft | undefined,
+  conflictDraft: { findingOptedOut: boolean; humanOptedOut: boolean; narrows: boolean } | undefined,
 ): Promise<StampedConsentResult> {
   const gate = company.consent;
   const recordedAt = nextRecordedAt(latestRecordedAt(company), consentNowIso());
@@ -200,8 +215,45 @@ async function keepStaffRecord(
   };
   // Copy the stored list and append. Never drop or rewrite an earlier pending entry.
   const pending = [...(company.consentPendingReview ?? []), entry];
+  const compared = conflictDraft
+    ? conflictFromFinding(
+        { ...company, consentPendingReview: pending },
+        {
+          findingId: entry.id,
+          finding,
+          findingOptedOut: conflictDraft.findingOptedOut,
+          humanOptedOut: conflictDraft.humanOptedOut,
+          narrows: conflictDraft.narrows,
+          sourceUrl: entry.sourceUrl,
+          quote: entry.quote,
+        },
+        recordedAt,
+      )
+    : {};
+  if (compared.duplicateOpen) {
+    console.warn(
+      JSON.stringify({
+        consent: CONSENT_STAFF_RECORD,
+        cardId: company.id,
+        writer: gate?.writer ?? "",
+      }),
+    );
+    return { ok: false, reason: CONSENT_STAFF_RECORD };
+  }
+  const conflicts = compared.conflict ? appendConflict(company, compared.conflict) : company.consentConflicts;
+  const confirmations = compared.confirmation
+    ? appendConfirmation(company, compared.confirmation)
+    : company.consentConfirmations;
   const companies = current.companies.map((item) =>
-    item.id === company.id ? { ...item, consent: gate, consentPendingReview: pending } : item,
+    item.id === company.id
+      ? {
+          ...item,
+          consent: gate,
+          consentPendingReview: pending,
+          ...(conflicts ? { consentConflicts: conflicts } : {}),
+          ...(confirmations ? { consentConfirmations: confirmations } : {}),
+        }
+      : item,
   );
   console.warn(
     JSON.stringify({
@@ -216,7 +268,17 @@ async function keepStaffRecord(
   const stored = parseBook(await redis.get<unknown>(LEADS_KEY));
   const saved = stored.companies.find((item) => item.id === company.id);
   const last = saved?.consentPendingReview?.at(-1);
-  if (!saved || !sameConsent(saved.consent, gate) || last?.recordedAt !== recordedAt || last.writer !== "archer") {
+  const conflictLanded = !compared.conflict || saved?.consentConflicts?.at(-1)?.id === compared.conflict.id;
+  const confirmationLanded =
+    !compared.confirmation || saved?.consentConfirmations?.at(-1)?.id === compared.confirmation.id;
+  if (
+    !saved ||
+    !sameConsent(saved.consent, gate) ||
+    last?.recordedAt !== recordedAt ||
+    last.writer !== "archer" ||
+    !conflictLanded ||
+    !confirmationLanded
+  ) {
     return { ok: false, error: CONSENT_NOT_SAVED };
   }
   return { ok: false, reason: CONSENT_STAFF_RECORD };
@@ -257,6 +319,95 @@ function historySnapshot(consent: LeadConsent): ConsentHistoryEntry {
   if (consent.recordedAt) entry.recordedAt = consent.recordedAt;
   if (consent.writer) entry.writer = consent.writer;
   return entry;
+}
+
+export type ResolveConflictResult =
+  | { ok: true; book: LeadsBook }
+  | { ok: false; error: string };
+
+/**
+ * Staff only. Appends one resolve event. Does not change the conflict's original fields,
+ * the human consent record, or the Archer finding. Archer cannot call this.
+ */
+/** Drops zero-width characters, then Unicode whitespace. A reason of only those is blank. */
+export function consentReasonText(value: string): string {
+  return value.replace(/[\u200B-\u200D\uFEFF\u2060]/g, "").trim();
+}
+
+export async function resolveConsentConflictRecord(input: {
+  cardId: string;
+  conflictId: string;
+  resolution: string;
+  reason: string;
+  writer: string;
+}): Promise<ResolveConflictResult> {
+  const reason = consentReasonText(input.reason);
+  const writer = input.writer.trim();
+  if (!reason) return { ok: false, error: "A reason is required." };
+  if (reason.length > CONSENT_REASON_MAX) return { ok: false, error: "Reason is too long." };
+  if (!writer || writer === "archer") return { ok: false, error: "Only staff can resolve a consent conflict." };
+  if (!CONSENT_RESOLUTIONS.includes(input.resolution as ConsentResolution)) {
+    return { ok: false, error: "Unknown resolution." };
+  }
+  const resolution = input.resolution as ConsentResolution;
+  const redis = await getRedisClient();
+  if (!redis) return { ok: false, error: "Redis is not configured" };
+  const cardId = input.cardId.trim();
+  const token = crypto.randomUUID();
+  if (!(await acquireBookLock(redis, token))) return { ok: false, error: "Lead book is busy" };
+  try {
+    const current = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const company = current.companies.find((item) => item.id === cardId);
+    const conflicts = company?.consentConflicts ?? [];
+    const index = conflicts.findIndex((item) => item.id === input.conflictId);
+    const conflict = index >= 0 ? conflicts[index] : undefined;
+    if (!company || !conflict) return { ok: false, error: "Unknown conflict." };
+    if (!Array.isArray(conflict.events)) return { ok: false, error: "The conflict record could not be read." };
+    if (conflictStatus(conflict) === "resolved") return { ok: false, error: "Already resolved." };
+    if (resolution === "new staff check" && !((company.consent?.recordedAt ?? "") > conflict.humanRecordedAt)) {
+      return { ok: false, error: "Record a new staff check before this resolution." };
+    }
+    const nextConflicts = conflicts.map((item, itemIndex) =>
+      itemIndex === index
+        ? {
+            ...item,
+            events: [
+              ...item.events,
+              { resolvedBy: writer, resolvedAt: consentNowIso(), resolution, reason },
+            ],
+          }
+        : item,
+    );
+    if (nextConflicts.length < conflicts.length) return { ok: false, error: "The conflict log was not saved." };
+    const companies = current.companies.map((item) =>
+      item.id === cardId ? { ...item, consent: company.consent, consentConflicts: nextConflicts } : item,
+    );
+    if (!(await commitBook(redis, token, { ...current, companies }))) return { ok: false, error: "Lead book is busy" };
+    const stored = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const saved = stored.companies.find((item) => item.id === cardId);
+    const savedConflict = saved?.consentConflicts?.find((item) => item.id === conflict.id);
+    if (
+      !savedConflict ||
+      savedConflict.events.length !== conflict.events.length + 1 ||
+      savedConflict.fields.join() !== conflict.fields.join() ||
+      !sameConsent(saved?.consent, company.consent)
+    ) {
+      return { ok: false, error: "The conflict log was not saved." };
+    }
+    return { ok: true, book: stored };
+  } finally {
+    try {
+      await releaseBookLock(redis, token);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          consent: "lock-release-failed",
+          cardId,
+          error: error instanceof Error ? error.message : "release failed",
+        }),
+      );
+    }
+  }
 }
 
 /**

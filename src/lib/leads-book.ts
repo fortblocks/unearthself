@@ -5,6 +5,7 @@
  * Secrets stay in the environment. Nothing here is a credential.
  */
 
+import { CONSENT_LOG_REMOVAL_REFUSED, consentLogBlocksRemoval } from "./consent-conflict.ts";
 import { nextRecordedAt } from "./lead-consent-clock.ts";
 import { readConsentWrite } from "./lead-consent.ts";
 import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
@@ -152,11 +153,9 @@ export type SaveBookOptions = {
   /** New cards this write claims. Logged when the read-back does not contain them. */
   filed?: readonly FiledCardRef[];
   /**
-   * Empty-book import. Legal fields are still validated, then stamped with server time and the staff writer.
-   * The client's recordedAt, writer, and history are ignored, including a future stamp.
+   * Writer stamped onto a new card's validated consent. Staff session email, or "staff".
+   * Empty-book import uses this same stamp. Client recordedAt, writer, and history are ignored.
    */
-  restoreConsentStamps?: boolean;
-  /** Writer stamped onto a new card's validated consent. Staff session email, or "staff". */
   consentWriter?: string;
 };
 
@@ -202,7 +201,7 @@ export function mergeSavedCompanies(
   current: readonly Company[],
   desired: readonly Company[],
   removed: readonly RemovedCard[],
-  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds" | "restoreConsentStamps" | "consentWriter"> = {},
+  options: Pick<SaveBookOptions, "removeIds" | "releaseArchiveIds" | "consentWriter"> = {},
 ): { companies: Company[]; removed: RemovedCard[] } {
   const release = new Set(options.releaseArchiveIds ?? []);
   const remove = new Set((options.removeIds ?? []).filter((id) => id.trim()));
@@ -232,7 +231,7 @@ export function mergeSavedCompanies(
     }
     const storedStamp = archiveStamp(company);
     const incomingStamp = archiveStamp(incoming);
-    const next = withStoredPendingReview(consentFromStored(incoming, company), storedPending(company));
+    const next = withStoredConsentLogs(consentFromStored(incoming, company), company);
     if (storedStamp && !incomingStamp && !release.has(company.id)) {
       push({ ...next, review: company.review, archivedOn: company.archivedOn });
       continue;
@@ -400,7 +399,7 @@ export function consentWithoutClientStamp(company: Company): Company {
  */
 function settleNewCardConsent(
   company: Company,
-  options: Pick<SaveBookOptions, "restoreConsentStamps" | "consentWriter">,
+  options: Pick<SaveBookOptions, "consentWriter">,
 ): Company {
   const stripped = withoutClientPending(consentWithoutClientStamp(company));
   if (!company.consent) return stripped;
@@ -417,14 +416,12 @@ function settleNewCardConsent(
 }
 
 function withoutClientPending(company: Company): Company {
-  if (!company.consentPendingReview) return company;
+  if (!company.consentPendingReview && !company.consentConflicts && !company.consentConfirmations) return company;
   const next = { ...company };
   delete next.consentPendingReview;
+  delete next.consentConflicts;
+  delete next.consentConfirmations;
   return next;
-}
-
-function storedPending(company: Company) {
-  return company.consentPendingReview ? [...company.consentPendingReview] : undefined;
 }
 
 /** An existing card keeps the consent already stored. Incoming consent is not applied. */
@@ -438,15 +435,29 @@ function consentFromStored(incoming: Company, stored: Company): Company {
   return { ...incoming, consent: stored.consent };
 }
 
-/** An existing card keeps its pending-review list. A stale save cannot shorten or replace it. */
-function withStoredPendingReview(incoming: Company, pending: Company["consentPendingReview"]): Company {
-  if (!pending?.length) {
-    if (!incoming.consentPendingReview) return incoming;
-    const cleared = { ...incoming };
-    delete cleared.consentPendingReview;
-    return cleared;
+type ServerLogKey = "consentPendingReview" | "consentConflicts" | "consentConfirmations";
+
+/**
+ * The server owns pending review, conflicts, and confirmations.
+ * An empty stored list stays empty. A non-array stays as stored. Client entries are ignored.
+ * Server writers append. This merge does not.
+ */
+function keepServerLog(incoming: Company, stored: Company, key: ServerLogKey): Company {
+  if (Object.hasOwn(stored, key)) {
+    const value = stored[key] as unknown;
+    return { ...incoming, [key]: Array.isArray(value) ? [...value] : value } as Company;
   }
-  return { ...incoming, consentPendingReview: pending };
+  if (!Object.hasOwn(incoming, key)) return incoming;
+  const next = { ...incoming };
+  delete next[key];
+  return next;
+}
+
+function withStoredConsentLogs(incoming: Company, stored: Company): Company {
+  return (["consentPendingReview", "consentConflicts", "consentConfirmations"] as const).reduce(
+    (company, key) => keepServerLog(company, stored, key),
+    incoming,
+  );
 }
 
 /** replaceLeadsCompanies writes the submitted list through this. Staff auth stays on the server function. */
@@ -463,7 +474,13 @@ export async function replaceLeadsCompaniesBook(
     draftRevision: draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
   };
   const submitted = new Set(companies.map((company) => company.id));
-  const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
+  const dropping = loaded.book.companies.filter((company) => !submitted.has(company.id));
+  const blocked = dropping.filter((company) => consentLogBlocksRemoval(company));
+  if (blocked.length > 0) {
+    const names = blocked.map((company) => company.org || company.id).join(", ");
+    throw new Error(`${CONSENT_LOG_REMOVAL_REFUSED} ${names}.`);
+  }
+  const removeIds = dropping.map((company) => company.id);
   return (await saveBook(next, { removeIds, consentWriter: writer.trim() || "staff" })).book;
 }
 
@@ -487,5 +504,5 @@ export async function importLeadsCompaniesBook(companies: Company[], writer = "s
   if (loaded.storage !== "redis") throw new Error("Redis is not configured");
   if (loaded.book.companies.length > 0) return loaded.book;
   const next: LeadsBook = { ...loaded.book, companies };
-  return (await saveBook(next, { restoreConsentStamps: true, consentWriter: writer.trim() || "staff" })).book;
+  return (await saveBook(next, { consentWriter: writer.trim() || "staff" })).book;
 }
