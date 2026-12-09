@@ -1677,6 +1677,12 @@ function dncView(entries: DncEntry[], domain: string, email: string, today: stri
   };
 }
 
+function summaryEvent(event: OutreachEvent) {
+  const rest: OutreachEvent = { ...event };
+  delete rest.consentCopy;
+  return rest;
+}
+
 function summaryOf(record: OutreachRecord, includeEmail: boolean) {
   return {
     cardId: record.cardId,
@@ -1699,7 +1705,7 @@ function summaryOf(record: OutreachRecord, includeEmail: boolean) {
     bouncedAt: record.bouncedAt ?? "",
     ...(includeEmail ? { bouncedEmail: record.bouncedEmail ?? "" } : {}),
     bookedAt: record.bookedAt ?? "",
-    events: record.events,
+    events: record.events.map(summaryEvent),
   };
 }
 

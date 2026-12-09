@@ -22,6 +22,7 @@ import {
   EVIDENCE_NOT_RECORDED,
   consentDesk,
   consentFieldOwner,
+  consentFieldStamp,
   consentSendRefusal,
   formatConsentPulledDate,
   hunterApolloStateLine,
@@ -394,6 +395,54 @@ test("Archer can add the three Canadian fields when Hunter already stored the em
   assert.equal(consent.history?.[0]?.evidence?.emailSource?.pulledOn, PULLED);
   const saved = written.book.companies.find((item) => item.id === hunter.id);
   assert.equal(consentSendRefusal(saved ?? hunter), "");
+});
+
+test("an Archer re-send of an unchanged Apollo emailSource keeps Hunter's Apollo evidence", async () => {
+  useConsentClockForTests(() => NOW);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis);
+  const hunter = applyHunterApolloEmail(applyApolloContact(
+    company({ id: "C-200", city: "Calgary", place: "Calgary, Alberta, Canada", org: "Acme Alpine", domain: "acme.example" }),
+    {
+      id: "person-9",
+      name: "Jordan Blake",
+      title: "Head of People",
+      email: "jordan.blake@acme.example",
+      emailStatus: "verified",
+      updatedOn: "2026-06-01",
+      organizationName: "Acme Alpine",
+      organizationDomain: "acme.example",
+    },
+    PULLED,
+  ));
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [hunter] });
+  const written = await writeStampedCardConsent({
+    cardId: hunter.id,
+    writer: "archer",
+    expectedRecordedAt: null,
+    consentFor: (stored) =>
+      readConsentWrite(stored, {
+        country: "Canada",
+        emailSource: "Apollo",
+        checkedOn: PULLED,
+        noUnsolicitedStatement: "yes",
+        roleFit: "People Lead books team offsites.",
+      }),
+    evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: PULLED },
+  });
+  assert.equal(written.ok, true);
+  if (!written.ok) return;
+  const consent = written.consent;
+  assert.equal(consent.country, "Canada");
+  if (consent.country !== "Canada") return;
+  assert.equal(consent.emailSource, "Apollo");
+  assert.equal(consent.wrote?.includes("emailSource"), false);
+  assert.equal(consentFieldOwner(consent, "emailSource"), "hunter");
+  assert.equal(consentFieldStamp(consent, "emailSource")?.evidence?.apolloId, "person-9");
+  assert.equal(consentFieldStamp(consent, "emailSource")?.evidence?.pageUrl, undefined);
+  assert.equal(consent.evidence?.emailSource, undefined);
+  assert.equal(consent.evidence?.checkedOn?.pageUrl, "https://unearthself.xyz/privacy");
+  assert.equal(consent.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
 });
 
 test("a Hunter re-run does not overwrite a person or Archer, and a different value is a conflict", () => {
@@ -1009,20 +1058,41 @@ test("a failed consent stamp is retried once under the lock, then logged", async
 });
 
 test("a Hunter email write without an Apollo person id is refused", () => {
-  const card = company({
-    id: "no-person",
-    city: "Calgary",
-    place: "Calgary, Alberta, Canada",
-    email: "ada@acme.example",
-    emailSource: "Apollo",
-    apolloPersonId: "",
-    contactRetrievedOn: PULLED,
-  });
-  const next = applyHunterApolloEmail(card);
-  assert.equal(next.consent, undefined);
-  assert.equal(next.cardFlags?.includes(APOLLO_ONLY_FLAG), true);
-  const weird = applyHunterApolloEmail({ ...card, apolloPersonId: "ada@acme.example" });
-  assert.equal(weird.consent, undefined);
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (line?: unknown) => {
+    errors.push(String(line));
+  };
+  try {
+    const card = company({
+      id: "no-person",
+      city: "Calgary",
+      place: "Calgary, Alberta, Canada",
+      email: "ada@acme.example",
+      emailSource: "Apollo",
+      apolloPersonId: "",
+      contactRetrievedOn: PULLED,
+    });
+    const next = applyHunterApolloEmail(card);
+    assert.equal(next.consent, undefined);
+    assert.equal(next.cardFlags?.includes(APOLLO_ONLY_FLAG), true);
+    const weird = applyHunterApolloEmail({ ...card, id: "bad-person", apolloPersonId: "ada@acme.example" });
+    assert.equal(weird.consent, undefined);
+    const org = applyHunterOrgState({
+      ...company({ id: "bad-org", place: "Austin, Texas, United States", city: "Elsewhere" }),
+      apolloOrgId: "bad id",
+      apolloState: "TX",
+      apolloCountry: "United States",
+    });
+    assert.equal(org.consent, undefined);
+    assert.equal(errors.some((line) => line.includes('"cardId":"no-person"') && line.includes('"reason":"no-apollo-id"')), true);
+    assert.equal(errors.some((line) => line.includes('"cardId":"bad-person"') && line.includes('"reason":"unusable-apollo-id"')), true);
+    assert.equal(errors.some((line) => line.includes('"cardId":"bad-org"') && line.includes('"reason":"unusable-apollo-id"')), true);
+    assert.equal(errors.some((line) => line.includes("ada@")), false);
+    assert.equal(errors.some((line) => line.includes("bad id")), false);
+  } finally {
+    console.error = original;
+  }
 });
 
 test("a stored consent record without evidence still reads", () => {
@@ -1058,4 +1128,30 @@ test("a stored consent record without evidence still reads", () => {
   assert.equal(html.includes(EVIDENCE_NOT_RECORDED), true);
   assert.equal(html.includes('data-consent-evidence="none"'), true);
   assert.equal(html.includes('data-consent-evidence="page"'), false);
+});
+
+test("Evidence not recorded is shown on a filled line and not on a missing line", () => {
+  const card = company({
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    consent: {
+      country: "Canada",
+      emailSource: "https://acme.example/team",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "ada@example.com",
+    },
+  });
+  const lines = consentDesk(card).lines;
+  const missing = lines.filter((line) => line.missing);
+  const filled = lines.filter((line) => !line.missing);
+  assert.equal(missing.map((line) => line.label).join(), "checkedOn");
+  assert.equal(missing.every((line) => line.evidenceNote == null), true);
+  assert.equal(filled.every((line) => line.evidenceNote === EVIDENCE_NOT_RECORDED), true);
+  const html = renderConsent(card);
+  const missingParas = html.match(/<p\b[^>]*data-consent-missing="true"[^>]*>[\s\S]*?<\/p>/g) ?? [];
+  assert.equal(missingParas.length, 1);
+  assert.equal(missingParas.some((line) => line.includes(EVIDENCE_NOT_RECORDED)), false);
+  assert.equal(html.includes(EVIDENCE_NOT_RECORDED), true);
 });

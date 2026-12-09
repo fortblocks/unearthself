@@ -200,7 +200,10 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
   }
   const pulledOn = company.apolloPulledOn || "";
   const proof = hunterEvidence(company.apolloOrgId, pulledOn);
-  if (!proof) return company;
+  if (!proof) {
+    logUnusableApolloId(company, "unusable-apollo-id");
+    return company;
+  }
   const proposed: UnitedStatesConsent = {
     country: "United States",
     state,
@@ -243,9 +246,15 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     );
   }
   const flagged = withFlag(company, APOLLO_ONLY_FLAG);
-  if (!personId) return flagged;
+  if (!personId) {
+    logUnusableApolloId(company, "no-apollo-id");
+    return flagged;
+  }
   const proof = hunterEvidence(personId, pulledOn);
-  if (!proof) return flagged;
+  if (!proof) {
+    logUnusableApolloId(company, "unusable-apollo-id");
+    return flagged;
+  }
   const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
   const proposed: CanadaConsent = {
     country: "Canada",
@@ -290,6 +299,11 @@ export type HunterConsentCommit = { companies: Company[] | null; skippedStamps: 
 
 function skippedStampLog(cardIds: readonly string[], reason: string) {
   console.error(JSON.stringify({ consent: "hunter-stamp-skipped", skipped: cardIds.length, cardIds, reason }));
+}
+
+/** A filing with no usable Apollo id writes no stamp. The log names the card, not the id or the email. */
+function logUnusableApolloId(company: Company, reason: "no-apollo-id" | "unusable-apollo-id") {
+  console.error(JSON.stringify({ consent: "hunter-stamp-skipped", cardId: company.id, reason }));
 }
 
 /** One fence write, then one more while the same lock is still held. */
