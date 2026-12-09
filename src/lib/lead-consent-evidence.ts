@@ -17,10 +17,10 @@ function text(value: unknown): string {
 function fieldValue(record: ConsentHistoryEntry | LeadConsent | undefined, field: ConsentFieldName): string {
   if (!record) return "";
   if (field === "state") return "state" in record ? text(record.state) : "";
-  if (field === "emailSource") return text(record.emailSource);
-  if (field === "checkedOn") return text(record.checkedOn);
-  if (field === "noUnsolicitedStatement") return text(record.noUnsolicitedStatement);
-  return text(record.roleFit);
+  if (field === "emailSource") return "emailSource" in record ? text(record.emailSource) : "";
+  if (field === "checkedOn") return "checkedOn" in record ? text(record.checkedOn) : "";
+  if (field === "noUnsolicitedStatement") return "noUnsolicitedStatement" in record ? text(record.noUnsolicitedStatement) : "";
+  return "roleFit" in record ? text(record.roleFit) : "";
 }
 
 function canonicalEvidence(evidence: ConsentEvidence | undefined) {

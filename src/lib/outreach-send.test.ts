@@ -1961,7 +1961,12 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const event = readEvent();
     assert.equal(event?.consentCopy, snapshot);
     assert.equal(event?.consentCopyHash, hash);
-    assert.equal(JSON.parse(event?.consentCopy ?? "{}").fields?.find((field: { name?: string }) => field.name === "emailSource")?.evidence?.apolloId, "person-9");
+    const storedCopy = JSON.parse(event?.consentCopy ?? "{}") as {
+      fields?: Array<{ name?: string; evidence?: { pageUrl?: string } }>;
+      history?: Array<{ evidence?: { emailSource?: { apolloId?: string } } }>;
+    };
+    assert.equal(storedCopy.fields?.find((field) => field.name === "emailSource")?.evidence?.pageUrl, "https://northwind.example/team");
+    assert.equal(storedCopy.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
     assert.equal(event?.consentHistoryIndex, 1);
     assert.equal(event?.consentHistoryRecordedAt, consent.recordedAt);
 

@@ -20,6 +20,7 @@ import {
 import { HUMAN_SEND_HALT_KEY, HUMAN_SEND_LOG_KEY, HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { dncField, makeDncEntry } from "./hunter-phase.ts";
 import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED } from "./consent-conflict.ts";
+import { consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
 import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
@@ -579,6 +580,62 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(bulk.includes("assessOutreachSend"), false);
     assert.match(current, /return sendOutreachNow\(/);
     assert.match(now, /assessOutreachSend\(/);
+  });
+
+  test("Send All stores one consent copy per card sent and none for a refused card", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const first = chrisCard("copy-one", "Copy One");
+    const second = chrisCard("copy-two", "Copy Two");
+    const refused = company({
+      id: "copy-refused",
+      org: "Copy Refused",
+      domain: "copy-refused.example",
+      email: HUMAN_SEND_ACCOUNT,
+      buyerName: "Ada North",
+      sourceUrl: "https://copy-refused.example/about",
+      consent: {
+        country: "Canada",
+        emailSource: "Apollo",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
+      },
+    });
+    await seedBook(
+      redis,
+      [first, second, refused].map((card) => {
+        const letter = passingLetter(card);
+        return { card, body: letter.body, subject: letter.subject };
+      }),
+    );
+    const result = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id, refused.id], csrfToken: issued.token }),
+    );
+    assert.equal(result.results[0]?.ok, true, result.results[0]?.reason);
+    assert.equal(result.results[1]?.ok, true, result.results[1]?.reason);
+    assert.equal(result.results[2]?.ok, false);
+    for (const card of [first, second]) {
+      const raw = await redis.hget(HUNTER_OUTREACH_KEY, card.id);
+      const record = JSON.parse(String(raw)) as {
+        events?: Array<{ type?: string; consentCopy?: string; consentCopyHash?: string }>;
+      };
+      const event = record.events?.find((item) => item.type === "sent");
+      const snapshot = consentSendSnapshot(card.consent);
+      assert.equal(event?.consentCopy, snapshot);
+      assert.equal(event?.consentCopyHash, consentSendSnapshotHash(snapshot));
+    }
+    const refusedRaw = await redis.hget(HUNTER_OUTREACH_KEY, refused.id);
+    const refusedRecord = JSON.parse(String(refusedRaw ?? "{}")) as {
+      events?: Array<{ type?: string; consentCopy?: string }>;
+    };
+    assert.equal(
+      refusedRecord.events?.some((item) => item.type === "sent" || item.type === "followup_sent" || Boolean(item.consentCopy)),
+      false,
+    );
   });
 
   test("the daily cap stops Send All at 48 and does not send the rest", async () => {
