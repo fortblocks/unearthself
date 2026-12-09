@@ -2,7 +2,7 @@
 
 Conditions for this run: evidence on each new consent write, a 400 when that evidence is missing, a full consent copy with its SHA-256 and history pointer on every send, a test that the stored hash matches the stored copy, one copy per card Send All actually sends and none for a refused card, and the desk link labelled with the page name, underlined, with the desk focus ring and hidden new-tab text.
 
-Legal's later note replaces the earlier evidence wording. The send snapshot copies whatever evidence exists. A missing evidence field is the explicit value `none`, never omitted and never left undefined. On the desk, a line whose snapshot evidence is `none` shows "Evidence not recorded". That label is visible only. Missing evidence never refuses or skips a send. There is no "evidence missing" send gate. The existing consent hold still refuses, as before. A legacy unstamped record is still refused by the existing consent check.
+Legal's later note replaces the earlier evidence wording. The send snapshot copies whatever evidence exists. A missing evidence field is the explicit value `none`, never omitted and never left undefined. On the desk, a line whose snapshot evidence is `none` shows "Evidence not recorded". That label is visible only. Missing evidence never refuses or skips a send. There is no "evidence missing" send gate. The interim consent send hold is lifted. A legacy unstamped record is still refused by the existing consent check.
 
 No consent or compliance register, and no consent decision log, exists under `docs/`. `docs/operating-system/17_OPEN_DECISIONS.md` is the product open-decisions list. It was not changed. The decision is recorded here instead: Chris Mair, 8 Dec 2026, 6:43 PM MT: "No, leave the evidence block out of CO-28" and "no, leave it out, we're gonna leave it out 'cause I just want to be able to send." Effect: missing consent evidence is recorded as `none` and labelled on the desk, and never refuses a send. Legal flagged this as LAWYER NEEDED, a warning, not a block.
 
@@ -102,9 +102,9 @@ Any desk line whose snapshot evidence is `none` shows the label. A line that has
 
 | What | Where |
 | --- | --- |
-| The label | `src/lib/lead-consent.ts:408`, `src/lib/lead-consent.ts:540-543` |
-| Rendered as its own muted line | `src/lib/lead-card-view.ts:294-306` |
-| The consent check does not read evidence | `src/lib/lead-consent.ts:376-394`, `src/lib/outreach-send.ts:472-478` |
+| The label | `src/lib/lead-consent.ts:397`, `src/lib/lead-consent.ts:512-515` |
+| Rendered as its own muted line | `src/lib/lead-card-view.ts:286-297` |
+| The consent check does not read evidence | `src/lib/lead-consent.ts:376-394`, `src/lib/outreach-send.ts:466-473` |
 
 Test: `a desk line with no recorded evidence says Evidence not recorded and the send still goes through` — `src/lib/outreach-send.test.ts:2252-2307`.
 
@@ -112,7 +112,7 @@ Test: `a desk line with no recorded evidence says Evidence not recorded and the 
 - The two lines with no evidence do (`src/lib/outreach-send.test.ts:2299-2300`).
 - That card still sends, and the reason is not an evidence refusal (`src/lib/outreach-send.test.ts:2301-2306`).
 
-`a card with consent and no evidence still passes the consent check, and the hold still refuses` — `src/lib/outreach-send.test.ts:2062-2110`. With the hold on, Send now refuses with `CONSENT_SENDING_HELD_REASON`. With the hold off, the consent gate is true and the send is recorded.
+`a card with consent and no evidence still passes the consent check and the send` — `src/lib/outreach-send.test.ts:2109-2151`. The consent gate is true and the send is recorded. Missing evidence is not a refusal.
 
 `a stored consent record without evidence still reads` — `src/lib/hunter-consent.test.ts:1098-1131`. The desk shows the label and `consentSendRefusal` is empty.
 
@@ -122,14 +122,14 @@ Test: `Evidence not recorded is shown on a filled line and not on a missing line
 
 ## Legacy unstamped records are still refused
 
-The existing consent check still refuses a complete record that has no writer or no `recordedAt`. That check is unchanged, and it runs before the hold.
+The existing consent check still refuses a complete record that has no writer or no `recordedAt`. That check is unchanged.
 
 | What | Where |
 | --- | --- |
 | The refusal | `src/lib/lead-consent.ts:376-386` |
 | The send gate | `src/lib/outreach-send.ts:462-465` |
 
-Test: `a legacy unstamped record is still refused on send` — `src/lib/outreach-send.test.ts:2309-2333`. The hold is off. The reason is `CONSENT_LEGACY_UNSTAMPED` and nothing is sent.
+Test: `a legacy unstamped record is still refused on send` — `src/lib/outreach-send.test.ts:2350-2373`. The reason is `CONSENT_LEGACY_UNSTAMPED` and nothing is sent.
 
 ## Read route
 

@@ -45,7 +45,7 @@ import {
   legacyUnstamped,
   openConflicts,
 } from "./consent-conflict.ts";
-import { CONSENT_SENDING_HELD_REASON, consentSendRefusal, consentSendingHeld } from "./lead-consent.ts";
+import { consentSendRefusal } from "./lead-consent.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -448,7 +448,7 @@ async function assessOutreachSend(input: {
     return { ok: false, reason: "do-not-contact", rules: [], recipient, subject: copy.subject };
   }
   input.gates.dnc = true;
-  // Halt, then DNC, then conflicts, then the hold, then the field check. The daily cap runs after this returns.
+  // Halt, then DNC, then conflicts, then the field check. The daily cap runs after this returns.
   // cocoDraft === "checked" is unchanged, above this step.
   try {
     if (openConflicts(consentConflictsForSend(company)).length > 0) {
@@ -462,10 +462,6 @@ async function assessOutreachSend(input: {
   if (legacyUnstamped(company.consent)) {
     input.gates.consent = false;
     return { ok: false, reason: CONSENT_LEGACY_UNSTAMPED, rules: [], recipient, subject: copy.subject };
-  }
-  if (consentSendingHeld()) {
-    input.gates.consent = false;
-    return { ok: false, reason: CONSENT_SENDING_HELD_REASON, rules: [], recipient, subject: copy.subject };
   }
   // Beside the do-not-contact check. A listed contact is still refused as do-not-contact.
   // An unknown country is refused. There is no consent shape to check, so the send fails closed.

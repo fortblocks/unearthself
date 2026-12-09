@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CONSENT_CONFLICT_OPEN } from "./consent-conflict.ts";
-import { CONSENT_LEGACY_UNSTAMPED, useConsentSendingHeldForTests } from "./lead-consent.ts";
+import { CONSENT_LEGACY_UNSTAMPED } from "./lead-consent.ts";
 import {
   BULK_ALREADY_SENT,
   BULK_CANCEL_BUTTON,
@@ -136,7 +136,7 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
     }),
   );
   assert.match(mixed, /aria-checked="mixed"/);
-  assert.match(mixed, /Sending held/);
+  assert.equal(mixed.includes("Sending held"), false);
   assert.match(mixed, /Send All \(1\)/);
   assert.match(mixed, /id="lead-send-all"[^>]*disabled/);
   assert.match(mixed, /title="Reconnect Google"/);
@@ -161,15 +161,16 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   );
   assert.match(ready, /aria-checked="true"/);
   const sendAll = ready.match(/<button id="lead-send-all"[^>]*>[\s\S]*?<\/button>/);
-  assert.match(sendAll?.[0] ?? "", /Sending held/);
+  assert.equal(sendAll?.[0]?.includes("Sending held") ?? false, false);
   assert.match(sendAll?.[0] ?? "", /Send All \(2\)/);
-  assert.match(ready, /id="lead-send-all"[^>]*disabled/);
-  assert.match(ready, /aria-describedby="send-all-hold"/);
-  assert.match(ready, /Sending is on hold until the consent rules are signed off\./);
+  assert.equal(sendAll?.[0]?.includes('disabled=""') ?? true, false);
+  assert.equal(ready.includes('aria-describedby="send-all-hold"'), false);
+  assert.equal(ready.includes("Sending is on hold until the consent rules are signed off."), false);
   assert.equal(ready.includes("Consent saved. Sending is on hold"), false);
   assert.equal(ready.includes("consent sending held pending CO-15"), false);
-  assert.match(ready, /id="lead-send-these"[^>]*disabled/);
-  assert.match(ready, /aria-describedby="send-these-hold"/);
+  const sendThese = ready.match(/<button id="lead-send-these"[^>]*>/)?.[0] ?? "";
+  assert.equal(sendThese.includes('disabled=""'), false);
+  assert.equal(ready.includes('aria-describedby="send-these-hold"'), false);
   assert.match(ready, new RegExp(BULK_CONFIRM_TITLE));
   assert.match(ready, new RegExp(bulkConfirmCount(2)));
   assert.match(ready, /data-bulk-count="2"/);
@@ -186,32 +187,6 @@ test("the bulk controls name Select all, Send All, and the disabled reason", () 
   assert.match(ready, /Subject A second room/);
   assert.match(ready, new RegExp(`>${BULK_CONFIRM_BUTTON}<`));
   assert.match(ready, new RegExp(`>${BULK_CANCEL_BUTTON}<`));
-
-  useConsentSendingHeldForTests(false);
-  const released = renderToStaticMarkup(
-    createElement(LeadBulkBar, {
-      sendableCount: 2,
-      selectedCount: 2,
-      selection: "all",
-      googleConnected: true,
-      sending: false,
-      confirming: true,
-      confirmItems: [
-        { id: "ready", to: "Ada North <ada@northwind.example>", email: "ada@northwind.example", subject: "A different room" },
-      ],
-      onSelectAll: () => undefined,
-      onOpenConfirm: () => undefined,
-      onConfirm: () => undefined,
-      onCancel: () => undefined,
-    }),
-  );
-  useConsentSendingHeldForTests(null);
-  const releasedSendAll = released.match(/<button id="lead-send-all"[^>]*>[\s\S]*?<\/button>/);
-  assert.equal(releasedSendAll?.[0]?.includes("disabled=\"\"") ?? true, false);
-  assert.match(releasedSendAll?.[0] ?? "", /Send All \(2\)/);
-  assert.equal(released.includes("Sending held"), false);
-  const releasedSendThese = released.match(/<button id="lead-send-these"[^>]*>/);
-  assert.equal(releasedSendThese?.[0]?.includes("disabled=\"\"") ?? true, false);
 
   const blocked = renderToStaticMarkup(
     createElement(LeadBulkCheckbox, {
@@ -305,10 +280,13 @@ test("Send All is reached through a client-safe server function", () => {
   assert.match(leads, /openLeadBulkConfirm/);
   assert.match(leads, /confirmLeadBulkSend/);
   assert.match(leads, /split\.passIds/);
-  assert.equal(view.includes("holdBanner"), true);
-  assert.equal(view.includes("consentHoldSentence"), true);
+  assert.equal(view.includes("holdBanner"), false);
+  assert.equal(view.includes("consentHoldSentence"), false);
+  assert.equal(view.includes("Sending held"), false);
   const outreach = readFileSync(new URL("./hunter-outreach.ts", import.meta.url), "utf8");
-  assert.equal(outreach.includes('consentSendingHeld() ? "Letter ready." : "Preview the letter, then use Send now."'), true);
+  assert.equal(outreach.includes('if (stage === "draft-ready") return "Preview the letter, then use Send now.";'), true);
+  assert.equal(outreach.includes("consentSendingHeld"), false);
+  assert.equal(outreach.includes("Letter ready."), false);
 });
 
 test("Send these sends only the confirm snapshot that still passes", () => {
@@ -557,11 +535,11 @@ function elementButtons(node: unknown, found: Array<{ props: { id?: string; onCl
   return found;
 }
 
-test("hold guards leave Send All and Send these without a click while held", () => {
+test("Send All and Send these call through for a selected letter", () => {
   const item = { id: "ready", to: "Ada North <ada@northwind.example>", email: "ada@northwind.example", subject: "A different room" };
   let opened = 0;
   let confirmed = 0;
-  const held = LeadBulkBar({
+  const bar = LeadBulkBar({
     sendableCount: 2,
     selectedCount: 2,
     selection: "all",
@@ -578,71 +556,51 @@ test("hold guards leave Send All and Send these without a click while held", () 
     },
     onCancel: () => undefined,
   });
-  const heldButtons = elementButtons(held);
-  const heldAll = heldButtons.find((button) => button.props.id === "lead-send-all");
-  const heldThese = heldButtons.find((button) => button.props.id === "lead-send-these");
-  assert.equal(heldAll?.props.disabled, true);
-  assert.equal(heldAll?.props.onClick, undefined);
-  assert.equal(heldThese?.props.disabled, true);
-  assert.equal(heldThese?.props.onClick, undefined);
-
-  useConsentSendingHeldForTests(false);
-  const released = LeadBulkBar({
-    sendableCount: 2,
-    selectedCount: 2,
-    selection: "all",
-    googleConnected: true,
-    sending: false,
-    confirming: true,
-    confirmItems: [item],
-    onSelectAll: () => undefined,
-    onOpenConfirm: () => {
-      opened += 1;
-    },
-    onConfirm: () => {
-      confirmed += 1;
-    },
-    onCancel: () => undefined,
-  });
-  useConsentSendingHeldForTests(null);
-  const releasedButtons = elementButtons(released);
-  releasedButtons.find((button) => button.props.id === "lead-send-all")?.props.onClick?.();
-  releasedButtons.find((button) => button.props.id === "lead-send-these")?.props.onClick?.();
+  const buttons = elementButtons(bar);
+  const sendAll = buttons.find((button) => button.props.id === "lead-send-all");
+  const sendThese = buttons.find((button) => button.props.id === "lead-send-these");
+  assert.equal(sendAll?.props.disabled, false);
+  assert.equal(sendThese?.props.disabled, false);
+  sendAll?.props.onClick?.();
+  sendThese?.props.onClick?.();
   assert.equal(opened, 1);
   assert.equal(confirmed, 1);
 });
 
-test("the leads list does not open or send a bulk confirm while sending is held", () => {
+test("a ready selection opens the confirm, and a lock, a missing Google connection, or a send in progress does not", () => {
   const ready = card({ id: "ready" });
   const opened = openLeadBulkConfirm({
-    held: true,
     selectionLocked: false,
     googleConnected: true,
     cards: [ready],
     selected: new Set(["ready"]),
   });
-  assert.equal(opened.opened, false);
-  const confirmed = confirmLeadBulkSend({
-    held: true,
-    sending: false,
-    items: [{ id: "ready" }],
-    cards: [ready],
-  });
-  assert.equal(confirmed.kind, "blocked");
-  const released = openLeadBulkConfirm({
-    held: false,
-    selectionLocked: false,
-    googleConnected: true,
-    cards: [ready],
-    selected: new Set(["ready"]),
-  });
-  assert.equal(released.opened, true);
+  assert.equal(opened.opened, true);
   const send = confirmLeadBulkSend({
-    held: false,
     sending: false,
     items: [{ id: "ready" }],
     cards: [ready],
   });
   assert.equal(send.kind, "send");
   if (send.kind === "send") assert.deepEqual(send.ids, ["ready"]);
+  const locked = openLeadBulkConfirm({
+    selectionLocked: true,
+    googleConnected: true,
+    cards: [ready],
+    selected: new Set(["ready"]),
+  });
+  assert.equal(locked.opened, false);
+  const offline = openLeadBulkConfirm({
+    selectionLocked: false,
+    googleConnected: false,
+    cards: [ready],
+    selected: new Set(["ready"]),
+  });
+  assert.equal(offline.opened, false);
+  const busy = confirmLeadBulkSend({
+    sending: true,
+    items: [{ id: "ready" }],
+    cards: [ready],
+  });
+  assert.equal(busy.kind, "blocked");
 });

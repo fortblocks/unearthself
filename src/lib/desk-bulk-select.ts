@@ -5,14 +5,7 @@
 
 import { createElement, type ReactNode } from "react";
 import { CONSENT_CONFLICT_OPEN, sendBlockedByConflict } from "./consent-conflict.ts";
-import {
-  CONSENT_LEGACY_UNSTAMPED,
-  consentDesk,
-  consentSendRefusal,
-  consentSendingHeld,
-  SEND_ALL_HELD_HELPER,
-  SEND_ALL_HELD_LABEL,
-} from "./lead-consent.ts";
+import { CONSENT_LEGACY_UNSTAMPED, consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import type { LeadConsent } from "./lead-score.ts";
 
 export const BULK_UNCHECKED = "Coco has not checked this letter.";
@@ -177,29 +170,25 @@ export function decideBulkSendClick(snapshotIds: readonly string[], cards: reado
   return { send: false, split: { ...split, n, k, line: bulkLeftOutLine(k, n), nothingToSend: false } };
 }
 
-/** Send All's confirm opens only when sending is not held. The other checks stay. */
+/** Send All's confirm stays closed while the list is locked or Google is disconnected. */
 export function openLeadBulkConfirm(input: {
-  held: boolean;
   selectionLocked: boolean;
   googleConnected: boolean;
   cards: readonly BulkCard[];
   selected: ReadonlySet<string>;
 }): { opened: false } | { opened: true; split: BulkConsentSplit } {
-  if (input.held) return { opened: false };
   if (input.selectionLocked || !input.googleConnected) return { opened: false };
   const split = bulkConfirmSelection(input.cards, input.selected);
   if (split.n === 0) return { opened: false };
   return { opened: true, split };
 }
 
-/** Send these does nothing while sending is held. A changed snapshot revises the confirm instead of sending. */
+/** A changed snapshot revises the confirm instead of sending. */
 export function confirmLeadBulkSend(input: {
-  held: boolean;
   sending: boolean;
   items: readonly { id: string }[] | null;
   cards: readonly BulkCard[];
 }): { kind: "blocked" } | { kind: "revise"; split: BulkConsentSplit } | { kind: "send"; ids: string[] } {
-  if (input.held) return { kind: "blocked" };
   if (!input.items || input.sending) return { kind: "blocked" };
   const decision = decideBulkSendClick(
     input.items.map((item) => item.id),
@@ -320,16 +309,8 @@ export function LeadBulkBar({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const held = consentSendingHeld();
-  const selectionHeld = held && selectedCount > 0;
-  const sendDisabled = !googleConnected || selectedCount === 0 || sending || selectionHeld;
-  const title = !googleConnected
-    ? "Reconnect Google"
-    : selectedCount === 0
-      ? "Select a letter to send"
-      : selectionHeld
-        ? SEND_ALL_HELD_HELPER
-        : undefined;
+  const sendDisabled = !googleConnected || selectedCount === 0 || sending;
+  const title = !googleConnected ? "Reconnect Google" : selectedCount === 0 ? "Select a letter to send" : undefined;
   const nodes: ReactNode[] = [
     createElement(
       "div",
@@ -361,17 +342,11 @@ export function LeadBulkBar({
           className: sendDisabled ? buttonDisabledClass : buttonClass,
           disabled: sendDisabled,
           "aria-disabled": sendDisabled ? "true" : "false",
-          ...(selectionHeld
-            ? { "aria-describedby": "send-all-hold", "aria-label": `${SEND_ALL_HELD_LABEL}. ${sendAllLabel(selectedCount)}` }
-            : {}),
           title,
-          onClick: selectionHeld ? undefined : onOpenConfirm,
+          onClick: onOpenConfirm,
         },
-        selectionHeld ? SEND_ALL_HELD_LABEL : sendAllLabel(selectedCount),
+        sendAllLabel(selectedCount),
       ),
-      selectionHeld
-        ? createElement("p", { id: "send-all-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER)
-        : null,
     ),
   ];
   if (confirming) {
@@ -475,17 +450,13 @@ export function LeadBulkBar({
                   {
                     id: "lead-send-these",
                     type: "button",
-                    className: sending || held ? buttonDisabledClass : buttonClass,
-                    disabled: sending || confirmItems.length === 0 || held,
-                    "aria-disabled": sending || confirmItems.length === 0 || held ? "true" : "false",
-                    ...(held ? { "aria-describedby": "send-these-hold" } : {}),
-                    onClick: held ? undefined : onConfirm,
+                    className: sending ? buttonDisabledClass : buttonClass,
+                    disabled: sending || confirmItems.length === 0,
+                    "aria-disabled": sending || confirmItems.length === 0 ? "true" : "false",
+                    onClick: onConfirm,
                   },
                   BULK_CONFIRM_BUTTON,
                 ),
-                held
-                  ? createElement("p", { id: "send-these-hold", className: "text-sm text-coal" }, SEND_ALL_HELD_HELPER)
-                  : null,
                 createElement(
                   "button",
                   {

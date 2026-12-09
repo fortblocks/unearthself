@@ -20,7 +20,7 @@ import {
   skipReasonLines,
 } from "./lead-card-view.ts";
 import type { CocoJoin, CocoStage } from "./hunter-outreach.ts";
-import { consentDesk, consentSendRefusal, useConsentSendingHeldForTests } from "./lead-consent.ts";
+import { consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { scoreCompany, type Company } from "./lead-score.ts";
 import { deskScoreRank } from "./leads-table.ts";
 
@@ -526,7 +526,7 @@ test("the card page has no Send control and no mail link in any stage", () => {
       assert.equal(labels.includes("Preview"), false, coco.stage);
       assert.equal(labels.includes("Send now"), false, coco.stage);
     }
-    if (coco.canWithdraw) assert.equal(html.includes("chris@badlandsbootcamp.com"), true);
+    if (coco.canWithdraw) assert.equal(html.includes("chris@badlandsbootcamp.com"), false);
     if (coco.skipNote === "menu") assert.equal(labels.includes("Wrong size"), true);
     if (coco.stage === "sent") assert.equal(labels.includes("Do not contact this person"), true);
     if (coco.stage === "sent") assert.equal(labels.includes("Do not contact this company"), true);
@@ -707,7 +707,7 @@ test("a blocked lead stays on the desk, a bad greeting is flagged, and the human
   assert.equal(html.includes("disabled"), true);
   assert.equal(html.includes("Hand file"), false);
   assert.equal(html.includes("Back to unreviewed"), false);
-  assert.equal(html.includes("data-send-path=\"explicit\""), true);
+  assert.equal(html.includes("data-send-path=\"explicit\""), false);
 });
 
 test("draft polling stops when the draft arrives, the card closes, or the wait runs out", () => {
@@ -769,9 +769,9 @@ test("the staff test card shows each missing consent field above Send now", () =
     assert.ok(html.indexOf(line) < sendAt);
   }
   assert.equal(html.includes("Consent saved."), false);
+  assert.equal(html.includes("Sending is on hold until the consent rules are signed off."), false);
   const missingAt = html.indexOf("Missing: email source");
-  const holdAt = html.indexOf("Sending is on hold until the consent rules are signed off.");
-  assert.ok(missingAt >= 0 && holdAt > missingAt);
+  assert.ok(missingAt >= 0 && missingAt < sendAt);
   const openingTags = html.match(/<p\b[^>]*>/g) ?? [];
   for (const label of ["emailSource", "checkedOn", "noUnsolicitedStatement", "roleFit"]) {
     const tag = openingTags.find((item) => item.includes(`data-consent-line="${label}"`)) ?? "";
@@ -850,13 +850,12 @@ test("the staff test card shows each missing consent field above Send now", () =
   assert.equal(ready.includes("Published email URL:"), true);
   assert.match(ready, /text-coal underline/);
   assert.equal(ready.includes("text-ember"), false);
-  assert.equal((ready.match(/data-send-hold="true"/g) ?? []).length, 1);
-  assert.equal(ready.includes("Consent saved. Sending is on hold until the consent rules are signed off."), true);
-  assert.equal(ready.includes("From chris@badlandsbootcamp.com"), true);
-  assert.equal(ready.includes("Not sent"), true);
+  assert.equal((ready.match(/data-send-hold="true"/g) ?? []).length, 0);
+  assert.equal(ready.includes("Consent saved. Sending is on hold until the consent rules are signed off."), false);
+  assert.equal(ready.includes("Sending is on hold until the consent rules are signed off."), false);
   assert.equal(ready.includes("No consent record yet."), false);
   assert.equal(ready.includes("consent sending held pending CO-15"), false);
-  assert.match(ready, /aria-describedby="send-hold-filled"/);
+  assert.equal(ready.includes('aria-describedby="send-hold-filled"'), false);
   assert.match(ready, /text-muted/);
   assert.equal(consentSendRefusal(filled), "");
   const pageSource = deskCard({ id: "page-source", place: "Calgary, Alberta, Canada", city: "Calgary" });
@@ -892,8 +891,8 @@ test("the staff test card shows each missing consent field above Send now", () =
   );
 });
 
-test("a sendable card stays disabled with one hold banner while sending is held", () => {
-  const card = deskCard({ id: "held-send", place: "Calgary, Alberta, Canada", city: "Calgary" });
+test("a fully consented sendable card is enabled and has no hold banner", () => {
+  const card = deskCard({ id: "consented-send", place: "Calgary, Alberta, Canada", city: "Calgary" });
   card.consent = {
     country: "Canada",
     emailSource: "Apollo",
@@ -903,34 +902,20 @@ test("a sendable card stays disabled with one hold banner while sending is held"
     recordedAt: "2026-12-02T15:00:00.000Z",
     writer: "desk@unearthself.xyz",
   };
-  const coco = emptyCoco({ stage: "draft-ready", touch: 1, subject: "A note", body: "Hello from Drumheller.", canWithdraw: true });
-  const held = renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     createElement(LeadCardActions, {
       cardId: card.id,
-      coco,
+      coco: emptyCoco({ stage: "draft-ready", touch: 1, subject: "A note", body: "Hello from Drumheller.", canWithdraw: true }),
       subject: "A note",
       body: "Hello from Drumheller.",
       sendEnabled: true,
       consent: consentDesk(card),
     }),
   );
-  assert.equal((held.match(/data-send-hold="true"/g) ?? []).length, 1);
-  assert.match(held, /id="send-now-held-send"[^>]*disabled/);
-  useConsentSendingHeldForTests(false);
-  const released = renderToStaticMarkup(
-    createElement(LeadCardActions, {
-      cardId: card.id,
-      coco,
-      subject: "A note",
-      body: "Hello from Drumheller.",
-      sendEnabled: true,
-      consent: consentDesk(card),
-    }),
-  );
-  useConsentSendingHeldForTests(null);
-  assert.equal(released.includes('data-send-hold="true"'), false);
-  const button = released.match(/<button id="send-now-held-send"[^>]*>/)?.[0] ?? "";
-  assert.equal(button.includes('disabled=""'), false);
+  assert.equal(html.includes('data-send-hold="true"'), false);
+  assert.equal(html.includes("Sending is on hold until the consent rules are signed off."), false);
+  const button = html.match(/<button id="send-now-consented-send"[^>]*>/)?.[0] ?? "";
+  assert.equal(button.includes("disabled"), false);
 });
 
 test("consent evidence names the page, underlines the link, and keeps the focus ring", () => {

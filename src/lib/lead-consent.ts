@@ -215,7 +215,7 @@ export type ConsentDesk = {
   lines: ConsentDeskLine[];
   /** A consent object is stored on the card. Missing fields are not the same as no record. */
   recorded: boolean;
-  /** The legal fields are complete, so the hold line may say consent was saved. */
+  /** The legal fields are complete and the consent check would allow a send. */
   complete: boolean;
 };
 
@@ -393,36 +393,8 @@ export function consentSendRefusal(company: ConsentCard): string {
   return consentRefusal(consentView(company), company);
 }
 
-/** Sending stays off until the conflict gate in CO-15 replaces this hold. This is a code constant. It does not read the environment. */
-export const CONSENT_SENDING_HELD = true;
-/** Server refusal and logs only. The desk never shows this string. */
-export const CONSENT_SENDING_HELD_REASON = "consent sending held pending CO-15";
-/** Shown only when the consent record is complete. */
-export const CONSENT_HOLD_COMPLETE = "Consent saved. Sending is on hold until the consent rules are signed off.";
-/** Shown when the record is missing or incomplete. It does not claim consent was saved. */
-export const CONSENT_HOLD_INCOMPLETE = "Sending is on hold until the consent rules are signed off.";
-export const CONSENT_HOLD_NONE = "No consent record yet.";
-export const CONSENT_FROM_LINE = "From chris@badlandsbootcamp.com";
-export const CONSENT_NOT_SENT = "Not sent";
 /** Desk label when a line's send snapshot evidence is `none`. Visible only. It does not refuse a send. */
 export const EVIDENCE_NOT_RECORDED = "Evidence not recorded";
-export const SEND_ALL_HELD_LABEL = "Sending held";
-export const SEND_ALL_HELD_HELPER = CONSENT_HOLD_INCOMPLETE;
-
-export function consentHoldSentence(complete: boolean) {
-  return complete ? CONSENT_HOLD_COMPLETE : CONSENT_HOLD_INCOMPLETE;
-}
-
-let consentSendingHeldForTests: boolean | null = null;
-
-/** Tests that still exercise a real send set this to false. Production leaves it unset, so the hold stays on. */
-export function useConsentSendingHeldForTests(held: boolean | null) {
-  consentSendingHeldForTests = held;
-}
-
-export function consentSendingHeld() {
-  return consentSendingHeldForTests ?? CONSENT_SENDING_HELD;
-}
 
 /**
  * Whether an Archer finding narrows what staff already recorded.

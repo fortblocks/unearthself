@@ -40,7 +40,6 @@ import {
   scoreCompany,
   type Company,
 } from "./lead-score.ts";
-import { consentSendingHeld } from "./lead-consent.ts";
 import { COUNTRY_HOLD_REASON, countryHoldReason } from "../data/hunter-profile.ts";
 import { isTestCard } from "./test-card.ts";
 import { countHeldNoEmail, hasUsableEmail } from "./usable-email.ts";
@@ -1921,7 +1920,7 @@ function latestGmailSend(record: OutreachRecord | null) {
 function statusFor(stage: CocoStage, record: OutreachRecord | null) {
   if (stage === "queued") return "Queued for Coco.";
   if (stage === "drafting") return "Coco is writing the draft.";
-  if (stage === "draft-ready") return consentSendingHeld() ? "Letter ready." : "Preview the letter, then use Send now.";
+  if (stage === "draft-ready") return "Preview the letter, then use Send now.";
   if (stage === "sent") return `Sent, ${record?.touches ?? 0} of 3.`;
   return "";
 }

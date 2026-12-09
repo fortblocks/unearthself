@@ -21,7 +21,6 @@ import { HUMAN_SEND_HALT_KEY, HUMAN_SEND_LOG_KEY, HUNTER_DNC_KEY } from "./hunte
 import { dncField, makeDncEntry } from "./hunter-phase.ts";
 import { CONSENT_CONFLICT_OPEN, CONSENT_LEGACY_UNSTAMPED } from "./consent-conflict.ts";
 import { consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
-import { CONSENT_SENDING_HELD, CONSENT_SENDING_HELD_REASON, useConsentSendingHeldForTests } from "./lead-consent.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED } from "./hunter-outreach.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { edmontonToday } from "./lead-score.ts";
@@ -299,7 +298,6 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     useGoogleClockForTests(() => GRANTED + 60_000);
     setHumanSendModeForTests(null);
-    useConsentSendingHeldForTests(false);
     gmailPosts = [];
     useGoogleFetchForTests(async (input, init) => {
       const url = String(input);
@@ -316,7 +314,6 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     useGoogleFetchForTests(null);
     useGoogleClockForTests(null);
     setHumanSendModeForTests(null);
-    useConsentSendingHeldForTests(null);
     for (const [name, value] of Object.entries(previous)) {
       if (value == null) delete process.env[name];
       else process.env[name] = value;
@@ -519,7 +516,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(predraft.includes("wakeCocoDraft"), true);
     assert.equal(OUTREACH_SEND_ENABLED, true);
     assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
-    assert.match(outreach, /Letter ready\./);
+    assert.match(outreach, /Preview the letter, then use Send now\./);
+    assert.equal(outreach.includes("Letter ready."), false);
     assert.equal(outreach.includes("consent sending held pending CO-15"), false);
   });
 
@@ -870,10 +868,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(HUMAN_SEND_HALT_KEY, "unearth:hunter:send-halt:v1");
   });
 
-  test("single-card send and Send All refuse while the consent hold is on and sending is enabled", async () => {
+  test("a fully consented checked card passes single send and Send All, and an open conflict still refuses", async () => {
     assert.equal(OUTREACH_SEND_ENABLED, true);
-    assert.equal(CONSENT_SENDING_HELD, true);
-    useConsentSendingHeldForTests(null);
     setHumanSendModeForTests("live");
     const cookie = await staffCookie();
     const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
@@ -881,29 +877,35 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     if (!issued.ok) return;
     await storeGrant(redis, new Date(GRANTED).toISOString());
     const [first, second] = await readyCards(redis, [
-      { id: "hold-one", org: "Hold One" },
-      { id: "hold-two", org: "Hold Two" },
+      { id: "pass-one", org: "Pass One" },
+      { id: "pass-two", org: "Pass Two" },
     ]);
     assert.ok(first && second);
+    assert.equal(first.cocoDraft, "checked");
+    assert.equal(second.cocoDraft, "checked");
     const preview = await withStaff(cookie, ORIGIN, () => runPreviewDeskOutreach(first.id));
     assert.equal(preview.ok, true);
     if (!preview.ok) return;
-    assert.equal(preview.sendRefusal, CONSENT_SENDING_HELD_REASON);
+    assert.equal(preview.sendRefusal, "");
     const single = await withStaff(cookie, ORIGIN, () =>
       runSendDeskOutreach({ cardId: first.id, contentHash: preview.contentHash, csrfToken: issued.token }),
     );
-    assert.equal(single.ok, false);
-    assert.equal(single.reason, CONSENT_SENDING_HELD_REASON);
+    assert.equal(single.ok, true, single.reason);
     const bulk = await withStaff(cookie, ORIGIN, () =>
-      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+      runSendDeskOutreachAll({ cardIds: [second.id], csrfToken: issued.token }),
     );
-    assert.equal(bulk.results.every((item) => item.ok === false && item.reason === CONSENT_SENDING_HELD_REASON), true);
-    assert.equal(gmailPosts.length, 0);
-    const blocked = { ...first };
+    assert.equal(bulk.results.every((item) => item.ok === true), true);
+    assert.equal(gmailPosts.length, 2);
+    const [blockedCard, clear] = await readyCards(redis, [
+      { id: "open-conflict", org: "Open Conflict" },
+      { id: "still-clear", org: "Still Clear" },
+    ]);
+    assert.ok(blockedCard && clear);
+    const blocked = { ...blockedCard };
     blocked.consentConflicts = [
       {
         id: "c-block",
-        cardId: first.id,
+        cardId: blocked.id,
         openedAt: "2026-12-04T18:00:00.000Z",
         findingId: "f-block",
         humanRecordedAt: "",
@@ -916,36 +918,35 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     await redis.set(LEADS_KEY, {
       ...(book ?? { companies: [] }),
-      companies: (book?.companies ?? []).map((item) => (item.id === first.id ? blocked : item)),
+      companies: (book?.companies ?? []).map((item) => (item.id === blocked.id ? blocked : item)),
     });
     const skipped = await withStaff(cookie, ORIGIN, () =>
-      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+      runSendDeskOutreachAll({ cardIds: [blocked.id, clear.id], csrfToken: issued.token }),
     );
     assert.equal(skipped.blockedCount, 1);
-    assert.deepEqual(skipped.blockedIds, [first.id]);
-    assert.equal(skipped.results.find((item) => item.cardId === first.id)?.reason, CONSENT_CONFLICT_OPEN);
-    assert.equal(skipped.results.find((item) => item.cardId === second.id)?.reason, CONSENT_SENDING_HELD_REASON);
+    assert.deepEqual(skipped.blockedIds, [blocked.id]);
+    assert.equal(skipped.results.find((item) => item.cardId === blocked.id)?.reason, CONSENT_CONFLICT_OPEN);
+    assert.equal(skipped.results.find((item) => item.cardId === clear.id)?.ok, true);
     const skipLog = (await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).map((line) => JSON.parse(line) as { card?: string; reason?: string });
-    assert.equal(skipLog.some((entry) => entry.card === first.id && entry.reason === CONSENT_CONFLICT_OPEN), true);
-    assert.equal(gmailPosts.length, 0);
+    assert.equal(skipLog.some((entry) => entry.card === blocked.id && entry.reason === CONSENT_CONFLICT_OPEN), true);
+    assert.equal(gmailPosts.length, 3);
     const gmail = readFileSync(new URL("./desk-gmail.ts", import.meta.url), "utf8");
     assert.match(gmail, /runSendDeskOutreach\(/);
     assert.match(gmail, /runSendDeskOutreachAll\(/);
   });
 
   test("Send All counts a legacy unstamped refusal in the blocked ids", async () => {
-    useConsentSendingHeldForTests(null);
     setHumanSendModeForTests("live");
     const cookie = await staffCookie();
     const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
     assert.equal(issued.ok, true);
     if (!issued.ok) return;
     await storeGrant(redis, new Date(GRANTED).toISOString());
-    const [legacy, held] = await readyCards(redis, [
+    const [legacy, clear] = await readyCards(redis, [
       { id: "legacy-card", org: "Legacy Co" },
-      { id: "held-card", org: "Held Co" },
+      { id: "clear-card", org: "Clear Co" },
     ]);
-    assert.ok(legacy?.consent && held);
+    assert.ok(legacy?.consent && clear);
     const unstamped = { ...legacy.consent };
     delete unstamped.recordedAt;
     delete unstamped.writer;
@@ -955,12 +956,12 @@ describe("desk preview and send", { concurrency: 1 }, () => {
       companies: (book?.companies ?? []).map((item) => (item.id === legacy.id ? { ...item, consent: unstamped } : item)),
     });
     const bulk = await withStaff(cookie, ORIGIN, () =>
-      runSendDeskOutreachAll({ cardIds: [legacy.id, held.id], csrfToken: issued.token }),
+      runSendDeskOutreachAll({ cardIds: [legacy.id, clear.id], csrfToken: issued.token }),
     );
     assert.equal(bulk.blockedCount, 1);
     assert.deepEqual(bulk.blockedIds, [legacy.id]);
     assert.equal(bulk.results.find((item) => item.cardId === legacy.id)?.reason, CONSENT_LEGACY_UNSTAMPED);
-    assert.equal(bulk.results.find((item) => item.cardId === held.id)?.reason, CONSENT_SENDING_HELD_REASON);
-    assert.equal(gmailPosts.length, 0);
+    assert.equal(bulk.results.find((item) => item.cardId === clear.id)?.ok, true);
+    assert.equal(gmailPosts.length, 1);
   });
 });
