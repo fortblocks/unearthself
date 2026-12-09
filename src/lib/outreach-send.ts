@@ -117,7 +117,7 @@ export type OutreachSendResult = {
   threadId: string;
 };
 
-type GateSnapshot = {
+export type GateSnapshot = {
   mode: boolean | null;
   halt: boolean | null;
   cocoDraft: boolean | null;
@@ -337,7 +337,7 @@ type AssessedSend =
     };
 
 /** The gates before the idempotency claim and the daily cap. It does not send and does not write the log. */
-async function assessOutreachSend(input: {
+export async function assessOutreachSend(input: {
   redis: LeadsRedis | null;
   cardId: string;
   touch: number;

@@ -11,7 +11,7 @@ import { useMxFetchForTests } from "./hunter-phase.ts";
 import { FALSE_EMAIL_MX_RECHECK_CAP, HUNTER_KEY, appendDoNotContact, enrichUnderApolloCap, readHunterDesk, recheckStoredEmailMx, runHunterBatch, useMxLookupForTests } from "./leads-hunter.ts";
 import { runNightlyCron } from "./hunter-nightly.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
-import { redisLockStore } from "./redis-fake.ts";
+import { evalBookScript, redisLockStore } from "./redis-fake.ts";
 
 const ABOUT = "https://northwind.example/about";
 const TEAM = "https://northwind.example/team";
@@ -58,8 +58,8 @@ function memoryRedis() {
     async expire() {
       return 1;
     },
-    async eval(_script: string, keys: string[] = [], args: string[] = []) {
-      return lock.release(keys, args);
+    async eval(script: string, keys: string[] = [], args: string[] = []) {
+      return evalBookScript(script, keys, args, lock);
     },
     async hset(key: string, field: string | Record<string, string>, value?: string) {
       const hash = hashes.get(key) ?? {};
@@ -1173,4 +1173,166 @@ test("enrich stores a clean DoH no and never stores emailMx false for an unknown
   assert.equal(found?.email, "ada@held.test");
   assert.equal(found?.emailSource, "Apollo");
   assert.equal(found?.emailMx, true);
+});
+
+test("runHunterBatch stores a Canadian Hunter consent stamp and does not stamp the US card as Canada", async () => {
+  const redis = memoryRedis();
+  const previousFetch = globalThis.fetch;
+  const env = {
+    XAI_API_KEY: process.env.XAI_API_KEY,
+    APOLLO_API_KEY: process.env.APOLLO_API_KEY,
+    HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH,
+  };
+  delete process.env.HUNTER_KILL_SWITCH;
+  process.env.XAI_API_KEY = "xai-test-key";
+  process.env.APOLLO_API_KEY = "apollo-test-key";
+  install(redis);
+  useMxLookupForTests(async (host) => (host === "calgary.test" || host === "denver.test" ? [{ exchange: `mail.${host}` }] : []));
+  const calgaryPage = "https://calgary.example/about";
+  const denverPage = "https://denver.example/about";
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("api.x.ai")) {
+      return Response.json(
+        xaiBody([
+          {
+            org: "Calgary Co",
+            domain: "calgary.example",
+            place: "Calgary, Canada",
+            sourceUrl: calgaryPage,
+            profileSignals: [{ id: "distributed", sourceUrl: calgaryPage }],
+            buyer: { name: "", title: "", email: "", emailSource: "" },
+          },
+          {
+            org: "Denver Co",
+            domain: "denver.example",
+            place: "Denver, United States",
+            sourceUrl: denverPage,
+            profileSignals: [
+              { id: "distributed", sourceUrl: denverPage },
+              { id: "purpose", sourceUrl: denverPage },
+            ],
+            buyer: { name: "", title: "", email: "", emailSource: "" },
+          },
+        ]),
+      );
+    }
+    if (url.includes("people/match")) {
+      const personId = url.includes("person-us") ? "person-us" : "person-ca";
+      const domain = personId === "person-us" ? "denver.example" : "calgary.example";
+      const email = personId === "person-us" ? "ada@denver.test" : "ada@calgary.test";
+      return Response.json({
+        person: {
+          id: personId,
+          name: "Ada North",
+          title: "Head of People",
+          email,
+          email_status: "verified",
+          updated_at: "2026-11-01T00:00:00.000Z",
+          organization: { name: personId === "person-us" ? "Denver Co" : "Calgary Co", primary_domain: domain },
+        },
+      });
+    }
+    if (url.includes("apollo.io")) {
+      const personId = url.includes("denver.example") ? "person-us" : "person-ca";
+      return Response.json({ people: [{ id: personId, title: "Head of People", has_email: true }] });
+    }
+    if (url === calgaryPage) return new Response("Calgary Co in Calgary, Canada runs a distributed team.");
+    if (url === denverPage) return new Response("Denver Co in Denver, United States runs a distributed team with a public sustainability statement.");
+    return new Response("missing", { status: 404 });
+  };
+  let ticks = 0;
+  const start = HUNT_AT.getTime();
+  try {
+    const result = await runHunterBatch(HUNT_AT, {
+      clock: () => {
+        ticks += 1;
+        return ticks === 1 ? start : start + 210_000;
+      },
+    });
+    assert.equal(result.ok, true);
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const canada = book?.companies.find((company) => company.domain === "calgary.example");
+    const united = book?.companies.find((company) => company.domain === "denver.example");
+    assert.ok(canada);
+    assert.ok(united);
+    assert.equal(canada?.consent?.country, "Canada");
+    assert.equal(canada?.consent?.writer, "hunter");
+    assert.equal(canada?.consent?.country === "Canada" ? canada.consent.emailSource : "", "Apollo");
+    assert.equal(canada?.consent?.apolloId, "person-ca");
+    assert.equal(canada?.consent?.evidence?.emailSource?.apolloId, "person-ca");
+    assert.equal("state" in (canada?.consent ?? {}), false);
+    assert.equal(united?.email, "ada@denver.test");
+    assert.equal(united?.consent, undefined);
+  } finally {
+    await restore(previousFetch, env);
+  }
+});
+
+test("enrichUnderApolloCap stamps a Canadian Apollo email and does not stamp a US card", async () => {
+  const redis = memoryRedis();
+  const previousFetch = globalThis.fetch;
+  const env = { APOLLO_API_KEY: process.env.APOLLO_API_KEY, HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  process.env.APOLLO_API_KEY = "apollo-test-key";
+  install(redis);
+  useMxLookupForTests(async (host) => (host === "calgary.test" || host === "denver.test" ? [{ exchange: `mail.${host}` }] : []));
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("people/match")) {
+      const personId = url.includes("person-us") ? "person-us" : "person-ca";
+      const domain = personId === "person-us" ? "denver.example" : "calgary.example";
+      return Response.json({
+        person: {
+          id: personId,
+          name: "Ada North",
+          title: "Head of People",
+          email: personId === "person-us" ? "ada@denver.test" : "ada@calgary.test",
+          email_status: "verified",
+          updated_at: "2026-11-01T00:00:00.000Z",
+          organization: { name: personId === "person-us" ? "Denver Co" : "Calgary Co", primary_domain: domain },
+        },
+      });
+    }
+    if (url.includes("apollo.io")) {
+      const personId = url.includes("denver.example") ? "person-us" : "person-ca";
+      return Response.json({ people: [{ id: personId, title: "Head of People", has_email: true }] });
+    }
+    return new Response("missing", { status: 404 });
+  };
+  const blank = {
+    ...oldCompany(),
+    email: "",
+    buyerName: "",
+    buyerTitle: "",
+    emailSource: "",
+    apolloCheckedOn: "",
+    apolloPersonId: "",
+  };
+  try {
+    const enriched = await enrichUnderApolloCap({
+      companies: [
+        { ...blank, id: "C-ca", org: "Calgary Co", domain: "calgary.example", city: "Calgary", place: "Calgary, Canada" },
+        { ...blank, id: "C-us", org: "Denver Co", domain: "denver.example", city: "Elsewhere", place: "Denver, United States" },
+      ],
+      domains: ["calgary.example", "denver.example"],
+      today: "2026-11-19",
+      limit: 8,
+    });
+    const canada = enriched.companies.find((company) => company.id === "C-ca");
+    const united = enriched.companies.find((company) => company.id === "C-us");
+    assert.equal(canada?.email, "ada@calgary.test");
+    assert.equal(canada?.emailSource, "Apollo");
+    assert.equal(canada?.consent?.country, "Canada");
+    assert.equal(canada?.consent?.writer, "hunter");
+    assert.equal(canada?.consent?.country === "Canada" ? canada.consent.emailSource : "", "Apollo");
+    assert.equal(canada?.consent?.apolloId, "person-ca");
+    assert.equal(canada?.consent?.evidence?.emailSource?.apolloId, "person-ca");
+    assert.equal("state" in (canada?.consent ?? {}), false);
+    assert.equal(united?.email, "ada@denver.test");
+    assert.equal(united?.emailSource, "Apollo");
+    assert.equal(united?.consent, undefined);
+  } finally {
+    await restore(previousFetch, env);
+  }
 });

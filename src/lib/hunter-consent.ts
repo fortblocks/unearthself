@@ -151,10 +151,12 @@ function logConflict(company: Company, finding: LeadConsent, nowIso: string): Co
 
 /**
  * A person, Archer, or a legacy record with no writer.
+ * A record for the other country is protected the same way. Hunter does not replace it.
  * An empty owner on a record that was never stamped is still that record. A missing record is not.
  */
-function protectedOwner(consent: LeadConsent | undefined, owner: string) {
+function protectedOwner(consent: LeadConsent | undefined, owner: string, writing: "Canada" | "United States") {
   if (consent && !consent.writer?.trim()) return true;
+  if (consent && consent.country !== writing) return true;
   return owner !== "" && owner !== HUNTER_CONSENT_WRITER;
 }
 
@@ -173,7 +175,10 @@ function hunterEvidence(apolloId: string, pulledOn: string): ConsentEvidence | n
  */
 export function applyHunterOrgState(company: Company, nowIso = consentNowIso()): Company {
   if (companyCountry(company) !== "United States") return company;
-  if (!company.apolloOrgId) return company;
+  if (!company.apolloOrgId) {
+    logUnusableApolloId(company, "no-org-id");
+    return company;
+  }
   const state = orgCountryIsUnitedStates(company.apolloCountry ?? "") ? canonicalUsState(company.apolloState ?? "") : "";
   if (!state) {
     if (company.consent?.country === "United States" && canonicalUsState(company.consent.state)) return company;
@@ -183,7 +188,7 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
   const current = next.consent?.country === "United States" ? canonicalUsState(next.consent.state) : "";
   const owner = consentFieldOwner(next.consent, "state");
   if (current === state) return next;
-  if (protectedOwner(next.consent, owner)) {
+  if (protectedOwner(next.consent, owner, "United States")) {
     const base: UnitedStatesConsent =
       next.consent?.country === "United States" ? { ...next.consent, state } : { country: "United States", state };
     return logConflict(
@@ -228,9 +233,14 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
   const owner = consentFieldOwner(company.consent, "emailSource");
   const personId = company.apolloPersonId ?? "";
   const pulledOn = company.contactRetrievedOn || company.apolloPulledOn || "";
-  if (current === APOLLO_EMAIL_SOURCE) return withFlag(company, APOLLO_ONLY_FLAG);
-  if (protectedOwner(company.consent, owner)) {
-    const kept = withoutFlag(company, APOLLO_ONLY_FLAG);
+  const stored = company.consent?.country === "Canada" ? company.consent : undefined;
+  const storedId = stored?.apolloId || stored?.source || "";
+  const contactChanged =
+    current === APOLLO_EMAIL_SOURCE && personId !== "" && (personId !== storedId || pulledOn !== (stored?.pulledOn || ""));
+  if (current === APOLLO_EMAIL_SOURCE && !contactChanged) return withFlag(company, APOLLO_ONLY_FLAG);
+  if (protectedOwner(company.consent, owner, "Canada")) {
+    // Apollo still marks an open basis. Drop the flag only when staff already hold an https page.
+    const kept = current.startsWith("https://") ? withoutFlag(company, APOLLO_ONLY_FLAG) : company;
     const finding: LeadConsent =
       kept.consent?.country === "Canada"
         ? { ...kept.consent, emailSource: APOLLO_EMAIL_SOURCE }
@@ -302,7 +312,7 @@ function skippedStampLog(cardIds: readonly string[], reason: string) {
 }
 
 /** A filing with no usable Apollo id writes no stamp. The log names the card, not the id or the email. */
-function logUnusableApolloId(company: Company, reason: "no-apollo-id" | "unusable-apollo-id") {
+function logUnusableApolloId(company: Company, reason: "no-apollo-id" | "unusable-apollo-id" | "no-org-id") {
   console.error(JSON.stringify({ consent: "hunter-stamp-skipped", cardId: company.id, reason }));
 }
 
@@ -341,7 +351,7 @@ export async function commitHunterConsent(ids: readonly string[]): Promise<Hunte
   }
   try {
     const current = parseBook(await redis.get<unknown>(LEADS_KEY));
-    const skippedIds: string[] = [];
+    const changedIds: string[] = [];
     const companies = current.companies.map((company) => {
       if (!wanted.has(company.id)) return company;
       const next = applyHunterConsent(company);
@@ -352,14 +362,14 @@ export async function commitHunterConsent(ids: readonly string[]): Promise<Hunte
         JSON.stringify(next.consentConfirmations ?? null) === JSON.stringify(company.consentConfirmations ?? null);
       const sameFlags = JSON.stringify(next.cardFlags ?? null) === JSON.stringify(company.cardFlags ?? null);
       if (sameConsent && sameConflicts && samePending && sameConfirmations && sameFlags) return company;
-      skippedIds.push(company.id);
+      changedIds.push(company.id);
       return next;
     });
-    if (skippedIds.length === 0) return { companies: current.companies, skippedStamps: 0 };
+    if (changedIds.length === 0) return { companies: current.companies, skippedStamps: 0 };
     const wrote = await writeConsentBook(redis, token, { ...current, companies });
     if (!wrote) {
-      skippedStampLog(skippedIds, "write");
-      return { companies: null, skippedStamps: skippedIds.length };
+      skippedStampLog(changedIds, "write");
+      return { companies: null, skippedStamps: changedIds.length };
     }
     return { companies: parseBook(await redis.get<unknown>(LEADS_KEY)).companies, skippedStamps: 0 };
   } finally {

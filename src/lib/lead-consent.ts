@@ -554,20 +554,23 @@ type ArcherEvidenceResult =
  * A Canadian write that changes a field must supply pageUrl and checkedOn.
  * pageUrl must equal the write's https email source. checkedOn must equal consent.checkedOn.
  * An unchanged Apollo email source is not credited, so a page is not stored on it.
- * A US write still needs an https page and a date. It has no email source to match.
+ * A US write that changes the state needs an https page and a date. It has no email source to match.
+ * An unchanged state is not credited, so it does not need a page and it keeps the writer already on the record.
  */
 export function readArcherEvidence(supplied: unknown, consent: LeadConsent): ArcherEvidenceResult {
   if (consent.country === "Canada") return readCanadianArcherEvidence(supplied, consent);
-  return readPageEvidence(supplied, false);
+  if (!(consent.wrote ?? []).includes("state")) return { ok: true, pageUrl: "", checkedOn: "" };
+  return readPageEvidence(supplied, true);
 }
 
 /**
  * Fields whose value changed. A key Archer re-sends with the same value is not credited.
  * An empty list is stored as `wrote: []` so this stamp does not claim every filled field.
  * An unchanged Apollo email source keeps the id and pull date already on the record.
+ * An unchanged US state keeps the writer, the Apollo id, and the evidence already on the record.
  */
 export function creditArcherWrote(consent: LeadConsent, existing: LeadConsent | undefined): LeadConsent {
-  if (consent.country !== "Canada") return consent;
+  if (consent.country === "United States") return creditUnchangedUsState(consent, existing);
   const prior = existing?.country === "Canada" ? existing : null;
   const claimed = consent.wrote ?? [];
   const wrote: string[] = [];
@@ -586,6 +589,21 @@ export function creditArcherWrote(consent: LeadConsent, existing: LeadConsent | 
     canadaEmailSource(consent) === APOLLO_EMAIL_SOURCE &&
     canadaEmailSource(prior) === APOLLO_EMAIL_SOURCE
   ) {
+    if (prior.apolloId) next.apolloId = prior.apolloId;
+    if (prior.pulledOn) next.pulledOn = prior.pulledOn;
+    if (prior.source) next.source = prior.source;
+  }
+  return next;
+}
+
+/** Same rule as Canada: a state Archer did not change is not credited, and the stored Apollo proof stays. */
+function creditUnchangedUsState(consent: UnitedStatesConsent, existing: LeadConsent | undefined): UnitedStatesConsent {
+  const prior = existing?.country === "United States" ? existing : null;
+  const claimed = consent.wrote ?? [];
+  const wrote: string[] = [];
+  if (claimed.includes("state") && consent.state !== (prior?.state ?? "")) wrote.push("state");
+  const next: UnitedStatesConsent = { ...consent, wrote };
+  if (!wrote.includes("state") && prior) {
     if (prior.apolloId) next.apolloId = prior.apolloId;
     if (prior.pulledOn) next.pulledOn = prior.pulledOn;
     if (prior.source) next.source = prior.source;
