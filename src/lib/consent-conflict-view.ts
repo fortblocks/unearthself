@@ -403,19 +403,20 @@ export function ConsentConflictPanel({
     );
   }
   if (conflicts.length === 0) return null;
+  const intros: string[] = [];
+  for (const conflict of conflicts) {
+    const line = hunterConflict(conflict)
+      ? HUNTER_CONFLICT_INTRO
+      : "Sending is blocked because the human record and the Archer finding disagree. Compare the rows, choose a resolution, and enter a reason.";
+    if (!intros.includes(line)) intros.push(line);
+  }
   const blocks: ReactNode[] = [
     createElement(
       "p",
       { className: "text-sm font-semibold text-coal" },
       `${company.org}: Send blocked: consent conflict`,
     ),
-    createElement(
-      "p",
-      { className: "text-sm text-coal" },
-      conflicts.every(hunterConflict)
-        ? HUNTER_CONFLICT_INTRO
-        : "Sending is blocked because the human record and the Archer finding disagree. Compare the rows, choose a resolution, and enter a reason.",
-    ),
+    ...intros.map((line, index) => createElement("p", { key: `conflict-intro-${index}`, className: "text-sm text-coal" }, line)),
   ];
   for (const conflict of conflicts) {
     blocks.push(createElement(ConflictCard, { key: conflict.id, company, conflict, onResolved }));

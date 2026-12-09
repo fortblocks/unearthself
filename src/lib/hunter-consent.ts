@@ -209,19 +209,19 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
 export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso()): Company {
   if (companyCountry(company) !== "Canada") return company;
   if (!company.email.trim() || company.emailSource !== APOLLO_EMAIL_SOURCE) return company;
-  const flagged = withFlag(company, APOLLO_ONLY_FLAG);
-  const current = flagged.consent?.country === "Canada" ? canadaEmailSource(flagged.consent) : "";
-  const owner = consentFieldOwner(flagged.consent, "emailSource");
+  const current = company.consent?.country === "Canada" ? canadaEmailSource(company.consent) : "";
+  const owner = consentFieldOwner(company.consent, "emailSource");
   const personId = company.apolloPersonId ?? "";
   const pulledOn = company.contactRetrievedOn || company.apolloPulledOn || "";
-  if (current === APOLLO_EMAIL_SOURCE) return flagged;
-  if (protectedOwner(flagged.consent, owner)) {
+  if (current === APOLLO_EMAIL_SOURCE) return withFlag(company, APOLLO_ONLY_FLAG);
+  if (protectedOwner(company.consent, owner)) {
+    const kept = withoutFlag(company, APOLLO_ONLY_FLAG);
     const finding: LeadConsent =
-      flagged.consent?.country === "Canada"
-        ? { ...flagged.consent, emailSource: APOLLO_EMAIL_SOURCE }
+      kept.consent?.country === "Canada"
+        ? { ...kept.consent, emailSource: APOLLO_EMAIL_SOURCE }
         : { country: "Canada", emailSource: APOLLO_EMAIL_SOURCE };
     return logConflict(
-      flagged,
+      kept,
       {
         ...finding,
         ...(personId ? { source: personId, apolloId: personId } : {}),
@@ -230,6 +230,7 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
       nowIso,
     );
   }
+  const flagged = withFlag(company, APOLLO_ONLY_FLAG);
   const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
   const proposed: CanadaConsent = {
     country: "Canada",
