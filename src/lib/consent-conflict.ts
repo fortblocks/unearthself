@@ -8,7 +8,7 @@ import { canadaEmailSource } from "./lead-consent.ts";
 import type { Company, ConsentPendingReview, LeadConsent } from "./lead-score.ts";
 
 export const CONSENT_CONFLICT_OPEN = "consent conflict open";
-export const CONSENT_LEGACY_UNSTAMPED = "consent needs a staff re-check";
+export { CONSENT_LEGACY_UNSTAMPED } from "./lead-consent.ts";
 export const CONSENT_RESOLUTIONS = ["keep human record", "new staff check"] as const;
 
 export type ConsentResolution = (typeof CONSENT_RESOLUTIONS)[number];
@@ -115,6 +115,30 @@ export function sendBlockedByConflict(company: { consentConflicts?: unknown }): 
  * Reads the conflict list. A missing list is none.
  * A value that is not an array cannot be trusted, so the caller fails closed.
  */
+/** Staff see this when a delete or a replace would drop a card whose consent logs are not an empty list. */
+export const CONSENT_LOG_REMOVAL_REFUSED =
+  "This card was not removed. Its consent conflict, confirmation, or pending-review log is still on file or could not be read.";
+
+const REMOVAL_LOG_KEYS = ["consentConflicts", "consentConfirmations", "consentPendingReview"] as const;
+
+/**
+ * True when a card must stay. A missing log is empty. An empty array is readable.
+ * A non-empty list, or a value that is not an array, fails closed.
+ */
+export function consentLogBlocksRemoval(company: {
+  consentConflicts?: unknown;
+  consentConfirmations?: unknown;
+  consentPendingReview?: unknown;
+}): boolean {
+  for (const key of REMOVAL_LOG_KEYS) {
+    if (!Object.hasOwn(company, key)) continue;
+    const value = company[key];
+    if (value == null) continue;
+    if (!Array.isArray(value) || value.length > 0) return true;
+  }
+  return false;
+}
+
 export function readConsentConflicts(company: { consentConflicts?: unknown }): ConsentConflict[] {
   const raw = company.consentConflicts;
   if (raw == null) return [];

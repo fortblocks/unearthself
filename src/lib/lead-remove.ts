@@ -1,12 +1,14 @@
 /**
  * Staff delete for lead cards that have no completed Coco draft.
  * Removes the card from the book. Does not write a backup.
- * Consent conflict logs, confirmations, and pending review leave with the card. They are not archived.
+ * A card whose consent conflict, confirmation, or pending-review log is non-empty or unreadable stays.
+ * Empty, readable logs leave with the card. They are not archived.
  * Does not touch archived cards, archive backup keys, do-not-contact, or outreach records.
  * The book is re-read and merged, so a card Hunter adds during the run stays.
  */
 
 import { hasCompletedCocoDraft } from "./coco-draft.ts";
+import { CONSENT_LOG_REMOVAL_REFUSED, consentLogBlocksRemoval } from "./consent-conflict.ts";
 import { readOutreachMap, type OutreachRecord } from "./hunter-outreach.ts";
 import { leadIsArchived } from "./lead-archive.ts";
 import type { Company } from "./lead-score.ts";
@@ -17,6 +19,8 @@ const SENT_PIPELINE = new Set(["sent", "replied", "booked", "won"]);
 export type RemoveNoDraftResult = {
   removed: number;
   companies: string[];
+  refused: string[];
+  reason: string;
 };
 
 function sentOrApproved(company: Company, record: OutreachRecord | null) {
@@ -44,15 +48,20 @@ export function mergeRemoveNoDraft(
   companies: readonly Company[],
   records: ReadonlyMap<string, OutreachRecord>,
   targetIds: ReadonlySet<string>,
-): { companies: Company[]; removed: Company[] } {
+): { companies: Company[]; removed: Company[]; refused: Company[] } {
   const removed: Company[] = [];
+  const refused: Company[] = [];
   const next = companies.filter((company) => {
     if (!targetIds.has(company.id)) return true;
     if (!removeNoDraftEligible(company, records.get(company.id) ?? null)) return true;
+    if (consentLogBlocksRemoval(company)) {
+      refused.push(company);
+      return true;
+    }
     removed.push(company);
     return false;
   });
-  return { companies: next, removed };
+  return { companies: next, removed, refused };
 }
 
 async function writeMergedBook(book: LeadsBook, companies: Company[], removeIds: readonly string[]) {
@@ -72,23 +81,37 @@ export async function removeCardsWithNoCocoDraft(): Promise<RemoveNoDraftResult>
   );
 
   let removed: Company[] = [];
+  let refused: Company[] = [];
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const fresh = await loadBook();
     if (fresh.storage !== "redis") throw new Error("Redis is not configured");
     const records = await readOutreachMap(redis);
     const merged = mergeRemoveNoDraft(fresh.book.companies, records, targetIds);
     removed = merged.removed;
+    refused = merged.refused;
     await writeMergedBook(fresh.book, merged.companies, merged.removed.map((company) => company.id));
     const check = await loadBook();
     if (check.storage !== "redis") break;
     const checkRecords = await readOutreachMap(redis);
     const stillThere = check.book.companies.some(
-      (company) => targetIds.has(company.id) && removeNoDraftEligible(company, checkRecords.get(company.id) ?? null),
+      (company) =>
+        targetIds.has(company.id) &&
+        removeNoDraftEligible(company, checkRecords.get(company.id) ?? null) &&
+        !consentLogBlocksRemoval(company),
     );
     if (!stillThere) break;
   }
 
   const companies = removed.map((company) => company.org);
-  console.info(JSON.stringify({ leads: "remove-no-draft", removed: companies.length, companies }));
-  return { removed: companies.length, companies };
+  const refusedNames = refused.map((company) => company.org);
+  const reason = refusedNames.length > 0 ? CONSENT_LOG_REMOVAL_REFUSED : "";
+  console.info(
+    JSON.stringify({
+      leads: "remove-no-draft",
+      removed: companies.length,
+      companies,
+      ...(reason ? { refused: refusedNames, reason } : {}),
+    }),
+  );
+  return { removed: companies.length, companies, refused: refusedNames, reason };
 }

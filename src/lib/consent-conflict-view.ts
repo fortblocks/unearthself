@@ -109,10 +109,26 @@ function FindingRows({ conflict, company }: { conflict: ConsentConflict; company
 /** Shown instead of a Yes/No opt-out row when the human record is the do-not-contact list. */
 export const OPT_OUT_DNC_LINE = "Opt-out on file (DNC). Archer's finding does not check opt-out.";
 
-/** The skip line above the list. One card is singular. */
-export function skippedConsentCardsLine(count: number, names: readonly string[]): string {
-  const noun = count === 1 ? "card" : "cards";
-  return `${count} ${noun} skipped: ${names.join(", ")}. Resolve the consent conflict on each card, then send again.`;
+/** Shown when a skipped card has an open consent conflict. */
+export const SKIPPED_CONFLICT_TAIL = "Resolve the consent conflict on each card, then send again.";
+/** Shown when every named card in that sentence is legacy or unstamped. */
+export const SKIPPED_LEGACY_LINE = "Sending skipped: these cards need a staff consent re-check.";
+
+/**
+ * The skip line above the list.
+ * Conflict cards keep the resolve sentence. Legacy-only cards get the re-check sentence.
+ * One conflict card is singular.
+ */
+export function skippedConsentCardsLine(cards: readonly { name: string; legacy: boolean }[]): string {
+  const conflicts = cards.filter((card) => !card.legacy).map((card) => card.name);
+  const legacy = cards.filter((card) => card.legacy).map((card) => card.name);
+  const lines: string[] = [];
+  if (conflicts.length > 0) {
+    const noun = conflicts.length === 1 ? "card" : "cards";
+    lines.push(`${conflicts.length} ${noun} skipped: ${conflicts.join(", ")}. ${SKIPPED_CONFLICT_TAIL}`);
+  }
+  if (legacy.length > 0) lines.push(`${SKIPPED_LEGACY_LINE} ${legacy.join(", ")}.`);
+  return lines.join(" ");
 }
 
 function comparisonTable(company: Company, conflict: ConsentConflict) {

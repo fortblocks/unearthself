@@ -5,6 +5,7 @@
  * Secrets stay in the environment. Nothing here is a credential.
  */
 
+import { CONSENT_LOG_REMOVAL_REFUSED, consentLogBlocksRemoval } from "./consent-conflict.ts";
 import { nextRecordedAt } from "./lead-consent-clock.ts";
 import { readConsentWrite } from "./lead-consent.ts";
 import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
@@ -473,7 +474,13 @@ export async function replaceLeadsCompaniesBook(
     draftRevision: draftRevision === DRAFT_REVISION ? DRAFT_REVISION : loaded.book.draftRevision,
   };
   const submitted = new Set(companies.map((company) => company.id));
-  const removeIds = loaded.book.companies.filter((company) => !submitted.has(company.id)).map((company) => company.id);
+  const dropping = loaded.book.companies.filter((company) => !submitted.has(company.id));
+  const blocked = dropping.filter((company) => consentLogBlocksRemoval(company));
+  if (blocked.length > 0) {
+    const names = blocked.map((company) => company.org || company.id).join(", ");
+    throw new Error(`${CONSENT_LOG_REMOVAL_REFUSED} ${names}.`);
+  }
+  const removeIds = dropping.map((company) => company.id);
   return (await saveBook(next, { removeIds, consentWriter: writer.trim() || "staff" })).book;
 }
 
