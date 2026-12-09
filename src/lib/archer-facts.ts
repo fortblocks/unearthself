@@ -300,7 +300,9 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
                   : company.sourceUrl,
               quote: text(row.quote, 500),
               checkedOn:
-                preview.consent.country === "Canada" ? preview.consent.checkedOn : edmontonToday(consentClockDate()),
+                preview.consent.country === "Canada"
+                  ? (preview.consent.checkedOn ?? "")
+                  : edmontonToday(consentClockDate()),
               narrows: consentFindingNarrows({
                 cardFlags: company.cardFlags,
                 noUnsolicitedNotice: company.casl?.noUnsolicitedNotice,

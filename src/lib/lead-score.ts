@@ -64,7 +64,8 @@ export type ConsentYesNo = "yes" | "no";
 
 /**
  * One earlier consent record kept on the card.
- * Legal fields stay as they are. This is not a per-field writer or time.
+ * A stamp lists the legal fields it wrote, who wrote them, when, and the Apollo source id.
+ * Older stamps have no `wrote` list. Those writers own every legal field that has a value.
  * History is append-only and unbounded. No path caps or trims it.
  */
 export type ConsentHistoryEntry = {
@@ -77,6 +78,16 @@ export type ConsentHistoryEntry = {
   state?: string;
   recordedAt?: string;
   writer?: string;
+  /** Apollo organization id or person id. Not an email address. */
+  source?: string;
+  /** The same Apollo id, stored apart from emailSource. */
+  apolloId?: string;
+  /** ISO calendar date the Apollo row was pulled. The desk prints a human date. */
+  pulledOn?: string;
+  /** Legal fields this stamp wrote. Absent on a whole-record stamp from before per-field writes. */
+  wrote?: string[];
+  /** Why this stamp was written when it is not a legal-field change. A cleared mailbox records one. */
+  reason?: string;
 };
 
 /**
@@ -94,27 +105,46 @@ export type CanadaConsent = {
   emailSource?: string;
   /** Legacy field. A page URL written before emailSource. Reads use it as the email source. */
   publishedEmailUrl?: string;
-  checkedOn: string;
-  noUnsolicitedStatement: ConsentYesNo;
-  roleFit: string;
-  /** ISO timestamp set by the server when staff saved this record. */
+  /** Absent while Hunter has recorded only the email source and Archer has not checked the page. */
+  checkedOn?: string;
+  noUnsolicitedStatement?: ConsentYesNo;
+  roleFit?: string;
+  /** ISO timestamp set by the server when this stamp was written. */
   recordedAt?: string;
-  /** Signed-in staff identity. "staff" when that session has no email. */
+  /** Staff email, "staff", "archer", or "hunter". */
   writer?: string;
   /** Prior records, oldest first. Append-only and unbounded. No path caps or trims this list. */
   history?: ConsentHistoryEntry[];
+  /** Apollo person id when the email source is Apollo. Separate from the emailSource string. */
+  source?: string;
+  apolloId?: string;
+  /** ISO calendar date. Not the desk's human date. */
+  pulledOn?: string;
+  /** Legal fields this stamp wrote. */
+  wrote?: string[];
+  /** Why this stamp was written when it is not a legal-field change. A cleared mailbox records one. */
+  reason?: string;
 };
 
 /** Legal consent for a United States card. state is the full state name. */
 export type UnitedStatesConsent = {
   country: "United States";
   state: string;
-  /** ISO timestamp set by the server when staff saved this record. */
+  /** ISO timestamp set by the server when this stamp was written. */
   recordedAt?: string;
-  /** Signed-in staff identity. "staff" when that session has no email. */
+  /** Staff email, "staff", "archer", or "hunter". */
   writer?: string;
   /** Prior records, oldest first. Append-only and unbounded. No path caps or trims this list. */
   history?: ConsentHistoryEntry[];
+  /** Apollo organization id. Separate from the state name. */
+  source?: string;
+  apolloId?: string;
+  /** ISO calendar date the organization row was pulled. */
+  pulledOn?: string;
+  /** Legal fields this stamp wrote. */
+  wrote?: string[];
+  /** Why this stamp was written when it is not a legal-field change. */
+  reason?: string;
 };
 
 /** The consent record. Which fields it holds follows the card's country. */
@@ -131,7 +161,7 @@ export type ConsentPendingReview = {
   quote: string;
   checkedOn: string;
   recordedAt: string;
-  writer: "archer";
+  writer: "archer" | "hunter";
   narrows: boolean;
   /** The finding's own legal fields. They do not replace the gate record. */
   country?: "Canada" | "United States";
@@ -139,6 +169,10 @@ export type ConsentPendingReview = {
   noUnsolicitedStatement?: ConsentYesNo;
   roleFit?: string;
   state?: string;
+  /** Apollo organization or person id, for a Hunter conflict's source line. */
+  apolloId?: string;
+  /** ISO calendar date Apollo was pulled, for a Hunter conflict's source line. */
+  pulledOn?: string;
 };
 
 export type Company = {
@@ -176,6 +210,17 @@ export type Company = {
   apolloHeadcount?: string;
   /** Apollo keyword tags from the company search. */
   apolloKeywords?: string[];
+  /**
+   * State on Apollo's organization object. Not the person row, the place line, or the site.
+   * Blank when Apollo's organization did not send one.
+   */
+  apolloState?: string;
+  /** Apollo organization id for the state above. */
+  apolloOrgId?: string;
+  /** Country on that same organization object. */
+  apolloCountry?: string;
+  /** ISO date Hunter read that organization. */
+  apolloPulledOn?: string;
   /** Search region used when the Hunter filed or updated the card. */
   hunterRegion?: string;
   profileHits?: { id: string; label: string; sourceUrl: string; snippet?: string }[];
@@ -250,7 +295,7 @@ export type Company = {
    * Canada holds the email source (Apollo, or an https page), the date checked, the unsolicited-statement answer, and the role line.
    * A record that still has publishedEmailUrl is read as that email source.
    * The United States holds the state. The shape follows the card's country.
-   * A stamped save may also set recordedAt, writer, and history. Those are not per-field stamps.
+   * A stamped save sets recordedAt, writer, and history. History records the fields that stamp wrote, with writer, time, and source.
    * history is append-only and unbounded. No path caps or trims it.
    */
   consent?: LeadConsent;

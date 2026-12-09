@@ -819,6 +819,7 @@ async function withBook(run: (companies: StoredCard[]) => Promise<void>) {
 
 const CARD_KEYS = [
   "briefSegment",
+  "consentGaps",
   "contactStatus",
   "domain",
   "filedOn",
@@ -826,6 +827,7 @@ const CARD_KEYS = [
   "id",
   "org",
   "pipeline",
+  "place",
   "profileHits",
   "queue",
   "reason",
@@ -1103,6 +1105,8 @@ test("a read card id is accepted by POST /api/hunter/archer, and a test card fil
       score: 40,
       filedOn: today,
       pipeline: "",
+      place: "",
+      consentGaps: ["country"],
       reason: "",
       fitBand: "",
       segment: "",
@@ -1179,5 +1183,56 @@ test("a read card id is accepted by POST /api/hunter/archer, and a test card fil
     else process.env.HUNTER_READ_TOKEN = previousRead;
     if (previousWrite == null) delete process.env.ARCHER_WRITE_TOKEN;
     else process.env.ARCHER_WRITE_TOKEN = previousWrite;
+  }
+});
+
+test("the read route place is the location and carries no contact data", async () => {
+  const previous = process.env.HUNTER_READ_TOKEN;
+  const redis = memoryRedis();
+  const today = edmontonToday();
+  await redis.set(HUNTER_KEY, { paused: false, callsOn: today, callsToday: 0, filedOn: today, filedToday: 0 });
+  await redis.set(LEADS_KEY, {
+    ...emptyBook(),
+    companies: [
+      {
+        id: "C-place",
+        org: "Range Co",
+        domain: "range.example",
+        source: "hunter",
+        review: "unreviewed",
+        hunterScore: 40,
+        filedOn: today,
+        place: "Austin, Texas, United States",
+        email: "ada@range.example",
+        buyerName: "Ada North",
+        buyerTitle: "Head of People +1-555-0100",
+        emailSource: "Apollo",
+        apolloPersonId: "person-9",
+      },
+    ],
+  });
+  useRedisClientForTests(redis);
+  process.env.HUNTER_READ_TOKEN = READ_TOKEN;
+  try {
+    const response = await handleHunterRead(
+      new Request("https://unearthself.example/api/hunter/read", {
+        headers: { authorization: `Bearer ${READ_TOKEN}` },
+      }),
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { cards: { place?: string; email?: string; buyerName?: string }[] };
+    const card = body.cards[0];
+    assert.equal(card?.place, "Austin, Texas, United States");
+    const dumped = JSON.stringify(card);
+    for (const bit of ["ada@range.example", "Ada North", "+1-555-0100", "person-9", "Head of People", "Apollo"]) {
+      assert.equal(card?.place?.includes(bit), false);
+      assert.equal(dumped.includes(bit), false);
+    }
+    assert.equal(card?.email, undefined);
+    assert.equal(card?.buyerName, undefined);
+  } finally {
+    useRedisClientForTests(null);
+    if (previous == null) delete process.env.HUNTER_READ_TOKEN;
+    else process.env.HUNTER_READ_TOKEN = previous;
   }
 });

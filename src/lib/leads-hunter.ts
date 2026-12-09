@@ -8,6 +8,7 @@
 import { applyCountryHold, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
 import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies } from "./apollo.ts";
+import { applyHunterApolloEmail, applyHunterOrgState, clearHunterEmailConsent, commitHunterConsent } from "./hunter-consent.ts";
 import {
   acceptPage,
   CAMPAIGN_PAGES_PER_REGION,
@@ -225,6 +226,12 @@ export type HunterDraft = {
   apolloIndustry?: string;
   /** Employee count from Apollo. Blank when the search did not send one. */
   apolloHeadcount?: string;
+  /** State on Apollo's organization object. Not the person row. */
+  apolloState?: string;
+  /** Apollo organization id for that state. */
+  apolloOrgId?: string;
+  /** Country on that same organization object. */
+  apolloCountry?: string;
 };
 
 export type HunterCard = {
@@ -253,6 +260,12 @@ export type HunterCard = {
   apolloIndustry?: string;
   apolloHeadcount?: string;
   apolloKeywords?: string[];
+  /** State on Apollo's organization object. Not the person row. */
+  apolloState?: string;
+  /** Apollo organization id for that state. */
+  apolloOrgId?: string;
+  /** Country on that same organization object. */
+  apolloCountry?: string;
   hunterBreak: HunterBreak;
   hunterScore: number;
   query?: string;
@@ -737,6 +750,9 @@ export function verifyHunterDrafts(
       apolloIndustry: draft.apolloIndustry || (industry !== "other" ? draft.industry : ""),
       apolloHeadcount: draft.apolloHeadcount || (sizeBand !== "unknown" ? draft.sizeBand : ""),
       apolloKeywords: draft.keywordTags ?? [],
+      apolloState: draft.apolloState,
+      apolloOrgId: draft.apolloOrgId,
+      apolloCountry: draft.apolloCountry,
       hunterBreak,
       hunterScore: hunterBreak.total,
     });
@@ -809,6 +825,14 @@ function blankCompany(card: HunterCard, id: string, today: string): Company {
     apolloIndustry: card.apolloIndustry,
     apolloHeadcount: card.apolloHeadcount,
     apolloKeywords: card.apolloKeywords,
+    ...(card.apolloOrgId
+      ? {
+          apolloState: card.apolloState ?? "",
+          apolloOrgId: card.apolloOrgId,
+          apolloCountry: card.apolloCountry ?? "",
+          apolloPulledOn: today,
+        }
+      : {}),
     sourceUrl: card.sourceUrl,
     why: card.why,
     whySources: card.whySources,
@@ -976,7 +1000,10 @@ export function fileHunterCards(
     if (index === -1) {
       const id = nextCompanyId(next);
       const collision = next.some((company) => company.id === id);
-      next.unshift(applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today), opts.today)));
+      const filedCard = applyHunterOrgState(
+        applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today), opts.today)),
+      );
+      next.unshift(filedCard);
       if (collision) {
         noteDrop("id-collision");
         collisionDomains.push(domain);
@@ -991,7 +1018,7 @@ export function fileHunterCards(
     if (!existing) continue;
     const signals = mergeSignals(existing.signals, card.signals);
     const profileHits = mergeHits(existing.profileHits, card.profileHits);
-    next[index] = applyCountryHold(assignEnrichment(
+    const mergedCard = applyCountryHold(assignEnrichment(
       asLeadCompany({
         ...existing,
         signals,
@@ -1023,6 +1050,15 @@ export function fileHunterCards(
       }),
       opts.today,
     ));
+    next[index] = card.apolloOrgId
+      ? applyHunterOrgState({
+          ...mergedCard,
+          apolloState: card.apolloState ?? "",
+          apolloOrgId: card.apolloOrgId,
+          apolloCountry: card.apolloCountry ?? "",
+          apolloPulledOn: opts.today,
+        })
+      : mergedCard;
     const changed = JSON.stringify(existing) !== JSON.stringify(next[index]);
     noteDrop("merged-existing");
     logFiling({ id: existing.id, domain, reason: "merged-existing", matchedId: existing.id, changed });
@@ -1218,7 +1254,14 @@ function withoutEmailMx(company: Company): Company {
 
 /** A confirmed missing mailbox. The email is cleared and the card stays held. */
 function clearMissingMailbox(company: Company): Company {
-  return { ...company, email: "", emailSource: "", emailMx: false, caslStatus: undefined, casl: undefined };
+  return clearHunterEmailConsent({
+    ...company,
+    email: "",
+    emailSource: "",
+    emailMx: false,
+    caslStatus: undefined,
+    casl: undefined,
+  });
 }
 
 async function settleApolloCompany(company: Company, dnc: DncEntry[], today: string, prior?: Company): Promise<Company> {
@@ -1236,12 +1279,12 @@ async function settleApolloCompany(company: Company, dnc: DncEntry[], today: str
   // Unknown is not a missing mailbox, and it never stores emailMx false.
   if (flag === false) return clearMissingMailbox(company);
   const pulledOn = company.contactRetrievedOn || today;
-  const recorded: Company = {
+  const recorded = applyHunterApolloEmail({
     ...company,
     emailSource: "Apollo",
     caslStatus: "recorded",
     casl: apolloCaslBasis(pulledOn),
-  };
+  });
   if (flag === true) return { ...recorded, emailMx: true };
   return withoutEmailMx(recorded);
 }
@@ -1496,16 +1539,47 @@ function huntQuery(slot: HunterSlot, explore: boolean) {
   return `${slot.signalId}|${slot.regionId}|${signal?.search ?? slot.signalLabel}${explore ? "|explore" : ""}`;
 }
 
+function consentTouch(company: Company | undefined) {
+  return JSON.stringify({
+    consent: company?.consent ?? null,
+    conflicts: company?.consentConflicts ?? null,
+    pending: company?.consentPendingReview ?? null,
+    confirmations: company?.consentConfirmations ?? null,
+  });
+}
+
+/** A new card must not carry Hunter's stamp into save. Save would restamp it as staff. */
+function withoutNewHunterConsent(company: Company): Company {
+  if (company.consent?.writer !== "hunter" && !company.consentConflicts?.some((item) => item.findingId.startsWith("hunter:"))) {
+    return company;
+  }
+  const next = { ...company };
+  if (next.consent?.writer === "hunter") delete next.consent;
+  if (next.consentConflicts?.some((item) => item.findingId.startsWith("hunter:"))) {
+    const kept = next.consentConflicts.filter((item) => !item.findingId.startsWith("hunter:"));
+    if (kept.length) next.consentConflicts = kept;
+    else delete next.consentConflicts;
+  }
+  return next;
+}
+
 export async function persistCompanies(start: Company[], hunter: Company[]) {
   const fresh = await loadBook();
-  const merged = mergeHunterCompanies(start, hunter, fresh.book.companies);
-  if (fresh.storage !== "redis") return merged;
+  const prior = new Map(start.map((company) => [company.id, company]));
+  const touched = hunter.filter((company) => consentTouch(company) !== consentTouch(prior.get(company.id))).map((company) => company.id);
+  const known = new Set(prior.keys());
+  const prepared = hunter.map((company) => (known.has(company.id) ? company : withoutNewHunterConsent(company)));
+  const merged = mergeHunterCompanies(start, prepared, fresh.book.companies);
+  if (fresh.storage !== "redis") return Object.assign([...merged], { consentStampsSkipped: 0 });
   const before = new Set(fresh.book.companies.map((company) => company.id));
   const filed = merged
     .filter((company) => !before.has(company.id))
     .map((company) => ({ id: company.id, domain: company.domain }));
   const saved = await saveBook({ ...fresh.book, companies: merged }, { filed });
-  return saved.book.companies;
+  if (touched.length === 0) return Object.assign([...saved.book.companies], { consentStampsSkipped: 0 });
+  const committed = await commitHunterConsent(touched);
+  const rows = committed.companies ?? saved.book.companies;
+  return Object.assign([...rows], { consentStampsSkipped: committed.skippedStamps });
 }
 
 async function keepRunFlags(state: HunterState) {
@@ -1824,6 +1898,9 @@ function draftsFromRanked(rows: import("./hunter-campaign.ts").RankedCompany[], 
       method: "apollo-campaign" as const,
       buyer: { name: "", title: "", email: "", emailSource: "" },
       keywordTags: org.keywords,
+      apolloState: org.state,
+      apolloOrgId: org.id,
+      apolloCountry: org.orgCountry,
     };
   });
 }
@@ -2159,7 +2236,16 @@ export async function runHunterBatch(
   },
 ): Promise<
   | { ok: true; skipped: "paused" | "cards" | "busy" | "killed" | "hours"; callsToday: number; filedToday: number }
-  | { ok: true; filed: number; contactReady: number; updated: number; callsToday: number; filedToday: number; slot: string }
+  | {
+      ok: true;
+      filed: number;
+      contactReady: number;
+      updated: number;
+      callsToday: number;
+      filedToday: number;
+      slot: string;
+      consentStampsSkipped: number;
+    }
   | { ok: false; error: string }
 > {
   const redis = (await getRedisClient()) as HunterRedis | null;
@@ -2277,6 +2363,7 @@ export async function runHunterBatch(
     if (!state.reviewEpoch) state = { ...state, reviewEpoch: today };
     const expired = applyReviewExpiry(loaded.book.companies, today, hunterReviewDays(), state.reviewEpoch);
     let companies = expired.companies;
+    let consentStampsSkipped = 0;
     const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
     const startedAt = now.toISOString();
     const funnel = emptyFunnel();
@@ -2571,7 +2658,9 @@ export async function runHunterBatch(
       state = { ...state, cursor, filedOn: today, filedToday: counts.filedToday + gain, lockedUntil: 0 };
       const inMemoryDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
       const rejectedDomains = rejectedDomainsForFiling(pendingFile, inMemoryDomains, new Set(filed.collisionDomains));
-      companies = await persistCompanies(loaded.book.companies, companies);
+      const filedPersisted = await persistCompanies(loaded.book.companies, companies);
+      consentStampsSkipped += filedPersisted.consentStampsSkipped ?? 0;
+      companies = filedPersisted;
       const storedDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
       for (const row of pendingFile) {
         if (row.domain && !storedDomains.has(row.domain)) known.delete(row.domain);
@@ -2611,7 +2700,9 @@ export async function runHunterBatch(
     }
     actualDollars += apollo.buyerDollars;
     const contactReady = countContactReadyGain(loaded.book.companies, companies);
-    companies = await persistCompanies(loaded.book.companies, companies);
+    const settledPersisted = await persistCompanies(loaded.book.companies, companies);
+    consentStampsSkipped += settledPersisted.consentStampsSkipped ?? 0;
+    companies = settledPersisted;
     const cards = companies
       .filter((company) => filedThisRun.has(company.id))
       .map((company) => ({ id: company.id, domain: company.domain }));
@@ -2653,6 +2744,7 @@ export async function runHunterBatch(
       `Contact-ready cards today ${settled.filedToday} of ${HUNTER_CARD_CEILING}.`,
       held.length ? `Held unverified: ${held.slice(0, 8).join(", ")}.` : "",
       apolloLogNote(apollo.failures, apollo.note),
+      consentStampsSkipped > 0 ? `Hunter consent stamps skipped: ${consentStampsSkipped}.` : "",
       lastError,
     ]
       .filter(Boolean)
@@ -2748,6 +2840,7 @@ export async function runHunterBatch(
       callsToday: settled.callsToday,
       filedToday: settled.filedToday,
       slot: slotLabel,
+      consentStampsSkipped,
     };
   } catch (error) {
     const message = publicFailure(error);

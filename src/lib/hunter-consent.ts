@@ -1,0 +1,341 @@
+/**
+ * Hunter's consent write at filing.
+ * A US organization state is stamped only from Apollo's organization object.
+ * A Canadian Apollo email stamps emailSource and nothing Archer attests.
+ * A field a person already wrote is left as it is. A different Apollo value is a conflict.
+ */
+
+import { companyCountry } from "../data/hunter-profile.ts";
+import {
+  appendConfirmation,
+  appendConflict,
+  conflictFromFinding,
+  conflictStatus,
+} from "./consent-conflict.ts";
+import {
+  APOLLO_EMAIL_SOURCE,
+  APOLLO_STATE_UNKNOWN,
+  HUNTER_CONSENT_WRITER,
+  canadaEmailSource,
+  canonicalUsState,
+  consentFieldOwner,
+} from "./lead-consent.ts";
+import { consentNowIso, nextRecordedAt } from "./lead-consent-clock.ts";
+import { CONSENT_FENCE_SCRIPT, stampConsentRecord } from "./lead-consent-write.ts";
+import {
+  LEADS_KEY,
+  LEADS_LOCK_KEY,
+  acquireBookLock,
+  getRedisClient,
+  parseBook,
+  releaseBookLock,
+} from "./leads-book.ts";
+import type { CanadaConsent, Company, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
+
+export const APOLLO_ONLY_FLAG = "Apollo only";
+/** Appended when a Hunter-only email stamp is cleared because the mailbox is gone. */
+export const HUNTER_MAILBOX_CLEARED = "Apollo mailbox missing";
+
+function orgCountryIsUnitedStates(value: string) {
+  const text = value.trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, " ");
+  return text === "united states" || text === "united states of america" || text === "usa" || text === "us";
+}
+
+function withFlag(company: Company, flag: string): Company {
+  if (company.cardFlags?.includes(flag)) return company;
+  return { ...company, cardFlags: [...(company.cardFlags ?? []), flag] };
+}
+
+function withoutFlag(company: Company, flag: string): Company {
+  if (!company.cardFlags?.includes(flag)) return company;
+  const cardFlags = company.cardFlags.filter((item) => item !== flag);
+  const next: Company = { ...company, cardFlags };
+  if (!cardFlags.length) delete next.cardFlags;
+  return next;
+}
+
+/**
+ * The pending row is what conflictFromFinding reads to recognise an open finding.
+ * The id is the conflict's findingId. The source and quote stay the same on a re-run.
+ */
+function hunterPending(company: Company, finding: LeadConsent, nowIso: string): ConsentPendingReview {
+  const shared = {
+    id: `hunter:${company.id}:${nowIso}`,
+    sourceUrl: company.sourceUrl ?? "",
+    quote: "",
+    checkedOn: finding.country === "Canada" ? (finding.checkedOn ?? "") : "",
+    recordedAt: nowIso,
+    writer: "hunter" as const,
+    narrows: false,
+    country: finding.country,
+  };
+  const apolloId = finding.apolloId || finding.source || "";
+  const pulledOn = finding.pulledOn || "";
+  const source = {
+    ...(apolloId ? { apolloId } : {}),
+    ...(pulledOn ? { pulledOn } : {}),
+  };
+  if (finding.country === "United States") return { ...shared, ...source, state: finding.state };
+  return { ...shared, ...source, emailSource: finding.country === "Canada" ? canadaEmailSource(finding) : "" };
+}
+
+/** An open Hunter conflict filed before the pending row existed still has to match the dedupe. */
+function openHunterFindings(company: Company): ConsentPendingReview[] {
+  const pending = [...(company.consentPendingReview ?? [])];
+  const ids = new Set(pending.map((item) => item.id));
+  for (const conflict of company.consentConflicts ?? []) {
+    if (conflictStatus(conflict) !== "open" || ids.has(conflict.findingId)) continue;
+    if (!conflict.findingId.startsWith("hunter:")) continue;
+    const facts = conflict.finding;
+    const country = facts?.country === "United States" || facts?.country === "Canada" ? facts.country : undefined;
+    pending.push({
+      id: conflict.findingId,
+      sourceUrl: company.sourceUrl ?? "",
+      quote: "",
+      checkedOn: "",
+      recordedAt: conflict.openedAt,
+      writer: "hunter",
+      narrows: conflict.narrows,
+      ...(country ? { country } : {}),
+      ...(facts?.state ? { state: facts.state } : {}),
+      ...(facts?.emailSource ? { emailSource: facts.emailSource } : {}),
+      ...(company.apolloOrgId || company.apolloPersonId
+        ? { apolloId: company.apolloOrgId || company.apolloPersonId }
+        : {}),
+      ...((company.apolloPulledOn || company.contactRetrievedOn)
+        ? { pulledOn: company.apolloPulledOn || company.contactRetrievedOn }
+        : {}),
+    });
+    ids.add(conflict.findingId);
+  }
+  return pending;
+}
+
+function logConflict(company: Company, finding: LeadConsent, nowIso: string): Company {
+  const entry = hunterPending(company, finding, nowIso);
+  const repaired = openHunterFindings(company);
+  const pending = [...repaired, entry];
+  const compared = conflictFromFinding(
+    { ...company, consentPendingReview: pending },
+    {
+      findingId: entry.id,
+      finding,
+      findingOptedOut: false,
+      humanOptedOut: false,
+      narrows: false,
+      sourceUrl: entry.sourceUrl,
+      quote: entry.quote,
+    },
+    nowIso,
+  );
+  if (compared.duplicateOpen) {
+    if (repaired.length === (company.consentPendingReview ?? []).length) return company;
+    return { ...company, consentPendingReview: repaired };
+  }
+  if (compared.conflict) {
+    return {
+      ...company,
+      consentPendingReview: pending,
+      consentConflicts: appendConflict(company, compared.conflict),
+    };
+  }
+  if (compared.confirmation) {
+    return {
+      ...company,
+      consentPendingReview: pending,
+      consentConfirmations: appendConfirmation(company, compared.confirmation),
+    };
+  }
+  return company;
+}
+
+/**
+ * A person, Archer, or a legacy record with no writer.
+ * An empty owner on a record that was never stamped is still that record. A missing record is not.
+ */
+function protectedOwner(consent: LeadConsent | undefined, owner: string) {
+  if (consent && !consent.writer?.trim()) return true;
+  return owner !== "" && owner !== HUNTER_CONSENT_WRITER;
+}
+
+/**
+ * US state from the organization fields already stored on the card.
+ * No person row, place text, raw address, or company site is read here.
+ */
+export function applyHunterOrgState(company: Company, nowIso = consentNowIso()): Company {
+  if (companyCountry(company) !== "United States") return company;
+  if (!company.apolloOrgId) return company;
+  const state = orgCountryIsUnitedStates(company.apolloCountry ?? "") ? canonicalUsState(company.apolloState ?? "") : "";
+  if (!state) {
+    if (company.consent?.country === "United States" && canonicalUsState(company.consent.state)) return company;
+    return withFlag(company, APOLLO_STATE_UNKNOWN);
+  }
+  const next = withoutFlag(company, APOLLO_STATE_UNKNOWN);
+  const current = next.consent?.country === "United States" ? canonicalUsState(next.consent.state) : "";
+  const owner = consentFieldOwner(next.consent, "state");
+  if (current === state) return next;
+  if (protectedOwner(next.consent, owner)) {
+    const base: UnitedStatesConsent =
+      next.consent?.country === "United States" ? { ...next.consent, state } : { country: "United States", state };
+    return logConflict(
+      next,
+      {
+        ...base,
+        state,
+        source: company.apolloOrgId,
+        apolloId: company.apolloOrgId,
+        ...(company.apolloPulledOn ? { pulledOn: company.apolloPulledOn } : {}),
+      },
+      nowIso,
+    );
+  }
+  const pulledOn = company.apolloPulledOn || "";
+  const proposed: UnitedStatesConsent = {
+    country: "United States",
+    state,
+    source: company.apolloOrgId,
+    apolloId: company.apolloOrgId,
+    ...(pulledOn ? { pulledOn } : {}),
+    wrote: ["state"],
+  };
+  const recordedAt = nextRecordedAt(next.consent?.recordedAt, nowIso);
+  return { ...next, consent: stampConsentRecord(proposed, next.consent, recordedAt, HUNTER_CONSENT_WRITER) };
+}
+
+/**
+ * Canadian Apollo email. Writes emailSource only.
+ * checkedOn, noUnsolicitedStatement, and roleFit stay absent until Archer or a person writes them.
+ */
+export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso()): Company {
+  if (companyCountry(company) !== "Canada") return company;
+  if (!company.email.trim() || company.emailSource !== APOLLO_EMAIL_SOURCE) return company;
+  const current = company.consent?.country === "Canada" ? canadaEmailSource(company.consent) : "";
+  const owner = consentFieldOwner(company.consent, "emailSource");
+  const personId = company.apolloPersonId ?? "";
+  const pulledOn = company.contactRetrievedOn || company.apolloPulledOn || "";
+  if (current === APOLLO_EMAIL_SOURCE) return withFlag(company, APOLLO_ONLY_FLAG);
+  if (protectedOwner(company.consent, owner)) {
+    const kept = withoutFlag(company, APOLLO_ONLY_FLAG);
+    const finding: LeadConsent =
+      kept.consent?.country === "Canada"
+        ? { ...kept.consent, emailSource: APOLLO_EMAIL_SOURCE }
+        : { country: "Canada", emailSource: APOLLO_EMAIL_SOURCE };
+    return logConflict(
+      kept,
+      {
+        ...finding,
+        ...(personId ? { source: personId, apolloId: personId } : {}),
+        ...(pulledOn ? { pulledOn } : {}),
+      },
+      nowIso,
+    );
+  }
+  const flagged = withFlag(company, APOLLO_ONLY_FLAG);
+  const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
+  const proposed: CanadaConsent = {
+    country: "Canada",
+    emailSource: APOLLO_EMAIL_SOURCE,
+    ...(previous?.checkedOn ? { checkedOn: previous.checkedOn } : {}),
+    ...(previous?.noUnsolicitedStatement ? { noUnsolicitedStatement: previous.noUnsolicitedStatement } : {}),
+    ...(previous?.roleFit ? { roleFit: previous.roleFit } : {}),
+    ...(personId ? { source: personId, apolloId: personId } : {}),
+    ...(pulledOn ? { pulledOn } : {}),
+    wrote: ["emailSource"],
+  };
+  const recordedAt = nextRecordedAt(previous?.recordedAt, nowIso);
+  return { ...flagged, consent: stampConsentRecord(proposed, previous, recordedAt, HUNTER_CONSENT_WRITER) };
+}
+
+/**
+ * A cleared mailbox appends a hunter stamp with the time and the reason.
+ * The earlier history entries stay as they were. The current email source is cleared.
+ */
+export function clearHunterEmailConsent(company: Company, nowIso = consentNowIso()): Company {
+  const consent = company.consent;
+  if (!consent || consent.country !== "Canada" || consent.writer !== HUNTER_CONSENT_WRITER) return company;
+  if (consent.checkedOn || consent.noUnsolicitedStatement || consent.roleFit) return company;
+  const next = withoutFlag(company, APOLLO_ONLY_FLAG);
+  if (consent.reason === HUNTER_MAILBOX_CLEARED && !canadaEmailSource(consent)) return next;
+  const recordedAt = nextRecordedAt(consent.recordedAt, nowIso);
+  const cleared: CanadaConsent = {
+    country: "Canada",
+    wrote: [],
+    reason: HUNTER_MAILBOX_CLEARED,
+  };
+  return { ...next, consent: stampConsentRecord(cleared, consent, recordedAt, HUNTER_CONSENT_WRITER) };
+}
+
+export function applyHunterConsent(company: Company, nowIso = consentNowIso()): Company {
+  return applyHunterApolloEmail(applyHunterOrgState(company, nowIso), nowIso);
+}
+
+export type HunterConsentCommit = { companies: Company[] | null; skippedStamps: number };
+
+function skippedStampLog(cardIds: readonly string[], reason: string) {
+  console.error(JSON.stringify({ consent: "hunter-stamp-skipped", skipped: cardIds.length, cardIds, reason }));
+}
+
+/** One fence write, then one more while the same lock is still held. */
+async function writeConsentBook(
+  redis: { eval: (script: string, keys: string[], args: string[]) => Promise<unknown> },
+  token: string,
+  book: unknown,
+) {
+  const payload = JSON.stringify(book);
+  const keys = [LEADS_LOCK_KEY, LEADS_KEY];
+  const first = await redis.eval(CONSENT_FENCE_SCRIPT, keys, [token, payload]);
+  if (Number(first) === 1) return true;
+  const second = await redis.eval(CONSENT_FENCE_SCRIPT, keys, [token, payload]);
+  return Number(second) === 1;
+}
+
+/**
+ * Writes Hunter consent for cards this run already stamped in memory.
+ * The book merge keeps whatever consent is already stored. This is the stamp that may add Hunter's fields.
+ * Cards that were not part of the run are not visited.
+ * A failed fence write is tried once more under the lock, then logged. It is not dropped quietly.
+ */
+export async function commitHunterConsent(ids: readonly string[]): Promise<HunterConsentCommit> {
+  if (ids.length === 0) return { companies: null, skippedStamps: 0 };
+  const redis = await getRedisClient();
+  if (!redis || typeof redis.eval !== "function") {
+    skippedStampLog(ids, "redis");
+    return { companies: null, skippedStamps: ids.length };
+  }
+  const wanted = new Set(ids);
+  const token = crypto.randomUUID();
+  if (!(await acquireBookLock(redis, token))) {
+    skippedStampLog(ids, "lock");
+    return { companies: null, skippedStamps: ids.length };
+  }
+  try {
+    const current = parseBook(await redis.get<unknown>(LEADS_KEY));
+    const skippedIds: string[] = [];
+    const companies = current.companies.map((company) => {
+      if (!wanted.has(company.id)) return company;
+      const next = applyHunterConsent(company);
+      const sameConsent = JSON.stringify(next.consent ?? null) === JSON.stringify(company.consent ?? null);
+      const sameConflicts = JSON.stringify(next.consentConflicts ?? null) === JSON.stringify(company.consentConflicts ?? null);
+      const samePending = JSON.stringify(next.consentPendingReview ?? null) === JSON.stringify(company.consentPendingReview ?? null);
+      const sameConfirmations =
+        JSON.stringify(next.consentConfirmations ?? null) === JSON.stringify(company.consentConfirmations ?? null);
+      const sameFlags = JSON.stringify(next.cardFlags ?? null) === JSON.stringify(company.cardFlags ?? null);
+      if (sameConsent && sameConflicts && samePending && sameConfirmations && sameFlags) return company;
+      skippedIds.push(company.id);
+      return next;
+    });
+    if (skippedIds.length === 0) return { companies: current.companies, skippedStamps: 0 };
+    const wrote = await writeConsentBook(redis, token, { ...current, companies });
+    if (!wrote) {
+      skippedStampLog(skippedIds, "write");
+      return { companies: null, skippedStamps: skippedIds.length };
+    }
+    return { companies: parseBook(await redis.get<unknown>(LEADS_KEY)).companies, skippedStamps: 0 };
+  } finally {
+    try {
+      await releaseBookLock(redis, token);
+    } catch {
+      // The stamp already finished or never started. A failed release does not undo it.
+    }
+  }
+}
