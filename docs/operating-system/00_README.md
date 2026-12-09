@@ -73,7 +73,7 @@ Team-shareable files:
 - Reflection tool in the MVP: **Echo Mirror**
 - Deep model: **Echo System** and **HAM (Human Adaptation Model)**
 - First Rune sequence: **PACE** = Play, Adaptability, Connection, Experience
-- Fourth Rune is **Experience**. Presence is the predecessor. Existence was an interim name — do not print it.
+- Fourth Rune is **Experience**. Presence is the predecessor. No other name is ever printed.
 - Self-awareness is a **cross-cutting Echo capacity**, not a fifth Rune.
 - Safety line: **Notice, don’t excavate.** The Echo Mirror is not therapy.
 - Grammar: *Runes offer orientation. Challenges create friction. The Echo Mirror reveals our response. Awareness creates choice.*

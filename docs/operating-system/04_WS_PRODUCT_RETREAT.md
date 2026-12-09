@@ -31,7 +31,7 @@ Experience is the evolution of the forged Rune **Presence**. Self-awareness is n
 - **Connection** — the capacity to remain in meaningful contact with self and others while listening, contributing and allowing difference to exist.  
   *How do we make contact without disappearing, dominating or assuming?*
 - **Experience** — meeting the here and now as one’s point of contact with life, time, Earth and meaningful action.  
-  *How will I meet this moment, and how do I want my existence to imprint the world?*
+  *How will I meet this moment, and how do I want my experience to imprint the world?*
 
 ### Experience loop (every Rune)
 
@@ -139,6 +139,6 @@ Local 12-week Transformation Programme is Phase 2, not the November sales object
 
 ## Changelog
 
-- 2026-09-08 — PACE + Existence declared current. Presence demoted to predecessor of Existence. Self-awareness locked as Echo capacity.
+- 2026-09-08 — PACE and its fourth Rune name declared current. Presence demoted to predecessor. Self-awareness locked as Echo capacity.
 - 2026-09-10 — Full MVP PDF ingested. Day 1 and Adaptability field quest pulled into this file. Receive / Reveal / Activate locked. App detail lives in `09`. p. 21 five-principle schedule marked archive.
 - 19th November 2026 — Christopher closed D02: the fourth Rune's public name is Experience.
