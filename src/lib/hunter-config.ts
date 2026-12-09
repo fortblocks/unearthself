@@ -153,13 +153,29 @@ export const HUNTER_MONTHLY_DOLLAR_CAP_DEFAULT = 60;
 
 /**
  * Apollo email reveals in one Edmonton day, after the buyer judge.
- * Env HUNTER_DAILY_REVEAL_CAP. The steady cap is the lower of this and 80.
- * APOLLO_DAILY_CREDIT_CAP, when set, can only lower it further.
+ * Env HUNTER_DAILY_REVEAL_CAP. Through 19 Dec 2026 the steady cap is the lower of this and 80.
+ * From 20 Dec this is not the default. It applies only when the env is set, and then only as a lower cap.
+ * APOLLO_DAILY_CREDIT_CAP, when set, can only lower the cap. Neither env can raise it.
  */
 export const HUNTER_DAILY_REVEAL_CAP_DEFAULT = 80;
 
-/** Highest reveal cap the cycle-end pace may use. Env HUNTER_REVEAL_CAP_CEILING. */
+/** Highest reveal cap the cycle-end pace may use, through 19 Dec 2026. Env HUNTER_REVEAL_CAP_CEILING. */
 export const HUNTER_REVEAL_CAP_CEILING_DEFAULT = 190;
+
+/**
+ * Highest reveal cap on a weekday after the push. Env HUNTER_WEEKDAY_CAP_CEILING.
+ * The weekday formula is min(this, floor(credits left / weekdays left)).
+ */
+export const HUNTER_WEEKDAY_CAP_CEILING_DEFAULT = 125;
+
+/** Held cards fed to Archer in one Edmonton night. Env HUNTER_FEED_NIGHTLY. */
+export const HUNTER_FEED_NIGHTLY_DEFAULT = 48;
+
+/** Held cards one Archer run may take. Two runs share the nightly total. Env HUNTER_FEED_PER_RUN. */
+export const HUNTER_FEED_PER_RUN_DEFAULT = 24;
+
+/** A reveal older than this is checked again before a card can be fed. Env HUNTER_REVEAL_STALE_DAYS. */
+export const HUNTER_REVEAL_STALE_DAYS_DEFAULT = 90;
 
 /** Apollo billing cycle resets on this day of the month. Env HUNTER_CYCLE_RESET_DAY. */
 export const HUNTER_CYCLE_RESET_DAY_DEFAULT = 19;
@@ -168,8 +184,8 @@ export const HUNTER_CYCLE_RESET_DAY_DEFAULT = 19;
 export const HUNTER_CYCLE_ALLOWANCE_DEFAULT = 2500;
 
 /**
- * Last day the cycle-end reveal pace is active. On this date the steady cap returns.
- * Env HUNTER_CYCLE_PUSH_END, YYYY-MM-DD.
+ * Last day of the push. On this date the steady cap still applies.
+ * The weekday cap starts the next day. Env HUNTER_CYCLE_PUSH_END, YYYY-MM-DD.
  */
 export const HUNTER_CYCLE_PUSH_END_DEFAULT = "2026-12-19";
 
@@ -303,6 +319,50 @@ export function hunterPeoplePerPass(raw?: string | null) {
   return raw == null
     ? intEnv("HUNTER_PEOPLE_PER_PASS", HUNTER_PEOPLE_PER_PASS_DEFAULT, 1, 500)
     : bounded(raw, HUNTER_PEOPLE_PER_PASS_DEFAULT, 1, 500);
+}
+
+export function hunterWeekdayCapCeiling(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_WEEKDAY_CAP_CEILING", HUNTER_WEEKDAY_CAP_CEILING_DEFAULT, 1, 500)
+    : bounded(raw, HUNTER_WEEKDAY_CAP_CEILING_DEFAULT, 1, 500);
+}
+
+export function hunterFeedNightly(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_FEED_NIGHTLY", HUNTER_FEED_NIGHTLY_DEFAULT, 0, 500)
+    : bounded(raw, HUNTER_FEED_NIGHTLY_DEFAULT, 0, 500);
+}
+
+export function hunterFeedPerRun(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_FEED_PER_RUN", HUNTER_FEED_PER_RUN_DEFAULT, 0, 500)
+    : bounded(raw, HUNTER_FEED_PER_RUN_DEFAULT, 0, 500);
+}
+
+export function hunterRevealStaleDays(raw?: string | null) {
+  return raw == null
+    ? intEnv("HUNTER_REVEAL_STALE_DAYS", HUNTER_REVEAL_STALE_DAYS_DEFAULT, 1, 3650)
+    : bounded(raw, HUNTER_REVEAL_STALE_DAYS_DEFAULT, 1, 3650);
+}
+
+/**
+ * Caps that may only lower the post-push weekday cap.
+ * An unset env is omitted. A set value is included even when it is higher than the formula,
+ * and the formula keeps the minimum, so the env cannot raise the cap.
+ */
+export function explicitDailyRevealLowers(): number[] {
+  const lowers: number[] = [];
+  const hunter = (process.env.HUNTER_DAILY_REVEAL_CAP ?? "").trim();
+  if (hunter) {
+    const parsed = Number(hunter);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 500) lowers.push(parsed);
+  }
+  const apollo = (process.env.APOLLO_DAILY_CREDIT_CAP ?? "").trim();
+  if (apollo) {
+    const parsed = Number(apollo);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 100_000) lowers.push(parsed);
+  }
+  return lowers;
 }
 
 /** Unset is people search. company, off, false, or 0 keeps the company search. */

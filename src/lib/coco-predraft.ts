@@ -145,7 +145,7 @@ export function predraftBlock(
   if (!filedInPredraftWindow(company.filedOn, today)) return "outsideLookback";
   if (company.cocoDraft === "checked") return "checked";
   if (typeof company.hunterScore !== "number") return "noScore";
-  if (company.review === "skipped" || company.review === "held") return "skipped";
+  if (company.review === "skipped" || company.review === "held" || company.review === "research") return "skipped";
   if (company.review === "expired-unreviewed") return "expired";
   if (!isContactReady(company)) return "notContactReady";
   if (!leadOnDesk(company)) return "notOnDesk";
