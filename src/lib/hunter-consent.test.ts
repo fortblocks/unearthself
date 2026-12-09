@@ -438,6 +438,8 @@ test("a Hunter re-run does not overwrite a person or Archer, and a different val
   assert.equal(panel.includes("Send blocked"), true);
   assert.equal(panel.includes("The Archer finding is not on this card."), false);
   assert.equal(panel.includes("Apollo company data (Hunter, bot)"), true);
+  assert.equal(panel.includes("Apollo company data"), true);
+  assert.equal(panel.includes("Apollo data (Hunter, bot)"), false);
   assert.equal(
     panel.includes(
       "Sending is blocked because the human record and the Apollo company data disagree. Compare the rows, choose a resolution, and enter a reason.",
@@ -715,6 +717,69 @@ test("a protected Canadian page URL does not take the Apollo only flag", () => {
   assert.equal(next.consent?.writer, "ada@example.com");
   assert.equal(next.consentConflicts?.length, 1);
   assert.equal((next.cardFlags ?? []).includes(APOLLO_ONLY_FLAG), false);
+});
+
+test("a Canadian Hunter email conflict says Apollo data, and a US state conflict says Apollo company data", () => {
+  useConsentClockForTests(() => NOW);
+  const url = "https://acme.example/team";
+  const canada = applyHunterApolloEmail(
+    company({
+      id: "C-ca-copy",
+      city: "Calgary",
+      place: "Calgary, Alberta, Canada",
+      email: "jordan@acme.example",
+      emailSource: "Apollo",
+      apolloPersonId: "person-9",
+      contactRetrievedOn: PULLED,
+      consent: {
+        country: "Canada",
+        emailSource: url,
+        checkedOn: "2026-12-01",
+        noUnsolicitedStatement: "yes",
+        roleFit: "People Lead books team offsites.",
+        writer: "ada@example.com",
+        recordedAt: "2026-12-01T00:00:00.000Z",
+      },
+    }),
+  );
+  const canadaPanel = renderToStaticMarkup(createElement(ConsentConflictPanel, { company: canada, onResolved: () => undefined }));
+  assert.equal(canadaPanel.includes("Apollo data (Hunter, bot)"), true);
+  assert.equal(canadaPanel.includes("Apollo data"), true);
+  assert.equal(
+    canadaPanel.includes(
+      "Sending is blocked because the human record and the Apollo data disagree. Compare the rows, choose a resolution, and enter a reason.",
+    ),
+    true,
+  );
+  assert.equal(canadaPanel.includes("Apollo company data"), false);
+  assert.equal(canadaPanel.includes("Company state per Apollo"), false);
+  const missing = { ...canada, consentPendingReview: undefined };
+  const missingPanel = renderToStaticMarkup(createElement(ConsentConflictPanel, { company: missing, onResolved: () => undefined }));
+  assert.equal(missingPanel.includes("The Apollo data is not on this card."), true);
+  assert.equal(missingPanel.includes("The Apollo company data is not on this card."), false);
+
+  const staff: LeadConsent = {
+    country: "United States",
+    state: "Texas",
+    writer: "ada@example.com",
+    recordedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const united = applyHunterOrgState(
+    company({ consent: staff, apolloOrgId: ORG, apolloState: "CA", apolloCountry: "United States", apolloPulledOn: PULLED }),
+  );
+  const statePanel = renderToStaticMarkup(createElement(ConsentConflictPanel, { company: united, onResolved: () => undefined }));
+  assert.equal(statePanel.includes("Apollo company data (Hunter, bot)"), true);
+  assert.equal(statePanel.includes("Apollo company data"), true);
+  assert.equal(
+    statePanel.includes(
+      "Sending is blocked because the human record and the Apollo company data disagree. Compare the rows, choose a resolution, and enter a reason.",
+    ),
+    true,
+  );
+  assert.equal(statePanel.includes("Apollo data (Hunter, bot)"), false);
+  const desk = renderConsent(united);
+  assert.equal(desk.includes("Company state per Apollo"), false);
+  assert.equal(desk.includes("State: Texas"), true);
 });
 
 test("a card with a Hunter conflict and an Archer conflict shows each intro", () => {
