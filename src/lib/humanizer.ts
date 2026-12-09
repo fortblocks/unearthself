@@ -52,6 +52,7 @@ const BANNED: Array<[string, RegExp]> = [
     "That's what made me think your team might enjoy what we do",
     /That['\u2019]s\s+what\s+made\s+me\s+think\s+your\s+team\s+might\s+enjoy\s+what\s+we\s+do/i,
   ],
+  ["That tells me", /\bThat\s+tells\s+me\b/i],
 ];
 
 /** A 2027 bookings line may stay. A season, a held window, boardroom, and resort may not. */
@@ -81,7 +82,59 @@ function hasSpecificReference(body: string, reference?: LetterReference) {
   return body.includes(sourced);
 }
 
-export function humanizerCheck(subject: string, body: string, reference?: LetterReference): HumanizerResult {
+/** A card, when the reference has no hook text. Only the hook string is read. */
+export type HookCard = {
+  hook?: { text?: string } | null;
+};
+
+const FIRST_PERSON = /\b(?:we|our|us|my|me)\b/i;
+const FIRST_PERSON_I = /\bI\b/;
+
+function hookSource(reference?: LetterReference, card?: HookCard) {
+  const fromReference = reference?.hookText?.trim() ?? "";
+  if (fromReference) return fromReference;
+  return card?.hook?.text?.trim() ?? "";
+}
+
+function normalizeSentence(sentence: string) {
+  return sentence.replace(/\u2014/g, ",").replace(/\s+/g, " ").trim().replace(/[.!?…]+$/g, "").replace(/\.{3}$/g, "");
+}
+
+function sentencesOf(text: string) {
+  const normalized = text.replace(/\u2014/g, ",").replace(/\s+/g, " ").trim();
+  if (!normalized) return [];
+  return normalized
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+/** Straight or curly quotes. Apostrophes in I'm and it's are not quote marks. */
+function outsideQuoteMarks(text: string) {
+  return text.replace(/"[^"]*"/g, " ").replace(/“[^”]*”/g, " ");
+}
+
+function isFirstPersonSentence(sentence: string) {
+  return FIRST_PERSON.test(sentence) || FIRST_PERSON_I.test(sentence);
+}
+
+/**
+ * A hook sentence in the first person, written as the letter's own voice.
+ * The same sentence inside quote marks is the source speaking, and it stays.
+ */
+function hookSpokenAsOwnVoice(body: string, reference?: LetterReference, card?: HookCard) {
+  const hook = hookSource(reference, card);
+  if (!hook) return false;
+  const outside = sentencesOf(outsideQuoteMarks(body)).map(normalizeSentence);
+  return sentencesOf(hook).some((sentence) => {
+    if (!isFirstPersonSentence(sentence)) return false;
+    const needle = normalizeSentence(sentence);
+    if (needle.length < 8) return false;
+    return outside.includes(needle);
+  });
+}
+
+export function humanizerCheck(subject: string, body: string, reference?: LetterReference, card?: HookCard): HumanizerResult {
   const notes: string[] = [];
   const text = `${subject}\n${body}`;
   for (const [label, pattern] of BANNED) {
@@ -106,6 +159,9 @@ export function humanizerCheck(subject: string, body: string, reference?: Letter
     notes.push("The letter should be from Chris, in the first person.");
   }
   if (draftLeaksInternal(text)) notes.push("The draft has internal notes or an unfilled slot.");
+  if (hookSpokenAsOwnVoice(body, reference, card)) {
+    notes.push("The letter uses a hook sentence in the first person, outside quote marks.");
+  }
   if (!hasSpecificReference(body, reference)) {
     notes.push("The letter needs one specific reference to this company or role.");
   }

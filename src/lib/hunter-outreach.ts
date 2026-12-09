@@ -1897,6 +1897,8 @@ export type CocoJoin = {
   greetingNote: string;
   /** Clean hook text. The letter has to contain this when it is set. */
   letterHook?: string;
+  /** The card's hook text. The desk humanizer uses it when letterHook is empty. */
+  cardHook?: string;
   /** Clean signal note. The letter has to contain this, or the hook, when it is set. */
   letterSignal?: string;
   /** Set for a no-hook letter. The desk checks this sentence instead of a hook. */
@@ -1945,7 +1947,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
   const reference = letterVoiceReference(company, draft);
-  const voice = humanizerCheck(shownSubject, body, reference);
+  const voice = humanizerCheck(shownSubject, body, reference, company);
   const voiceReference = "hookText" in reference ? undefined : reference;
   const letterCheck = hasDraft ? draftRejectionCheck(shownSubject, body, company.org) : null;
   const greetingNote = body.startsWith("Hello,") ? "No usable first name. The greeting is Hello." : "";
@@ -1976,6 +1978,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     humanizerNotes: voice.notes,
     greetingNote,
     letterHook: specifics.hookText,
+    cardHook: company.hook?.text?.trim() ?? "",
     letterSignal: specifics.signalNote,
     voiceReference,
   };
@@ -2293,7 +2296,7 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
       checked = match;
       return;
     }
-    const voice = draftHumanizer(copy.subject, copy.body, letterVoiceReference(company, draft));
+    const voice = draftHumanizer(copy.subject, copy.body, letterVoiceReference(company, draft), company);
     draft.humanizerPass = voice.pass;
     draft.humanizerNotes = voice.notes;
     if (voice.pass) delete record.draftRejected;

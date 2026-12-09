@@ -11,6 +11,7 @@ import {
   cocoLetter,
   cocoLetterSubject,
   draftLeaksInternal,
+  letterParagraph,
   draftMentionsTessAndI,
   greetingNameCheck,
   isCodeLikeFact,
@@ -1797,7 +1798,7 @@ Christopher`;
 
 I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.
 
-I saw that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.
+I saw a post from someone at GAM Tech: "I saw that GAM Tech is a Certified B Corporation and an Alberta Living Wage Employer, which tells me staff welfare matters to you. It matters to us too, and it's why I'm writing."
 
 Your team would be out in the coulees, among the hoodoos, instead of sitting in a meeting room. It's a much easier place to have a proper conversation.
 
@@ -3222,5 +3223,121 @@ Chris`;
     assert.equal(stored.drafts?.["1"]?.body?.includes("Unsubscribe"), false);
     assert.equal(stored.drafts?.["1"]?.editedBody?.includes("Unsubscribe"), false);
     assert.equal(stored.drafts?.["1"]?.editedBody?.includes("Christopher is our guide."), true);
+  });
+
+  const attributedHooks = [
+    { org: "Topsort", hook: "We recently wrapped up an amazing offsite with the Topsort team…" },
+    { org: "saas.group", hook: "I got to see the saas.group team bring a new cohort together." },
+    { org: "Client Resources", hook: "The week put our GIG culture at the centre of the offsite." },
+  ] as const;
+
+  function hookedCard(org: string, hook: string, id = org) {
+    return company({
+      id,
+      org,
+      buyerName: "Ada North",
+      hook: {
+        text: hook,
+        sourceUrl: "https://example.com/post",
+        sourceDate: "2026-11-01",
+        kind: "offsite",
+      },
+      signals: [],
+    });
+  }
+
+  test("cocoLetter attributes the Topsort, saas.group, and Client Resources hooks", () => {
+    for (const fixture of attributedHooks) {
+      const card = hookedCard(fixture.org, fixture.hook);
+      const letter = cocoLetter(card);
+      assert.ok(letter, fixture.org);
+      assert.equal(letter.subject, cocoLetterSubject(fixture.org), fixture.org);
+      assert.equal(letter.body.includes(COCO_INTRO), true, fixture.org);
+      assert.equal(letter.body.includes("We're taking bookings for 2027 now."), true, fixture.org);
+      assert.equal(letter.body.includes("That tells me"), false, fixture.org);
+      const quoted = letter.body.match(/I saw a post from someone at ([^:]+): ("[^"]+"|“[^”]+”)/);
+      assert.ok(quoted, fixture.org);
+      assert.equal(quoted[1], fixture.org, fixture.org);
+      const inner = (quoted[2] ?? "").slice(1, -1);
+      assert.equal(inner.includes(fixture.hook.replace(/[.!?]+$/g, "")), true, fixture.org);
+      const outside = letter.body.replace(/"[^"]*"/g, " ").replace(/“[^”]*”/g, " ");
+      assert.equal(outside.includes(fixture.hook.replace(/[.!?]+$/g, "")), false, fixture.org);
+      const voice = humanizerCheck(letter.subject, letter.body, letterSpecifics(card), card);
+      assert.deepEqual(voice.notes, [], fixture.org);
+      assert.equal(voice.pass, true, fixture.org);
+    }
+  });
+
+  test("an unquoted first-person hook fails the humanizer", () => {
+    for (const fixture of attributedHooks) {
+      const card = hookedCard(fixture.org, fixture.hook);
+      const fact = letterParagraph(fixture.hook);
+      assert.ok(fact, fixture.org);
+      const pasted = renderCocoLetter({ org: fixture.org, greeting: "Hi Ada,", hookParagraph: fact });
+      const voice = humanizerCheck(pasted.subject, pasted.body, letterSpecifics(card));
+      assert.equal(voice.pass, false, fixture.org);
+      assert.equal(voice.notes.some((note) => note.includes("outside quote marks")), true, fixture.org);
+      const fromCard = humanizerCheck(pasted.subject, pasted.body, { sourcedFact: "A line that is not this hook." }, card);
+      assert.equal(fromCard.notes.some((note) => note.includes("outside quote marks")), true, fixture.org);
+    }
+  });
+
+  test("That tells me fails the humanizer", () => {
+    for (const fixture of attributedHooks) {
+      const card = hookedCard(fixture.org, fixture.hook);
+      const letter = cocoLetter(card);
+      assert.ok(letter, fixture.org);
+      const poisoned = letter.body.replace(
+        "It matters to us too, and it's why I'm writing.",
+        "That tells me it matters. It matters to us too, and it's why I'm writing.",
+      );
+      assert.notEqual(poisoned, letter.body, fixture.org);
+      const voice = humanizerCheck(letter.subject, poisoned, letterSpecifics(card), card);
+      assert.equal(voice.pass, false, fixture.org);
+      assert.equal(voice.notes.some((note) => note.includes("That tells me")), true, fixture.org);
+    }
+  });
+
+  test("an old hooked predraft fails approval and the desk humanizer", async () => {
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    const hook = "We recently wrapped up an amazing offsite with the Topsort team…";
+    const card = hookedCard("Topsort", hook, "topsort-old");
+    const fact = letterParagraph(hook);
+    assert.ok(fact);
+    const old = renderCocoLetter({
+      org: card.org,
+      greeting: "Hi Ada,",
+      hookParagraph: `${fact} That tells me offsite matters to you. It matters to us too, and it's why I'm writing.`,
+    });
+    await seed(redis, [card]);
+    assert.equal((await enqueueOutreach({ cardId: card.id, queuedBy: "chris@unearthself.xyz" })).ok, true);
+    const posted = await post(letter(card.id, "drafted", { subject: old.subject, body: old.body }));
+    assert.equal(posted.status, 200);
+    const book = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    assert.equal(book?.companies.find((item) => item.id === card.id)?.cocoDraft, "drafted");
+    const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+      drafts?: { "1"?: { body?: string; humanizerPass?: boolean; humanizerNotes?: string[] } };
+    };
+    assert.equal(stored.drafts?.["1"]?.humanizerPass, false);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes("That tells me"), true);
+    assert.equal((stored.drafts?.["1"]?.body ?? "").includes(hook), true);
+    assert.equal((stored.drafts?.["1"]?.humanizerNotes ?? []).some((note) => note.includes("outside quote marks")), true);
+    assert.equal((stored.drafts?.["1"]?.humanizerNotes ?? []).some((note) => note.includes("That tells me")), true);
+    const view = await readCocoCard(card.id);
+    assert.ok(view);
+    assert.equal(view.humanizerPass, false);
+    assert.equal(view.letterHook?.includes("Topsort team"), true);
+    const html = renderToStaticMarkup(
+      createElement(LeadCardActions, { cardId: card.id, coco: view, subject: view.subject, body: view.body }),
+    );
+    assert.equal(html.includes('data-humanizer="fail"'), true);
+    assert.equal(html.includes("outside quote marks"), true);
+    assert.equal(html.includes("That tells me"), true);
+    const refused = await approveWording({ cardId: card.id, subject: old.subject, body: old.body });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.error, "humanizer");
+    const after = await redis.get<{ companies: Array<Company & { cocoDraft?: string }> }>(LEADS_KEY);
+    assert.notEqual(after?.companies.find((item) => item.id === card.id)?.cocoDraft, "checked");
   });
 });

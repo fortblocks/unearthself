@@ -415,7 +415,7 @@ async function assessOutreachSend(input: {
   }
   const link = unsubscribeUrl(company.id);
   const letter = letterBodyForSend(copy.body, link);
-  const voice = humanizerCheck(copy.subject, letter, letterVoiceReference(company, copy.draft));
+  const voice = humanizerCheck(copy.subject, letter, letterVoiceReference(company, copy.draft), company);
   if (!voice.pass) {
     input.gates.humanizer = false;
     return { ok: false, reason: "humanizer", rules: voice.notes, recipient, subject: copy.subject };

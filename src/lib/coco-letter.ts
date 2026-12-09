@@ -239,7 +239,8 @@ export function letterParagraph(text: string) {
 
 /**
  * Chris's GAM Tech letter. The greeting, the company, and paragraph 2 are the only slots.
- * Paragraph 2 is the sourced fact, word for word, then a short bridge when the fact does not already close the letter.
+ * A hook in paragraph 2 is attributed to its source. A signal note stays a sourced fact.
+ * A short bridge follows when the fact does not already close the letter.
  */
 export function renderCocoLetter(input: { org: string; greeting: string; hookParagraph: string }) {
   const subject = cocoLetterSubject(input.org);
@@ -380,15 +381,16 @@ function alreadyBridged(text: string) {
  * A short close that names a value only when the quoted fact supports it.
  * B Corp and living wage use the GAM Tech reading, staff welfare.
  * Any other value word has to appear in the quote. Industry and place are copied from the card.
+ * The close says "It sounds like". It never says "That tells me".
  */
 export function companyBridge(company: Company, quoted: string) {
   if (alreadyBridged(quoted)) return "";
   if (/\b(living wage|b corporation|b corp)\b/i.test(quoted)) {
-    return "That tells me staff welfare matters to you. It matters to us too, and it's why I'm writing.";
+    return "It sounds like staff welfare matters to you. It matters to us too, and it's why I'm writing.";
   }
   const named = quoted.match(/\b(offsite|sustainability|hiring|leadership)\b/i);
   if (named?.[1]) {
-    return `That tells me ${named[1].toLowerCase()} matters to you. It matters to us too, and it's why I'm writing.`;
+    return `It sounds like ${named[1].toLowerCase()} matters to you. It matters to us too, and it's why I'm writing.`;
   }
   const industry = industryFact(company);
   const location = locationFact(company);
@@ -400,12 +402,30 @@ export function companyBridge(company: Company, quoted: string) {
   return "It matters to us too, and it's why I'm writing.";
 }
 
-function paragraphWithBridge(quoted: string, bridge: string, colour = "") {
+/**
+ * The hook as someone else's words. Straight quotes, same as the letter's straight apostrophes.
+ * A sentence period stays inside the quotes. An ellipsis keeps its own mark, and the period follows the close quote.
+ */
+function quotedHook(fact: string) {
+  let inner = fact;
+  if (/…\.$/.test(inner) || /\.\.\.\.$/.test(inner)) inner = inner.slice(0, -1);
+  return `"${inner}"`;
+}
+
+function attributedHook(org: string, fact: string) {
+  const line = `I saw a post from someone at ${org}: ${quotedHook(fact)}`;
+  if (/[.!?]"$/.test(line)) return line;
+  return `${line}.`;
+}
+
+function paragraphWithBridge(quoted: string, bridge: string, colour = "", org = "") {
   if (isCodeLikeFact(quoted)) return "";
   const fact = letterParagraph(quoted);
   if (!fact || isCodeLikeFact(fact)) return "";
+  const spoken = org.trim() ? attributedHook(org.trim(), fact) : fact;
+  if (!spoken || isCodeLikeFact(spoken)) return "";
   const tint = colour.trim() ? letterParagraph(colour) : "";
-  const lead = tint && !fact.toLowerCase().includes(tint.toLowerCase()) ? `${fact} ${tint}` : fact;
+  const lead = tint && !fact.toLowerCase().includes(tint.toLowerCase()) ? `${spoken} ${tint}` : spoken;
   if (isCodeLikeFact(lead)) return "";
   const extra = bridge.trim();
   if (!extra || isCodeLikeFact(extra) || alreadyBridged(lead)) return lead;
@@ -423,7 +443,8 @@ function letterPasses(company: Company, letter: { subject: string; body: string 
 
 /**
  * The desk letter Coco can file before anyone presses approve.
- * Paragraph 2 keeps one sourced fact word for word, then a bridge built from that fact.
+ * Paragraph 2 attributes a hook: I saw a post from someone at {company}: "<hook>".
+ * A signal note stays a sourced fact, then a bridge built from that fact.
  * A scraped description may follow that fact as colour. It is not a source.
  * Returns null when the card has no usable fact, or when no wording passes the approve gate.
  * The unsubscribe link is added later, by the draft store.
@@ -435,11 +456,12 @@ export function cocoLetter(company: Company, options?: { colour?: boolean }): { 
   const greeting = name ? `Hi ${name},` : "Hello,";
   const sourced = hookText || signalNote;
   const colour = options?.colour === false || !sourced ? "" : letterColour(company, sourced);
+  const attribute = hookText ? company.org.trim() : "";
   const bridges = [companyBridge(company, sourcedFact), "It matters to us too, and it's why I'm writing.", ""];
   const tints = colour ? [colour, ""] : [""];
   for (const tint of tints) {
     for (const bridge of bridges) {
-      const hookParagraph = paragraphWithBridge(sourcedFact, bridge, tint);
+      const hookParagraph = paragraphWithBridge(sourcedFact, bridge, tint, attribute);
       if (!hookParagraph || isCodeLikeFact(hookParagraph)) continue;
       const letter = renderCocoLetter({ org: company.org, greeting, hookParagraph });
       if (letterPasses(company, letter) && !isCodeLikeFact(letter.body)) return letter;
