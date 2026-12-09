@@ -30,6 +30,40 @@ export function apolloCycleCreditKey(cycleId: string) {
   return `unearth:hunter:apollo-credits:v1:cycle:${cycleId}`;
 }
 
+/**
+ * Credits already used in a cycle before the cycle counter existed.
+ * Added when used and remaining are computed. Not written to KV.
+ * 2026-11-19 is Hunter's 8 Dec figure: about 1,910 left of 2,500. Confirm before merge.
+ * The per-day credit keys cannot supply this. Their writer landed on 20 Nov, and the
+ * November month key still includes 1–18 Nov from the previous cycle.
+ */
+export const HUNTER_CYCLE_OPENING_USAGE: Readonly<Record<string, number>> = {
+  "2026-11-19": 590,
+};
+
+export function cycleOpeningUsage(cycleStart: string) {
+  const opening = HUNTER_CYCLE_OPENING_USAGE[cycleStart];
+  if (typeof opening !== "number" || !Number.isFinite(opening) || opening <= 0) return 0;
+  return Math.floor(opening);
+}
+
+/** Counter value plus the known opening for that cycle. A later cycle with no entry stays at the counter. */
+export function cycleCreditsUsed(stored: number, cycleStart: string) {
+  const counted = Number.isFinite(stored) && stored > 0 ? Math.floor(stored) : 0;
+  return counted + cycleOpeningUsage(cycleStart);
+}
+
+/**
+ * Steady daily reveal cap. The default is 80. An env value can only lower it.
+ * hunterCap is HUNTER_DAILY_REVEAL_CAP when set. apolloCap is APOLLO_DAILY_CREDIT_CAP when set.
+ */
+export function steadyRevealCap(hunterCap: number, apolloCap: number | null) {
+  const hunter = Number.isFinite(hunterCap) ? Math.max(0, Math.floor(hunterCap)) : HUNTER_DAILY_REVEAL_CAP_DEFAULT;
+  const base = Math.min(hunter, HUNTER_DAILY_REVEAL_CAP_DEFAULT);
+  if (apolloCap == null || !Number.isFinite(apolloCap)) return base;
+  return Math.min(base, Math.max(0, Math.floor(apolloCap)));
+}
+
 export function apolloCreditsForRun(input: {
   peopleSearchCalls: number;
   companySearchPages: number;

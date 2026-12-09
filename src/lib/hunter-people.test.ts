@@ -27,8 +27,11 @@ import {
   apolloCreditsForRun,
   cycleBounds,
   cycleCreditAlarms,
+  cycleCreditsUsed,
   cycleHardStop,
   dailyRevealCap,
+  HUNTER_CYCLE_OPENING_USAGE,
+  steadyRevealCap,
   defaultSegmentMap,
   floorReached,
   headcountCountsAsBuyer,
@@ -136,6 +139,29 @@ test("config defaults: reveal cap 80, ceiling 190, cycle day 19, allowance 2500,
   assert.equal(hunterPeopleSearchEnabled("company"), false);
   assert.equal(CAMPAIGN_COMPANIES_PER_PASS, 4);
   assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+});
+
+test("the 19 Nov cycle opens at 590, so 0 counted leaves 1,910 and the hard stop includes that opening", () => {
+  assert.equal(HUNTER_CYCLE_OPENING_USAGE["2026-11-19"], 590);
+  assert.equal(cycleCreditsUsed(0, "2026-11-19"), 590);
+  const remaining = 2500 - cycleCreditsUsed(0, "2026-11-19");
+  assert.equal(remaining, 1910);
+  assert.equal(cycleBounds("2026-12-09", 19).daysLeft, 10);
+  assert.equal(dailyRevealCap({ today: "2026-12-09", peopleFirst: true, remaining }), 190);
+  assert.equal(cycleHardStop(cycleCreditsUsed(1909, "2026-11-19"), 2500), false);
+  assert.equal(cycleHardStop(cycleCreditsUsed(1910, "2026-11-19"), 2500), true);
+  assert.equal(cycleCreditsUsed(10, "2026-11-19"), 600);
+  assert.equal(cycleCreditsUsed(0, "2026-12-19"), 0);
+});
+
+test("the steady cap is 80, and an env can only lower it", () => {
+  assert.equal(steadyRevealCap(80, null), 80);
+  assert.equal(steadyRevealCap(100, null), 80);
+  assert.equal(steadyRevealCap(50, null), 50);
+  assert.equal(steadyRevealCap(80, 200), 80);
+  assert.equal(steadyRevealCap(80, 40), 40);
+  assert.equal(steadyRevealCap(60, 40), 40);
+  assert.equal(steadyRevealCap(80, 0), 0);
 });
 
 test("the daily reveal cap is 80, the push ceiling is 190, it never exceeds the balance, and it reverts on 19 Dec 2026", () => {

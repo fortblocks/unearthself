@@ -10,7 +10,7 @@ import { buyerCheckInput, isClearBuyer, isStoredJudgment, type BuyerJudgment, ty
 import { assignEnrichment, hasBuyerContact } from "./hunter-cap.ts";
 import { HUNTER_DAILY_REVEAL_CAP_DEFAULT, HUNTER_PEOPLE_EMPLOYEE_RANGES, hunterDailyRevealCap } from "./hunter-config.ts";
 import { BUYER_ROLE_TITLES, apolloCaslBasis, assignMailUnit, retryDelayMs } from "./hunter-phase.ts";
-import { headcountCountsAsBuyer, parseHeadcount } from "./hunter-people.ts";
+import { headcountCountsAsBuyer, parseHeadcount, steadyRevealCap } from "./hunter-people.ts";
 import { apolloFieldSources, coerceSize, normalizeDomain, scoreCompany, type Company } from "./lead-score.ts";
 
 export const APOLLO_DAILY_CREDIT_CAP_DEFAULT = HUNTER_DAILY_REVEAL_CAP_DEFAULT;
@@ -50,10 +50,11 @@ export function apolloApiKey(raw?: string | null) {
 
 export function apolloCreditCap(raw?: string | null) {
   const text = (raw ?? process.env.APOLLO_DAILY_CREDIT_CAP ?? "").trim();
-  if (!text) return hunterDailyRevealCap();
+  const hunter = hunterDailyRevealCap();
+  if (!text) return steadyRevealCap(hunter, null);
   const n = Number(text);
-  if (!Number.isInteger(n) || n < 0) return hunterDailyRevealCap();
-  return n;
+  if (!Number.isInteger(n) || n < 0) return steadyRevealCap(hunter, null);
+  return steadyRevealCap(hunter, n);
 }
 
 export function apolloSearchParams(input: { domain: string; org: string }) {

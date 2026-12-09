@@ -153,7 +153,8 @@ export const HUNTER_MONTHLY_DOLLAR_CAP_DEFAULT = 60;
 
 /**
  * Apollo email reveals in one Edmonton day, after the buyer judge.
- * Env HUNTER_DAILY_REVEAL_CAP. APOLLO_DAILY_CREDIT_CAP still overrides this when it is set.
+ * Env HUNTER_DAILY_REVEAL_CAP. The steady cap is the lower of this and 80.
+ * APOLLO_DAILY_CREDIT_CAP, when set, can only lower it further.
  */
 export const HUNTER_DAILY_REVEAL_CAP_DEFAULT = 80;
 

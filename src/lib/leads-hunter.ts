@@ -105,6 +105,7 @@ import {
   apolloCycleCreditKey,
   cycleBounds,
   cycleCreditAlarms,
+  cycleCreditsUsed,
   cycleHardStop,
   dailyRevealCap,
   headcountCountsAsBuyer,
@@ -1542,7 +1543,8 @@ export async function enrichUnderApolloCap(input: {
   const allowance = hunterCycleAllowance();
   const resetDay = hunterCycleResetDay();
   const bounds = cycleBounds(input.today, resetDay);
-  const cycleUsed = client ? Number(await client.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0;
+  const cycleStored = client ? Number(await client.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0;
+  const cycleUsed = cycleCreditsUsed(cycleStored, bounds.start);
   const remaining = Math.max(0, allowance - cycleUsed);
   const paced = dailyRevealCap({
     today: input.today,
@@ -2903,7 +2905,7 @@ export async function runHunterBatch(
     }
     const todaySoFar = (filedThroughHour(history, today, hour, (at) => edmontonClock(new Date(at))) ?? 0) + funnel.filed;
     const cycleNow = cycleBounds(today, hunterCycleResetDay());
-    const cycleUsed = Number(await redis.get<string | number>(apolloCycleCreditKey(cycleNow.start))) || 0;
+    const cycleUsed = cycleCreditsUsed(Number(await redis.get<string | number>(apolloCycleCreditKey(cycleNow.start))) || 0, cycleNow.start);
     const cycleAllowance = hunterCycleAllowance();
     const revealCapNow = dailyRevealCap({
       today,
@@ -3312,7 +3314,7 @@ async function cycleAlarmText(
   const allowance = hunterCycleAllowance();
   const resetDay = hunterCycleResetDay();
   const bounds = cycleBounds(today, resetDay);
-  const used = redis ? Number(await redis.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0;
+  const used = cycleCreditsUsed(redis ? Number(await redis.get<string | number>(apolloCycleCreditKey(bounds.start))) || 0 : 0, bounds.start);
   const cap = cycleHardStop(used, allowance)
     ? 0
     : dailyRevealCap({
