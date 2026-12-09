@@ -58,6 +58,9 @@ export const CONSENT_MISSING_LINE_CLASS = "mt-1 text-sm text-red-600";
 const consentLineClass = "mt-1 text-sm text-coal";
 const consentWrapClass = "max-w-full text-pretty break-words";
 const consentDetailClass = "mt-1 text-sm text-pretty text-muted";
+/** Underline plus the desk focus ring. Muted text is not identified by colour alone. */
+const consentEvidenceLinkClass =
+  "underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ember";
 
 /** The named contact's published email. Blank and whitespace count as none. */
 export function hasPublishedEmail(company: { email?: string | null }) {
@@ -248,11 +251,42 @@ function consentPanel(consent?: ConsentDesk) {
               : line.text,
         ),
       ];
-      if (line.detail) {
+      if (line.detailLink) {
+        const link = line.detailLink;
         nodes.push(
           createElement(
             "p",
-            { key: `${line.label}-detail`, className: consentDetailClass, "data-consent-detail": line.label },
+            {
+              key: `${line.label}-evidence`,
+              className: consentDetailClass,
+              "data-consent-detail": line.label,
+              "data-consent-evidence": "page",
+            },
+            link.before,
+            createElement(
+              "a",
+              {
+                href: link.href,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                className: consentEvidenceLinkClass,
+              },
+              link.label,
+              createElement("span", { className: "sr-only" }, " (opens in new tab)"),
+            ),
+            link.after,
+          ),
+        );
+      } else if (line.detail) {
+        nodes.push(
+          createElement(
+            "p",
+            {
+              key: `${line.label}-detail`,
+              className: consentDetailClass,
+              "data-consent-detail": line.label,
+              ...(line.evidenceKind ? { "data-consent-evidence": line.evidenceKind } : {}),
+            },
             line.detail,
           ),
         );

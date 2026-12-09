@@ -821,6 +821,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
         writer?: string;
         recordedAt?: string;
         wrote?: string[];
+        evidence?: { emailSource?: { pageUrl?: string; checkedOn?: string }; roleFit?: { pageUrl?: string } };
         history?: Array<{ noUnsolicitedStatement?: string; writer?: string }>;
       };
     };
@@ -835,8 +836,15 @@ describe("archer predraft", { concurrency: 1 }, () => {
     delete savedLegal.recordedAt;
     delete savedLegal.history;
     delete savedLegal.wrote;
+    delete savedLegal.evidence;
     assert.deepEqual(savedLegal, canada);
-    const us = await post("consent-us", { country: "United States", state: "co" }, ARCHER_TOKEN);
+    const page = saved.consent?.evidence?.emailSource;
+    assert.equal(page?.pageUrl, "https://northwind.example/team");
+    assert.equal(page?.checkedOn, "2026-12-01");
+    assert.equal(saved.consent?.evidence?.roleFit?.pageUrl, "https://northwind.example/team");
+    const us = await post("consent-us", { country: "United States", state: "co" }, ARCHER_TOKEN, {
+      evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-01" },
+    });
     assert.equal(us.status, 200);
     const usBody = (await us.json()) as {
       consent?: { country?: string; state?: string; writer?: string; recordedAt?: string; history?: unknown };
@@ -863,7 +871,9 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(storedUs?.consent?.country === "United States" ? storedUs.consent.state : "", "Colorado");
     assert.equal(storedTest?.consent, undefined);
     assert.equal(JSON.stringify(saved).includes(ARCHER_TOKEN), false);
-    const apolloPosted = await post("consent-ca", { ...apollo, emailSource: " Apollo " }, ARCHER_TOKEN);
+    const apolloPosted = await post("consent-ca", { ...apollo, emailSource: " Apollo " }, ARCHER_TOKEN, {
+      evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-01" },
+    });
     assert.equal(apolloPosted.status, 200);
     const apolloSaved = (await apolloPosted.json()) as {
       ok?: boolean;
@@ -1164,16 +1174,17 @@ describe("archer predraft", { concurrency: 1 }, () => {
       new Request("https://www.unearthself.xyz/api/hunter/archer", {
         method: "POST",
         headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          cardId: "evening",
-          consent: {
-            country: "Canada",
-            emailSource: "Apollo",
-            checkedOn: "2026-12-05",
-            noUnsolicitedStatement: "yes",
-            roleFit: "People Lead books team offsites.",
-          },
-        }),
+          body: JSON.stringify({
+            cardId: "evening",
+            consent: {
+              country: "Canada",
+              emailSource: "Apollo",
+              checkedOn: "2026-12-05",
+              noUnsolicitedStatement: "yes",
+              roleFit: "People Lead books team offsites.",
+            },
+            evidence: { pageUrl: "https://unearthself.xyz/privacy" },
+          }),
       }),
     );
     assert.equal(response.status, 200);
@@ -1220,5 +1231,44 @@ describe("archer predraft", { concurrency: 1 }, () => {
       }),
     );
     assert.equal(response.status, 503);
+  });
+
+  test("an Archer consent write without an https page is a 400", async () => {
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const redis = use(memoryRedis());
+    await seed(redis, [
+      company({ id: "apollo-only", filedOn: TODAY }),
+      company({ id: "us-only", filedOn: TODAY, place: "Denver, Colorado, United States", city: "Elsewhere" }),
+      company({ id: "http-page", filedOn: TODAY }),
+    ]);
+    async function post(cardId: string, body: Record<string, unknown>) {
+      return handleArcherFacts(
+        new Request("https://www.unearthself.xyz/api/hunter/archer", {
+          method: "POST",
+          headers: { authorization: `Bearer ${ARCHER_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({ cardId, ...body }),
+        }),
+      );
+    }
+    const legal = {
+      country: "Canada",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+    };
+    const apollo = await post("apollo-only", { consent: { ...legal, emailSource: "Apollo" } });
+    assert.equal(apollo.status, 400);
+    assert.equal(((await apollo.json()) as { field?: string }).field, "evidence");
+    const httpPage = await post("http-page", {
+      consent: { ...legal, emailSource: "https://northwind.example/team" },
+      evidence: { pageUrl: "http://unearthself.xyz/privacy", checkedOn: "2026-12-01" },
+    });
+    assert.equal(httpPage.status, 400);
+    assert.equal(((await httpPage.json()) as { field?: string }).field, "evidence");
+    const state = await post("us-only", { consent: { country: "United States", state: "Colorado" } });
+    assert.equal(state.status, 400);
+    assert.equal(((await state.json()) as { field?: string }).field, "evidence");
+    const kept = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    assert.equal(kept?.companies.every((item) => item.consent == null), true);
   });
 });

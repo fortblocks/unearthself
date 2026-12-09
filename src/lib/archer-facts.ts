@@ -16,7 +16,9 @@
  * Canada: { cardId, consent: { country, emailSource, checkedOn, noUnsolicitedStatement, roleFit } }.
  * emailSource is the literal "Apollo" or an https page URL. A stored publishedEmailUrl is still read as the email source.
  * United States: { cardId, consent: { country, state } }.
- * checkedOn must be a real YYYY-MM-DD. The country must match the card.
+ * Evidence is { pageUrl, checkedOn }: the https Legal page and the date it was checked.
+ * It may sit beside consent or inside it. A Canadian https email source supplies the page when pageUrl is omitted.
+ * An Archer write with no https page is 400. checkedOn must be a real YYYY-MM-DD. The country must match the card.
  * This file does not set the token.
  *
  * {
@@ -50,7 +52,7 @@ import {
 } from "./hunter-outreach.ts";
 import { bearerConfigured } from "./hunter-read.ts";
 import { checkedOnInEdmonton, consentClockDate } from "./lead-consent-clock.ts";
-import { canadaEmailSource, consentFindingNarrows, readConsentWrite } from "./lead-consent.ts";
+import { canadaEmailSource, consentFindingNarrows, readArcherEvidence, readConsentWrite } from "./lead-consent.ts";
 import { CONSENT_STAFF_RECORD, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
@@ -282,27 +284,27 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
       if (row.noFact != null || row.hook != null || row.signals != null || row.facts != null) {
         return finish(400, { error: "invalid", field: "consent" });
       }
-      const adjusted = adjustArcherCheckedOn(row.consent);
+      const split = splitArcherEvidence(row.consent);
+      const adjusted = adjustArcherCheckedOn(split.consent);
       const preview = readConsentWrite(company, adjusted);
-      const optedOut = preview.ok ? await optedOutOf(redis, company) : false;
+      if (!preview.ok) return finish(400, { error: "invalid", field: preview.field });
+      const supplied = row.evidence !== undefined ? row.evidence : split.evidence;
+      const evidence = readArcherEvidence(supplied, preview.consent);
+      if (!evidence.ok) return finish(400, { error: "invalid", field: evidence.field });
+      const optedOut = await optedOutOf(redis, company);
       const priorSource =
         company.consent?.country === "Canada" ? canadaEmailSource(company.consent) : (company.emailSource ?? "");
       const written = await writeStampedCardConsent({
         cardId,
         writer: "archer",
         expectedRecordedAt: null,
-        consentFor: (stored) => readConsentWrite(stored, adjustArcherCheckedOn(row.consent)),
+        consentFor: (stored) => readConsentWrite(stored, adjustArcherCheckedOn(splitArcherEvidence(row.consent).consent)),
+        evidence: { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn },
         pendingReview: preview.ok
           ? {
-              sourceUrl:
-                preview.consent.country === "Canada" && canadaEmailSource(preview.consent).startsWith("https://")
-                  ? canadaEmailSource(preview.consent)
-                  : company.sourceUrl,
+              sourceUrl: evidence.pageUrl,
               quote: text(row.quote, 500),
-              checkedOn:
-                preview.consent.country === "Canada"
-                  ? (preview.consent.checkedOn ?? "")
-                  : edmontonToday(consentClockDate()),
+              checkedOn: evidence.checkedOn,
               narrows: consentFindingNarrows({
                 cardFlags: company.cardFlags,
                 noUnsolicitedNotice: company.casl?.noUnsolicitedNotice,
@@ -398,6 +400,15 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
   } catch {
     return finish(503, { error: "Unavailable", retryable: true });
   }
+}
+
+/** Drops evidence from the consent object so it is not an unexpected legal field. */
+function splitArcherEvidence(value: unknown): { consent: unknown; evidence: unknown } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { consent: value, evidence: undefined };
+  const row = { ...(value as Record<string, unknown>) };
+  const evidence = row.evidence;
+  delete row.evidence;
+  return { consent: row, evidence };
 }
 
 /** Archer checkedOn is converted to the Edmonton calendar date before readConsentWrite. The future-date rule is unchanged. */

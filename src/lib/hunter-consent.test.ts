@@ -361,6 +361,7 @@ test("Archer can add the three Canadian fields when Hunter already stored the em
         noUnsolicitedStatement: "yes",
         roleFit: "People Lead books team offsites.",
       }),
+    evidence: { pageUrl: "https://unearthself.xyz/privacy", checkedOn: PULLED },
   });
   assert.equal(written.ok, true);
   if (!written.ok) return;
@@ -376,6 +377,12 @@ test("Archer can add the three Canadian fields when Hunter already stored the em
   assert.equal(consentFieldOwner(consent, "emailSource"), "hunter");
   assert.equal(consentFieldOwner(consent, "checkedOn"), "archer");
   assert.equal(consentFieldOwner(consent, "roleFit"), "archer");
+  assert.equal(consent.evidence?.checkedOn?.pageUrl, "https://unearthself.xyz/privacy");
+  assert.equal(consent.evidence?.checkedOn?.checkedOn, PULLED);
+  assert.equal(consent.evidence?.roleFit?.pageUrl, "https://unearthself.xyz/privacy");
+  assert.equal(consent.evidence?.emailSource, undefined);
+  assert.equal(consent.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
+  assert.equal(consent.history?.[0]?.evidence?.emailSource?.pulledOn, PULLED);
   const saved = written.book.companies.find((item) => item.id === hunter.id);
   assert.equal(consentSendRefusal(saved ?? hunter), "");
 });
@@ -568,4 +575,53 @@ test("persist stores a new Hunter stamp and leaves a stored staff record in plac
   assert.deepEqual(kept?.consentConflicts?.[0]?.fields, ["state"]);
   const quiet = await commitHunterConsent([staff.id]);
   assert.equal(quiet?.find((item) => item.id === "C-300")?.consentConflicts?.length, 1);
+});
+
+test("a Hunter email write without an Apollo person id is refused", () => {
+  const card = company({
+    id: "no-person",
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    email: "ada@acme.example",
+    emailSource: "Apollo",
+    apolloPersonId: "",
+    contactRetrievedOn: PULLED,
+  });
+  const next = applyHunterApolloEmail(card);
+  assert.equal(next.consent, undefined);
+  assert.equal(next.cardFlags?.includes(APOLLO_ONLY_FLAG), true);
+  const weird = applyHunterApolloEmail({ ...card, apolloPersonId: "ada@acme.example" });
+  assert.equal(weird.consent, undefined);
+});
+
+test("a stored consent record without evidence still reads", () => {
+  const canada = company({
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    consent: {
+      country: "Canada",
+      emailSource: "https://acme.example/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "ada@example.com",
+    },
+  });
+  const desk = consentDesk(canada);
+  assert.equal(desk.lines.length, 4);
+  assert.equal(desk.lines.some((line) => line.detailLink || line.evidenceKind), false);
+  assert.equal(consentSendRefusal(canada), "");
+  const united = company({
+    consent: {
+      country: "United States",
+      state: "TX",
+      recordedAt: "2026-12-02T15:00:00.000Z",
+      writer: "ada@example.com",
+    },
+  });
+  const html = renderConsent(united);
+  assert.equal(html.includes("State: Texas"), true);
+  assert.equal(html.includes(">TX<"), false);
+  assert.equal(html.includes("data-consent-evidence"), false);
 });

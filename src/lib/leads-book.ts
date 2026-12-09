@@ -6,7 +6,7 @@
  */
 
 import { nextRecordedAt } from "./lead-consent-clock.ts";
-import { readConsentWrite } from "./lead-consent.ts";
+import { readConsentWrite, staffFieldEvidence } from "./lead-consent.ts";
 import { edmontonToday, type Company, type LeadConsent } from "./lead-score.ts";
 import {
   DRAFT_REVISION,
@@ -387,6 +387,7 @@ export function consentWithoutClientStamp(company: Company): Company {
   delete next.history;
   delete next.recordedAt;
   delete next.writer;
+  delete next.evidence;
   return { ...company, consent: next };
 }
 
@@ -411,7 +412,9 @@ function settleNewCardConsent(
   }
   const writer = options.consentWriter?.trim() || "staff";
   // The client's recordedAt is not passed in, so a 1999 or 2099 stamp cannot land.
-  return { ...stripped, consent: { ...written.consent, recordedAt: nextRecordedAt(undefined), writer } };
+  const stamped = { ...written.consent, recordedAt: nextRecordedAt(undefined), writer };
+  const evidence = writer === "archer" || writer === "hunter" ? undefined : staffFieldEvidence(stamped);
+  return { ...stripped, consent: evidence ? { ...stamped, evidence } : stamped };
 }
 
 function withoutClientPending(company: Company): Company {

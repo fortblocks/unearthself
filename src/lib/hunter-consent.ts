@@ -30,7 +30,7 @@ import {
   parseBook,
   releaseBookLock,
 } from "./leads-book.ts";
-import type { CanadaConsent, Company, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
+import type { CanadaConsent, Company, ConsentEvidence, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
 
 export const APOLLO_ONLY_FLAG = "Apollo only";
 /** Appended when a Hunter-only email stamp is cleared because the mailbox is gone. */
@@ -141,6 +141,15 @@ function protectedOwner(owner: string) {
   return owner !== "" && owner !== HUNTER_CONSENT_WRITER;
 }
 
+/** Hunter evidence is the Apollo id already stored by the filing, plus the pull date when it is a calendar date. */
+function hunterEvidence(apolloId: string, pulledOn: string): ConsentEvidence | null {
+  const id = apolloId.trim();
+  if (!id || id.length > 80 || /\s/.test(id) || id.includes("@") || id.includes("/")) return null;
+  const evidence: ConsentEvidence = { apolloId: id };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pulledOn)) evidence.pulledOn = pulledOn;
+  return evidence;
+}
+
 /**
  * US state from the organization fields already stored on the card.
  * No person row, place text, raw address, or company site is read here.
@@ -163,6 +172,8 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
     return logConflict(next, { ...base, state, source: company.apolloOrgId, apolloId: company.apolloOrgId }, nowIso);
   }
   const pulledOn = company.apolloPulledOn || "";
+  const proof = hunterEvidence(company.apolloOrgId, pulledOn);
+  if (!proof) return company;
   const proposed: UnitedStatesConsent = {
     country: "United States",
     state,
@@ -170,6 +181,7 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
     apolloId: company.apolloOrgId,
     ...(pulledOn ? { pulledOn } : {}),
     wrote: ["state"],
+    evidence: { state: proof },
   };
   const recordedAt = nextRecordedAt(next.consent?.recordedAt, nowIso);
   return { ...next, consent: stampConsentRecord(proposed, next.consent, recordedAt, HUNTER_CONSENT_WRITER) };
@@ -194,7 +206,10 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     return logConflict(flagged, finding, nowIso);
   }
   const personId = company.apolloPersonId ?? "";
+  if (!personId) return flagged;
   const pulledOn = company.contactRetrievedOn || company.apolloPulledOn || "";
+  const proof = hunterEvidence(personId, pulledOn);
+  if (!proof) return flagged;
   const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
   const proposed: CanadaConsent = {
     country: "Canada",
@@ -202,9 +217,11 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     ...(previous?.checkedOn ? { checkedOn: previous.checkedOn } : {}),
     ...(previous?.noUnsolicitedStatement ? { noUnsolicitedStatement: previous.noUnsolicitedStatement } : {}),
     ...(previous?.roleFit ? { roleFit: previous.roleFit } : {}),
-    ...(personId ? { source: personId, apolloId: personId } : {}),
+    source: personId,
+    apolloId: personId,
     ...(pulledOn ? { pulledOn } : {}),
     wrote: ["emailSource"],
+    evidence: { emailSource: proof },
   };
   const recordedAt = nextRecordedAt(previous?.recordedAt, nowIso);
   return { ...flagged, consent: stampConsentRecord(proposed, previous, recordedAt, HUNTER_CONSENT_WRITER) };

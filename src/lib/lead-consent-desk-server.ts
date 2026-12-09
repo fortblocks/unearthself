@@ -29,7 +29,7 @@ const NO_REDIS = "Redis is not configured. The consent record was not saved.";
 const SAVE_FAILED = "Could not save the consent record.";
 
 /** The client cannot set these. A round-trip of a stored record must not fail on them. */
-const SERVER_FIELDS = new Set(["recordedAt", "writer", "history"]);
+const SERVER_FIELDS = new Set(["recordedAt", "writer", "history", "evidence"]);
 
 export async function saveLeadConsentRecord(input: {
   cardId: string;

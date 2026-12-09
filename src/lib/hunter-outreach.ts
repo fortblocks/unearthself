@@ -10,6 +10,7 @@
 import { createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { getRedisClient, loadBook, saveBook, type LeadsRedis } from "./leads-book.ts";
 import { bearerConfigured } from "./hunter-read.ts";
+import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
   appendDoNotContact,
@@ -215,6 +216,14 @@ export type OutreachEvent = {
   /** Consent record version this send relied on. Server stamp, not a client value. */
   consentRecordedAt?: string;
   consentHash?: string;
+  /** Canonical JSON of the consent record at send time, including writer, time, and evidence. */
+  consentCopy?: string;
+  /** SHA-256 of consentCopy. */
+  consentCopyHash?: string;
+  /** history.length at send time. The current stamp is stored at this index on the next edit. -1 when there was no record. */
+  consentHistoryIndex?: number;
+  /** recordedAt of the stamp this send used. */
+  consentHistoryRecordedAt?: string;
   /** False when the send was allowed. An open conflict never reaches a sent event. */
   conflictOpen?: boolean;
   note?: string;
@@ -336,6 +345,10 @@ type ParsedEvent = {
   emailSource?: string;
   consentRecordedAt?: string;
   consentHash?: string;
+  consentCopy?: string;
+  consentCopyHash?: string;
+  consentHistoryIndex?: number;
+  consentHistoryRecordedAt?: string;
   conflictOpen?: boolean;
   subject?: string;
   body?: string;
@@ -1119,6 +1132,10 @@ function toStoredEvent(event: ParsedEvent, extra?: { edited?: boolean; optOutSou
   if (event.emailSource) stored.emailSource = event.emailSource;
   if (event.consentRecordedAt) stored.consentRecordedAt = event.consentRecordedAt;
   if (event.consentHash) stored.consentHash = event.consentHash;
+  if (event.consentCopy) stored.consentCopy = event.consentCopy;
+  if (event.consentCopyHash) stored.consentCopyHash = event.consentCopyHash;
+  if (event.consentHistoryIndex != null) stored.consentHistoryIndex = event.consentHistoryIndex;
+  if (event.consentHistoryRecordedAt != null) stored.consentHistoryRecordedAt = event.consentHistoryRecordedAt;
   if (event.conflictOpen != null) stored.conflictOpen = event.conflictOpen;
   if (event.note) stored.note = event.note;
   if (event.reason) stored.reason = event.reason;
@@ -1359,6 +1376,8 @@ export async function recordHumanOutreachSend(input: {
         : "human-send";
     const variantId =
       draft?.variantId && SEND_SLUG.test(draft.variantId) && draft.variantId.length <= 64 ? draft.variantId : "desk";
+    const consentCopy = consentSendSnapshot(input.company.consent);
+    const pointer = consentHistoryPointer(input.company.consent);
     const event: ParsedEvent = {
       eventId: randomUUID(),
       cardId: input.company.id,
@@ -1372,6 +1391,10 @@ export async function recordHumanOutreachSend(input: {
       body: input.body,
       consentRecordedAt: input.consentRecordedAt,
       consentHash: input.consentHash,
+      consentCopy,
+      consentCopyHash: consentSendSnapshotHash(consentCopy),
+      consentHistoryIndex: pointer.index,
+      consentHistoryRecordedAt: pointer.recordedAt,
       conflictOpen: input.conflictOpen,
     };
     if (input.touch === 1) {
