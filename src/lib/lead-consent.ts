@@ -1,19 +1,21 @@
 /**
- * Per-lead consent Legal requires before Send.
- * The record follows the card's country, from companyCountry on place and city.
+ * Per-lead consent record. The shape follows the card's country, from companyCountry on place and city.
  * Canada holds an email source, the ISO date that source was checked,
  * whether it has no "no unsolicited email" statement, and one line on why the role fits.
  * The email source is the literal "Apollo", or an https page URL.
  * A record that still has publishedEmailUrl is read as that email source.
  * The United States holds the state.
  *
- * Unknown country is refused. The card does not say Canada or the United States, so there is
- * no consent shape that could make the send lawful. This fails closed.
- * Any other country is refused. Send stays inside Canada and the United States.
+ * Send, Send All, and desk selection do not refuse a Canadian card for this record.
+ * A missing field, a no on the unsolicited statement, and a record with no staff stamp stay on the card.
+ * Chris accepted the CASL risk on Apollo-sourced emails on 8 December 2026.
+ * An unknown country is not refused here. There is no consent shape to require.
+ * Any other country is still refused by this check.
+ * A United States card is still refused when the state is missing or the record has no staff stamp.
  *
  * A do-not-contact hit is still refused as do-not-contact. This check runs beside that one.
  * checkedOn is an ISO 8601 calendar date, YYYY-MM-DD. A timestamp is not a date.
- * On a Canadian card, checkedOn after today in Edmonton is refused.
+ * On a Canadian write, checkedOn after today in Edmonton is refused. That does not block Send.
  */
 
 import { companyCountry, type PhaseOneCountry } from "../data/hunter-profile.ts";
@@ -220,7 +222,7 @@ export type ConsentDesk = {
   lines: ConsentDeskLine[];
   /** A consent object is stored on the card. Missing fields are not the same as no record. */
   recorded: boolean;
-  /** The legal fields are complete and the consent check would allow a send. */
+  /** The legal fields are filled. Send does not require this for Canada or an unknown country. */
   complete: boolean;
 };
 
@@ -375,8 +377,8 @@ function consentView(company: ConsentCard): Pick<ConsentDesk, "country" | "lines
 }
 
 /**
- * Why Send must refuse, or an empty string when the consent record allows it.
- * Unknown and any country outside Canada and the United States are refused.
+ * Why the stored record is incomplete, or an empty string when the legal fields are filled.
+ * The desk uses this for `complete`. Send uses `consentSendRefusal`.
  */
 function consentRefusal(view: Pick<ConsentDesk, "country" | "lines">, company: ConsentCard): string {
   if (view.country === "unknown") return CONSENT_UNKNOWN_COUNTRY;
@@ -391,11 +393,21 @@ function consentRefusal(view: Pick<ConsentDesk, "country" | "lines">, company: C
   return "";
 }
 
-/** A stored record with legal fields but no server stamp. Send All and Send count it as blocked. */
+/** A stored record with legal fields but no server stamp. Send and Send All still block a United States card. A Canadian card is not blocked. */
 export const CONSENT_LEGACY_UNSTAMPED = "consent needs a staff re-check";
 
+/**
+ * Why Send, Send All, or desk selection must refuse, or an empty string when it may proceed.
+ * A Canadian record is optional. Missing fields, a no on the unsolicited statement,
+ * and a record with no staff stamp do not refuse.
+ * An unknown country does not refuse. The blank-country hold is a separate check.
+ * A United States card still refuses a missing state or a record with no staff stamp.
+ * Any other country still refuses.
+ */
 export function consentSendRefusal(company: ConsentCard): string {
-  return consentRefusal(consentView(company), company);
+  const view = consentView(company);
+  if (view.country === "Canada" || view.country === "unknown") return "";
+  return consentRefusal(view, company);
 }
 
 /** Desk label when a line's send snapshot evidence is `none`. Visible only. It does not refuse a send. */
@@ -804,7 +816,7 @@ function readOptionalRole(row: Record<string, unknown>, existing: string | undef
  * When the company email source is already Apollo and consent has none, that Apollo source is used.
  * A key that is present and invalid is refused. A key that is absent is copied from the stored record.
  * This does not invent noUnsolicitedStatement or roleFit.
- * Send still requires all four. This function does not.
+ * Send does not require the four Canadian fields. This function does not either.
  */
 function readCanadaConsent(row: Record<string, unknown>, existing: CanadaConsent | null, card: ConsentCard): ConsentWrite {
   const extra = unexpectedKey(row, CANADA_KEYS);

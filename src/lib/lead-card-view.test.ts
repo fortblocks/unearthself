@@ -778,10 +778,7 @@ test("the staff test card shows each missing consent field above Send now", () =
     assert.match(tag, /data-consent-missing="true"/);
     assert.equal(tag.includes(CONSENT_MISSING_LINE_CLASS), true);
   }
-  assert.equal(
-    consentSendRefusal(staff),
-    "Missing: email source, date checked, no unsolicited statement, role fit",
-  );
+  assert.equal(consentSendRefusal(staff), "");
 
   const apollo = deskCard({ id: "apollo", place: "Calgary, Alberta, Canada", city: "Calgary", org: "TEST CARD (staff)" });
   apollo.consent = {
@@ -884,7 +881,7 @@ test("the staff test card shows each missing consent field above Send now", () =
     consentSendRefusal(deskCard({ id: "us", place: "Denver, Colorado, United States", city: "Elsewhere" })),
     "Missing: state",
   );
-  assert.equal(consentSendRefusal({ place: "", city: "Elsewhere" }), "The card's country is unknown.");
+  assert.equal(consentSendRefusal({ place: "", city: "Elsewhere" }), "");
   assert.equal(
     consentSendRefusal({ place: "Berlin, Germany", city: "Elsewhere" }),
     "This card is outside Canada and the United States.",

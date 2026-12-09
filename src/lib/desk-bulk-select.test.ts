@@ -13,6 +13,7 @@ import {
   BULK_CONFIRM_TITLE,
   BULK_CONSENT_LINE,
   BULK_NOTHING_LINE,
+  BULK_READY_LINE,
   bulkConfirmCount,
   bulkConfirmSelection,
   confirmLeadBulkSend,
@@ -376,13 +377,22 @@ test("Send All leaves out cards whose consent record is incomplete", () => {
     city: "Calgary",
     consent: null,
   });
+  assert.equal(bulkSendChoice(canada).sendable, true);
   const canadaSplit = splitBulkConsent([canada]);
-  assert.deepEqual(canadaSplit.leftOut[0]?.fields, [
-    "Missing: email source",
-    "Missing: date checked",
-    "Missing: no unsolicited statement",
-    "Missing: role fit",
-  ]);
+  assert.equal(canadaSplit.k, 0);
+  assert.deepEqual(canadaSplit.passIds, ["canada"]);
+  assert.equal(canadaSplit.line, BULK_READY_LINE);
+
+  const apollo = card({
+    id: "apollo",
+    org: "Apollo Co",
+    place: "Calgary, Alberta, Canada",
+    city: "Calgary",
+    consent: { country: "Canada", emailSource: "Apollo" },
+  });
+  assert.equal(consentSendRefusal(apollo), "");
+  assert.equal(bulkSendChoice(apollo).sendable, true);
+  assert.deepEqual(splitBulkConsent([apollo]).passIds, ["apollo"]);
 
   const none = splitBulkConsent([gap, berlin]);
   assert.equal(none.n, 2);
