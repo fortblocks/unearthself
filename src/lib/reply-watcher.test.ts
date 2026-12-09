@@ -371,19 +371,114 @@ describe("POST /api/hunter/reply-watcher", () => {
     const person = company({ id: "ada" });
     await seed(redis, [person]);
     const before = await snapshot(redis);
-    const unknown = await post(event({ email: "nobody@northwind.example", messageId: "unknownmsg0001" }), `Bearer ${TOKEN}`);
-    assert.equal(unknown.status, 404);
-    assert.deepEqual((await unknown.json()) as { error: string }, { error: "unknown-recipient" });
     const wrongCard = await post(
       event({ cardId: "missing", messageId: "unknownmsg0002" }),
       `Bearer ${TOKEN}`,
     );
     assert.equal(wrongCard.status, 404);
+    assert.deepEqual((await wrongCard.json()) as { error: string }, { error: "unknown-recipient" });
     const otherCard = await post(
       event({ cardId: "bea", email: "ada@northwind.example", messageId: "unknownmsg0003" }),
       `Bearer ${TOKEN}`,
     );
     assert.equal(otherCard.status, 404);
+    assert.deepEqual((await otherCard.json()) as { error: string }, { error: "unknown-recipient" });
+    assert.deepEqual(await snapshot(redis), before);
+    assert.equal((redis.lists.get(REPLY_WATCHER_UNMATCHED_KEY) ?? []).length, 0);
+  });
+
+  test("an unmatched reply is logged and suppresses nothing", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const before = await snapshot(redis);
+    const response = await post(
+      event({ type: "reply", email: "nobody@northwind.example", messageId: "unknownmsg0001" }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { ok: boolean; type: string; unmatched: boolean };
+    assert.equal(body.ok, true);
+    assert.equal(body.type, "reply");
+    assert.equal(body.unmatched, true);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, "northwind.example", "nobody@northwind.example", today), false);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), false);
+    const lines = redis.lists.get(REPLY_WATCHER_UNMATCHED_KEY) ?? [];
+    assert.equal(lines.length, 1);
+    const logged = JSON.parse(lines[0] ?? "{}") as { reason: string; type: string; email: string };
+    assert.equal(logged.reason, "unmatched");
+    assert.equal(logged.type, "reply");
+    assert.equal(logged.email, "nobody@northwind.example");
+    assert.deepEqual(await snapshot(redis), before);
+  });
+
+  test("a 5.x.x bounce with no bounceKind is hard and suppresses an unmatched address", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const before = await snapshot(redis);
+    const response = await post(
+      event({
+        type: "bounce",
+        email: "nobody@northwind.example",
+        bounceCode: "5.1.3",
+        messageId: "hard-unmatched-513",
+      }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { ok: boolean; type: string; unmatched: boolean };
+    assert.equal(body.ok, true);
+    assert.equal(body.type, "bounce");
+    assert.equal(body.unmatched, true);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, "northwind.example", "nobody@northwind.example", today), true);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), false);
+    const lines = redis.lists.get(REPLY_WATCHER_UNMATCHED_KEY) ?? [];
+    assert.equal(lines.length, 1);
+    const logged = JSON.parse(lines[0] ?? "{}") as { reason: string; type: string; bounceKind?: string; bounceCode?: string };
+    assert.equal(logged.reason, "unmatched");
+    assert.equal(logged.type, "bounce");
+    assert.equal(logged.bounceKind, "hard");
+    assert.equal(logged.bounceCode, "5.1.3");
+    const after = await snapshot(redis);
+    assert.deepEqual(after.companies, before.companies);
+    assert.deepEqual(after.outreach, before.outreach);
+  });
+
+  test("an explicit soft bounce with a 5.x.x code stays soft", async () => {
+    const redis = use(memoryRedis());
+    const person = company({ id: "ada" });
+    await seed(redis, [person]);
+    const before = await snapshot(redis);
+    const response = await post(
+      event({
+        type: "bounce",
+        email: "nobody@northwind.example",
+        bounceKind: "soft",
+        bounceCode: "5.1.1",
+        messageId: "soft-5xx-unmatched",
+      }),
+      `Bearer ${TOKEN}`,
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { ok: boolean; type: string; unmatched: boolean };
+    assert.equal(body.ok, true);
+    assert.equal(body.type, "bounce");
+    assert.equal(body.unmatched, true);
+    const today = edmontonToday();
+    const dnc = await loadDoNotContact(redis as unknown as LeadsRedis);
+    assert.equal(dncBlocks(dnc, "northwind.example", "nobody@northwind.example", today), false);
+    assert.equal(dncBlocks(dnc, person.domain, person.email, today), false);
+    const lines = redis.lists.get(REPLY_WATCHER_UNMATCHED_KEY) ?? [];
+    assert.equal(lines.length, 1);
+    const logged = JSON.parse(lines[0] ?? "{}") as { reason: string; bounceKind?: string; bounceCode?: string };
+    assert.equal(logged.reason, "unmatched");
+    assert.equal(logged.bounceKind, "soft");
+    assert.equal(logged.bounceCode, "5.1.1");
     assert.deepEqual(await snapshot(redis), before);
   });
 
