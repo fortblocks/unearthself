@@ -309,6 +309,7 @@ function copyStampMeta(entry: ConsentHistoryEntry, consent: LeadConsent) {
   if (consent.apolloId) entry.apolloId = consent.apolloId;
   if (consent.pulledOn) entry.pulledOn = consent.pulledOn;
   if (consent.wrote?.length) entry.wrote = [...consent.wrote];
+  if (consent.reason) entry.reason = consent.reason;
 }
 
 function historySnapshot(consent: LeadConsent): ConsentHistoryEntry {

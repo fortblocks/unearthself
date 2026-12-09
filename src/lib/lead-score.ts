@@ -86,6 +86,8 @@ export type ConsentHistoryEntry = {
   pulledOn?: string;
   /** Legal fields this stamp wrote. Absent on a whole-record stamp from before per-field writes. */
   wrote?: string[];
+  /** Why this stamp was written when it is not a legal-field change. A cleared mailbox records one. */
+  reason?: string;
 };
 
 /**
@@ -120,6 +122,8 @@ export type CanadaConsent = {
   pulledOn?: string;
   /** Legal fields this stamp wrote. */
   wrote?: string[];
+  /** Why this stamp was written when it is not a legal-field change. A cleared mailbox records one. */
+  reason?: string;
 };
 
 /** Legal consent for a United States card. state is the full state name. */
@@ -139,6 +143,8 @@ export type UnitedStatesConsent = {
   pulledOn?: string;
   /** Legal fields this stamp wrote. */
   wrote?: string[];
+  /** Why this stamp was written when it is not a legal-field change. */
+  reason?: string;
 };
 
 /** The consent record. Which fields it holds follows the card's country. */
@@ -155,7 +161,7 @@ export type ConsentPendingReview = {
   quote: string;
   checkedOn: string;
   recordedAt: string;
-  writer: "archer";
+  writer: "archer" | "hunter";
   narrows: boolean;
   /** The finding's own legal fields. They do not replace the gate record. */
   country?: "Canada" | "United States";

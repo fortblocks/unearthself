@@ -4,7 +4,16 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, test } from "node:test";
 import { apolloOrganizationConsentLocation, applyApolloContact, readApolloOrganization } from "./apollo.ts";
-import { APOLLO_ONLY_FLAG, applyHunterApolloEmail, applyHunterOrgState, commitHunterConsent } from "./hunter-consent.ts";
+import { conflictFromFinding } from "./consent-conflict.ts";
+import { ConsentConflictPanel } from "./consent-conflict-view.ts";
+import {
+  APOLLO_ONLY_FLAG,
+  HUNTER_MAILBOX_CLEARED,
+  applyHunterApolloEmail,
+  applyHunterOrgState,
+  clearHunterEmailConsent,
+  commitHunterConsent,
+} from "./hunter-consent.ts";
 import { LeadCardActions, emptyCoco } from "./lead-card-view.ts";
 import {
   APOLLO_STATE_UNKNOWN,
@@ -20,7 +29,7 @@ import { useConsentClockForTests, writeStampedCardConsent } from "./lead-consent
 import { mergeSavedCompanies, LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { fileHunterCards, persistCompanies, type HunterCard } from "./leads-hunter.ts";
 import { evalBookScript, redisLockStore } from "./redis-fake.ts";
-import { type Company, type LeadConsent } from "./lead-score.ts";
+import { type Company, type ConsentHistoryEntry, type LeadConsent } from "./lead-score.ts";
 
 const PULLED = "2026-12-04";
 const NOW = "2026-12-04T18:00:00.000Z";
@@ -386,8 +395,46 @@ test("a Hunter re-run does not overwrite a person or Archer, and a different val
   assert.equal(differed.consentConflicts?.length, 1);
   assert.deepEqual(differed.consentConflicts?.[0]?.fields, ["state"]);
   assert.equal(differed.consentConflicts?.[0]?.finding?.state, "California");
+  const open = differed.consentConflicts?.[0];
+  const pending = differed.consentPendingReview ?? [];
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]?.id, open?.findingId);
+  assert.equal(pending[0]?.writer, "hunter");
+  assert.equal(pending[0]?.sourceUrl, differed.sourceUrl);
+  assert.equal(pending[0]?.quote, "");
+  const repeat = conflictFromFinding(
+    differed,
+    {
+      findingId: "hunter:again",
+      finding: { country: "United States", state: "California" },
+      findingOptedOut: false,
+      humanOptedOut: false,
+      narrows: false,
+      sourceUrl: differed.sourceUrl,
+      quote: "",
+    },
+    NOW,
+  );
+  assert.equal(repeat.duplicateOpen, true);
+  assert.equal(repeat.conflict, undefined);
   const again = applyHunterOrgState(differed);
   assert.equal(again.consentConflicts?.length, 1);
+  const panel = renderToStaticMarkup(createElement(ConsentConflictPanel, { company: again, onResolved: () => undefined }));
+  assert.equal(panel.includes("Send blocked"), true);
+  assert.equal(panel.includes("The Archer finding is not on this card."), false);
+  assert.equal(panel.includes("hunter"), true);
+  assert.equal(again.consentConflicts?.[0]?.id, open?.id);
+  assert.equal(again.consentPendingReview?.length, 1);
+  const other = applyHunterOrgState({ ...differed, apolloState: "NY" });
+  assert.equal(other.consentConflicts?.length, 2);
+  assert.equal(other.consent?.country === "United States" && other.consent.state, "Texas");
+  const legacy = { ...differed };
+  delete legacy.consentPendingReview;
+  const repaired = applyHunterOrgState(legacy);
+  assert.equal(repaired.consentConflicts?.length, 1);
+  assert.equal(repaired.consentConflicts?.[0]?.id, open?.id);
+  assert.equal(repaired.consentPendingReview?.length, 1);
+  assert.equal(repaired.consentPendingReview?.[0]?.id, open?.findingId);
   const same = applyHunterOrgState({ ...stored, apolloState: "TX" });
   assert.equal(same.consentConflicts, undefined);
   assert.deepEqual(same.consent, staff);
@@ -399,6 +446,62 @@ test("a Hunter re-run does not overwrite a person or Archer, and a different val
   const rerun = applyHunterOrgState(hunter);
   assert.equal(rerun.consent?.recordedAt, hunter.consent?.recordedAt);
   assert.equal(rerun.consentConflicts, undefined);
+});
+
+test("a cleared mailbox appends a hunter history event and keeps the earlier entry", () => {
+  const earlier: ConsentHistoryEntry = {
+    country: "Canada",
+    emailSource: "https://acme.example/team",
+    recordedAt: "2026-11-01T00:00:00.000Z",
+    writer: "ada@example.com",
+    wrote: ["emailSource"],
+  };
+  const filedAt = "2026-12-02T00:00:00.000Z";
+  const card = company({
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    email: "jordan@acme.example",
+    emailSource: "Apollo",
+    cardFlags: [APOLLO_ONLY_FLAG, "Held"],
+    consent: {
+      country: "Canada",
+      emailSource: "Apollo",
+      apolloId: "person-9",
+      source: "person-9",
+      pulledOn: PULLED,
+      recordedAt: filedAt,
+      writer: "hunter",
+      wrote: ["emailSource"],
+      history: [earlier],
+    },
+  });
+  const before = structuredClone(card.consent);
+  const clearedAt = "2026-12-04T12:00:00.000Z";
+  const cleared = clearHunterEmailConsent({ ...card, email: "", emailSource: "" }, clearedAt);
+  assert.equal(cleared.consent?.country, "Canada");
+  if (cleared.consent?.country !== "Canada" || before?.country !== "Canada") return;
+  const history = cleared.consent.history ?? [];
+  assert.equal(history.length, 2);
+  assert.deepEqual(history[0], before.history?.[0]);
+  assert.equal(history[0]?.recordedAt, "2026-11-01T00:00:00.000Z");
+  assert.equal(history[0]?.writer, "ada@example.com");
+  assert.equal(history[0]?.emailSource, "https://acme.example/team");
+  assert.deepEqual(history[1]?.wrote, ["emailSource"]);
+  assert.equal(history[1]?.emailSource, "Apollo");
+  assert.equal(history[1]?.apolloId, "person-9");
+  assert.equal(history[1]?.writer, "hunter");
+  assert.equal(history[1]?.recordedAt, filedAt);
+  assert.equal(history[1]?.reason, undefined);
+  assert.equal(cleared.consent.writer, "hunter");
+  assert.equal(cleared.consent.recordedAt, clearedAt);
+  assert.equal(cleared.consent.reason, HUNTER_MAILBOX_CLEARED);
+  assert.equal(HUNTER_MAILBOX_CLEARED, "Apollo mailbox missing");
+  assert.equal(cleared.consent.emailSource, undefined);
+  assert.deepEqual(cleared.cardFlags, ["Held"]);
+  const twice = clearHunterEmailConsent(cleared, "2026-12-05T00:00:00.000Z");
+  assert.equal(twice.consent?.history?.length, 2);
+  assert.deepEqual(twice.consent?.history?.[0], before.history?.[0]);
+  assert.equal(twice.consent && "reason" in twice.consent ? twice.consent.reason : "", HUNTER_MAILBOX_CLEARED);
 });
 
 test("an Archer write with an extra field or the wrong country is refused", async () => {
