@@ -13,7 +13,6 @@ import {
   importLeadsCompaniesBook,
   saveBook,
   saveLeadsCompanyBook,
-  useBeforeBookSaveLockForTests,
   useRedisClientForTests,
   type LeadsBook,
   type LeadsRedis,
@@ -39,7 +38,7 @@ function book(companies: Company[], extra: Partial<LeadsBook> = {}): LeadsBook {
   return { ...emptyBook(), ...extra, companies };
 }
 
-function memoryRedis(now: () => number = () => 0) {
+function memoryRedis(now: () => number = () => 0, onLock?: (values: Map<string, unknown>) => void) {
   const values = new Map<string, unknown>();
   const lock = redisLockStore(values, now);
   return {
@@ -50,6 +49,7 @@ function memoryRedis(now: () => number = () => 0) {
     },
     async set(key: string, value: unknown, opts?: { nx?: true; ex?: number }) {
       if (opts?.nx && lock.unexpired(key)) return null;
+      if (opts?.nx && key === LEADS_LOCK_KEY && onLock) onLock(values);
       values.set(key, value);
       lock.keep(key, opts);
       return "OK";
@@ -380,33 +380,35 @@ test("replace refuses the whole book when a dropped card has a consent log, and 
 });
 
 test("a conflict written between the replace check and the book lock is kept and nothing is saved", async () => {
-  const redis = memoryRedis();
-  useRedisClientForTests(redis as unknown as LeadsRedis);
   const raced = card("raced", "raced.example", { org: "Race Co" });
   const stay = card("stay", "stay.example", { org: "Stay Co" });
-  useBeforeBookSaveLockForTests(async () => {
-    const stored = await redis.get<LeadsBook>(LEADS_KEY);
-    await redis.set(LEADS_KEY, book((stored?.companies ?? []).map((company) =>
-      company.id === raced.id
-        ? {
-            ...company,
-            consentConflicts: [
-              {
-                id: "race-conflict",
-                cardId: raced.id,
-                openedAt: "2026-12-04T18:00:00.000Z",
-                findingId: "f",
-                humanRecordedAt: "",
-                humanHash: "h",
-                fields: ["emailSource"],
-                narrows: false,
-                events: [],
-              },
-            ],
-          }
-        : company,
-    )));
+  const redis = memoryRedis(() => 0, (values) => {
+    const stored = values.get(LEADS_KEY) as LeadsBook | undefined;
+    values.set(
+      LEADS_KEY,
+      book((stored?.companies ?? []).map((company) =>
+        company.id === raced.id
+          ? {
+              ...company,
+              consentConflicts: [
+                {
+                  id: "race-conflict",
+                  cardId: raced.id,
+                  openedAt: "2026-12-04T18:00:00.000Z",
+                  findingId: "f",
+                  humanRecordedAt: "",
+                  humanHash: "h",
+                  fields: ["emailSource"],
+                  narrows: false,
+                  events: [],
+                },
+              ],
+            }
+          : company,
+      )),
+    );
   });
+  useRedisClientForTests(redis as unknown as LeadsRedis);
   try {
     await redis.set(LEADS_KEY, book([raced, stay]));
     await assert.rejects(() => replaceLeadsCompaniesBook([stay]), (error: unknown) => {
@@ -422,7 +424,33 @@ test("a conflict written between the replace check and the book lock is kept and
     assert.equal(kept?.companies.find((company) => company.id === "raced")?.consentConflicts?.[0]?.id, "race-conflict");
     assert.equal(kept?.companies.find((company) => company.id === "stay")?.org, "Stay Co");
   } finally {
-    useBeforeBookSaveLockForTests(null);
+    useRedisClientForTests(null);
+  }
+});
+
+test("a desk save drops client evidence that is not an https email source", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  useConsentClockForTests(() => "2026-12-04T18:00:00.000Z");
+  const forged = {
+    ...canadaConsent(),
+    evidence: {
+      emailSource: { pageUrl: "https://evil.example/team", apolloId: "forged-person" },
+      roleFit: { pageUrl: "https://evil.example/role" },
+    },
+  };
+  try {
+    const imported = await importLeadsCompaniesBook(
+      [card("ada", "ada.example", { org: "Ada Co", place: "Calgary, Alberta, Canada", city: "Calgary", consent: forged })],
+      "desk@unearthself.xyz",
+    );
+    const stored = imported.companies.find((company) => company.id === "ada")?.consent;
+    assert.equal(stored?.country, "Canada");
+    assert.equal(stored?.evidence, undefined);
+    assert.equal(JSON.stringify(stored).includes("forged-person"), false);
+    assert.equal(JSON.stringify(stored).includes("evil.example"), false);
+  } finally {
+    useConsentClockForTests(null);
     useRedisClientForTests(null);
   }
 });

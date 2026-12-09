@@ -1548,7 +1548,6 @@ function consentTouch(company: Company | undefined) {
   });
 }
 
-/** A new card must not carry Hunter's stamp into save. Save would restamp it as staff. */
 function withoutNewHunterConsent(company: Company): Company {
   if (company.consent?.writer !== "hunter" && !company.consentConflicts?.some((item) => item.findingId.startsWith("hunter:"))) {
     return company;

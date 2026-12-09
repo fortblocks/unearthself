@@ -18,7 +18,10 @@
  * United States: { cardId, consent: { country, state } }.
  * Evidence is { pageUrl, checkedOn }. On a Canadian write that changes a field, both are required.
  * pageUrl must equal the https email source. checkedOn must equal the consent date. A missing or
- * different value is 400 and stores nothing. An unchanged Apollo email source keeps Hunter's evidence.
+ * different value is 400 and stores nothing. An unchanged field is not credited. An unchanged Apollo
+ * email source keeps Hunter's id and evidence. An unchanged US state keeps the writer and evidence
+ * already on the record and does not need a page. A changed US state needs the https page and the date.
+ * A no-change write on a staff-held card keeps the source URL already on the record in the pending review.
  * checkedOn must be a real YYYY-MM-DD. The country must match the card.
  * This file does not set the token.
  *
@@ -57,7 +60,7 @@ import { canadaEmailSource, consentFindingNarrows, creditArcherWrote, readArcher
 import { CONSENT_STAFF_RECORD, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { isTestCard } from "./test-card.ts";
 import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
-import { edmontonToday, type CardHook, type Company, type DatedSignal, type PackMeta, type SignalKind } from "./lead-score.ts";
+import { edmontonToday, type CardHook, type Company, type DatedSignal, type LeadConsent, type PackMeta, type SignalKind } from "./lead-score.ts";
 
 export const ARCHER_WRITE_TOKEN_ENV = "ARCHER_WRITE_TOKEN";
 
@@ -308,7 +311,7 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
         ...(evidence.pageUrl ? { evidence: { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn } } : {}),
         pendingReview: preview.ok
           ? {
-              sourceUrl: evidence.pageUrl,
+              sourceUrl: keptSourceUrl(company, preview.consent, evidence.pageUrl),
               quote: text(row.quote, 500),
               checkedOn: evidence.checkedOn,
               narrows: consentFindingNarrows({
@@ -335,7 +338,13 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
           : undefined,
       });
       if (!written.ok) {
-        if ("field" in written) return finish(400, { error: "invalid", field: written.field });
+        if ("field" in written) {
+          return finish(400, {
+            error: "invalid",
+            field: written.field,
+            ...("message" in written && written.message ? { message: written.message } : {}),
+          });
+        }
         if ("reason" in written && written.reason === CONSENT_STAFF_RECORD) {
           return finish(409, { ok: false, reason: written.reason });
         }
@@ -406,6 +415,16 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
   } catch {
     return finish(503, { error: "Unavailable", retryable: true });
   }
+}
+
+/** A blank evidence page keeps the https email source already on the finding, then the card source URL. */
+function keptSourceUrl(company: Company, finding: LeadConsent, pageUrl: string): string {
+  if (pageUrl) return pageUrl;
+  if (finding.country === "Canada") {
+    const source = canadaEmailSource(finding);
+    if (source.startsWith("https://")) return source;
+  }
+  return company.sourceUrl ?? "";
 }
 
 /** Drops evidence from the consent object so it is not an unexpected legal field. */
