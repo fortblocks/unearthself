@@ -21,6 +21,8 @@ import {
   hunterPeoplePerPass,
   hunterPeopleSearchEnabled,
   hunterRevealCapCeiling,
+  hunterWeekdayCapCeiling,
+  HUNTER_WEEKDAY_CAP_CEILING_DEFAULT,
 } from "./hunter-config.ts";
 import { applyReviewExpiry } from "./hunter-phase.ts";
 import {
@@ -31,7 +33,10 @@ import {
   cycleHardStop,
   dailyRevealCap,
   HUNTER_CYCLE_OPENING_USAGE,
+  isEdmontonWeekday,
   steadyRevealCap,
+  weekdayRevealCap,
+  weekdaysLeftInCycle,
   defaultSegmentMap,
   floorReached,
   headcountCountsAsBuyer,
@@ -49,6 +54,7 @@ import { leadOnDesk } from "./lead-card-view.ts";
 import type { Company } from "./lead-score.ts";
 import { DEFAULT_BRIEF_DERIVATION, HUNTER_BRIEF_DERIVATION_KEY, fileHunterCards, type HunterCard } from "./leads-hunter.ts";
 import { leadsForCounts } from "./usable-email.ts";
+import { withinWorkingHours } from "./hunter-time.ts";
 import { HUNTER_SEARCH_MODEL } from "./xai-search.ts";
 
 const KEY = "test-key-should-not-leak";
@@ -182,7 +188,10 @@ test("the daily reveal cap is 80, the push ceiling is 190, it never exceeds the 
   assert.equal(pushWindowOpen("2026-12-18"), true);
   assert.equal(pushWindowOpen("2026-12-19"), false);
   assert.equal(dailyRevealCap({ today: "2026-12-19", peopleFirst: true, remaining: 2500 }), 80);
-  assert.equal(dailyRevealCap({ today: "2027-01-05", peopleFirst: true, remaining: 2500 }), 80);
+  assert.equal(
+    dailyRevealCap({ today: "2027-01-05", peopleFirst: true, remaining: 2500 }),
+    weekdayRevealCap({ today: "2027-01-05", remaining: 2500 }),
+  );
 });
 
 test("a reveal is requested only after the buyer judge passes, and the headcount rule can still stop it", async () => {
@@ -486,6 +495,9 @@ test("segment tags use the code default when the brief key has no order, and the
   assert.equal(heldFile.companies[0]?.segmentTags?.country, "Canada");
   assert.equal(heldFile.companies[0]?.hunterScore, 48);
   assert.equal(heldFile.companies[0]?.apolloSearchPersonId, "person-1");
+  assert.equal(heldFile.companies[0]?.source, "hunter");
+  assert.equal(heldFile.companies[0]?.capturedOn, "2026-12-09");
+  assert.equal(heldFile.companies[0]?.filedOn, "2026-12-09");
 
   const mappedFile = fileHunterCards([], [hunterCard()], {
     today: "2026-12-09",
@@ -515,4 +527,60 @@ test("a held reveal keeps the reveal date and does not request a phone", () => {
   assert.equal(first.revealOn, "2026-12-09");
   const open = applyApolloContact(deskCompany({ review: "unreviewed", email: "", emailSource: "" }), person, "2026-12-09");
   assert.equal(open.revealOn, undefined);
+});
+
+function shiftDate(date: string, days: number) {
+  const [year, month, day] = date.split("-").map(Number);
+  const next = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 1));
+  next.setUTCDate(next.getUTCDate() + days);
+  return next.toISOString().slice(0, 10);
+}
+
+function dateWithWeekdaysLeft(target: number) {
+  let cursor = "2026-01-01";
+  for (let step = 0; step < 900; step += 1) {
+    if (isEdmontonWeekday(cursor) && weekdaysLeftInCycle(cursor) === target) return cursor;
+    cursor = shiftDate(cursor, 1);
+  }
+  return "";
+}
+
+test("after 19 Dec the weekday cap is 0 on a weekend and min(125, floor(remaining / weekdays left)) on a weekday", () => {
+  assert.equal(HUNTER_WEEKDAY_CAP_CEILING_DEFAULT, 125);
+  assert.equal(hunterWeekdayCapCeiling(), 125);
+  assert.equal(isEdmontonWeekday("2026-12-20"), false);
+  assert.equal(withinWorkingHours(new Date("2026-12-20T19:00:00.000Z")), true);
+  assert.equal(dailyRevealCap({ today: "2026-12-20", peopleFirst: true, remaining: 2500 }), 0);
+  assert.equal(dailyRevealCap({ today: "2026-12-20", peopleFirst: false, remaining: 2500 }), 0);
+
+  const twenty = dateWithWeekdaysLeft(20);
+  assert.ok(twenty);
+  assert.equal(weekdayRevealCap({ today: twenty, remaining: 2500, ceiling: 125 }), 125);
+  assert.equal(dailyRevealCap({ today: twenty, peopleFirst: true, remaining: 2500, pushEnd: shiftDate(twenty, -1) }), 125);
+
+  const twentyTwo = dateWithWeekdaysLeft(22);
+  assert.ok(twentyTwo);
+  assert.equal(weekdayRevealCap({ today: twentyTwo, remaining: 2500, ceiling: 125 }), Math.min(125, Math.floor(2500 / 22)));
+  let remaining = 2500;
+  let total = 0;
+  let cursor = twentyTwo;
+  const resetOn = cycleBounds(twentyTwo).resetOn;
+  while (cursor < resetOn) {
+    const cap = weekdayRevealCap({ today: cursor, remaining, ceiling: 125 });
+    total += cap;
+    remaining -= cap;
+    cursor = shiftDate(cursor, 1);
+  }
+  assert.ok(total <= 2500);
+  assert.ok(total > 0);
+  assert.equal(remaining, 2500 - total);
+
+  const roomy = dateWithWeekdaysLeft(10);
+  assert.equal(weekdayRevealCap({ today: roomy, remaining: 2500, ceiling: 125 }), 125);
+  assert.equal(weekdayRevealCap({ today: roomy, remaining: 2500, ceiling: 125, lowerCaps: [40] }), 40);
+  assert.equal(weekdayRevealCap({ today: roomy, remaining: 2500, ceiling: 125, lowerCaps: [400] }), 125);
+  assert.equal(weekdayRevealCap({ today: roomy, remaining: 2500, ceiling: 125, lowerCaps: [0] }), 0);
+  assert.equal(cycleHardStop(2500) ? 0 : weekdayRevealCap({ today: roomy, remaining: 2500, ceiling: 125 }), 0);
+  assert.equal(weekdayRevealCap({ today: roomy, remaining: 0, ceiling: 125 }), 0);
+  assert.equal(dailyRevealCap({ today: "2026-12-21", peopleFirst: false, remaining: 2500 }), weekdayRevealCap({ today: "2026-12-21", remaining: 2500 }));
 });

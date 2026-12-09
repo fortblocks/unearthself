@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { handleArcherFacts } from "@/lib/archer-facts";
+import { handleArcherFeed } from "@/lib/hunter-feed-run";
 
 /**
  * Archer writes one fact pack.
@@ -29,11 +30,14 @@ import { handleArcherFacts } from "@/lib/archer-facts";
  * { "cardId", "noFact": true, "reason", "checkedOn" } marks researched-no-fact and calls noHookLetter.
  * A dated signal with note, sourceUrl, and date is the other sourced fact.
  * A facts snippet is stored and does not by itself make the card eligible.
+ * GET uses the same Bearer token and feeds the next run from the held backlog.
+ * It returns at most the per-run size, and at most the nightly size across both runs.
  */
 export const Route = createFileRoute("/api/hunter/archer")({
   server: {
     handlers: {
       POST: async ({ request }) => handleArcherFacts(request),
+      GET: async ({ request }) => handleArcherFeed(request),
     },
   },
 });

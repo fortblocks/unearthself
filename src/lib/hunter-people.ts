@@ -11,6 +11,7 @@ import {
   HUNTER_CYCLE_RESET_DAY_DEFAULT,
   HUNTER_DAILY_REVEAL_CAP_DEFAULT,
   HUNTER_REVEAL_CAP_CEILING_DEFAULT,
+  HUNTER_WEEKDAY_CAP_CEILING_DEFAULT,
   HUNTER_SEGMENT_BOOST_POINTS,
   HUNTER_SEGMENT_BOOSTERS,
   HUNTER_SEGMENT_ORDER,
@@ -33,7 +34,7 @@ export function apolloCycleCreditKey(cycleId: string) {
 /**
  * Credits already used in a cycle before the cycle counter existed.
  * Added when used and remaining are computed. Not written to KV.
- * 2026-11-19 is Hunter's 8 Dec figure: about 1,910 left of 2,500. Confirm before merge.
+ * 2026-11-19 is 590. That 590 is Chris's estimate pending his exact figure.
  * The per-day credit keys cannot supply this. Their writer landed on 20 Nov, and the
  * November month key still includes 1–18 Nov from the previous cycle.
  */
@@ -105,10 +106,78 @@ export function pushWindowOpen(today: string, pushEnd = HUNTER_CYCLE_PUSH_END_DE
   return /^\d{4}-\d{2}-\d{2}$/.test(today) && today < pushEnd;
 }
 
+function utcDay(year: number, monthIndex: number, day: number) {
+  return new Date(Date.UTC(year, monthIndex, day));
+}
+
+function addUtcDays(date: string, days: number) {
+  const year = Number(date.slice(0, 4));
+  const monthIndex = Number(date.slice(5, 7)) - 1;
+  const day = Number(date.slice(8, 10));
+  const next = utcDay(year, monthIndex, day);
+  next.setUTCDate(next.getUTCDate() + days);
+  return next.toISOString().slice(0, 10);
+}
+
+/** Monday to Friday of the calendar date. The date is already an America/Edmonton day. */
+export function isEdmontonWeekday(date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const weekday = utcDay(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10))).getUTCDay();
+  return weekday >= 1 && weekday <= 5;
+}
+
+/**
+ * Weekdays from today through the day before the next reset.
+ * Today counts only when today is a weekday.
+ */
+export function weekdaysLeftInCycle(today: string, resetDay = HUNTER_CYCLE_RESET_DAY_DEFAULT) {
+  const resetOn = cycleBounds(today, resetDay).resetOn;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || today >= resetOn) return 0;
+  let count = 0;
+  let cursor = today;
+  while (cursor < resetOn) {
+    if (isEdmontonWeekday(cursor)) count += 1;
+    cursor = addUtcDays(cursor, 1);
+  }
+  return count;
+}
+
+/** True on the day after the push end, and every day after that. */
+export function postPushStarted(today: string, pushEnd = HUNTER_CYCLE_PUSH_END_DEFAULT) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(today) && today > pushEnd;
+}
+
+/**
+ * Weekday reveal cap after the push.
+ * Working hours do not skip Saturday or Sunday, so the cap itself is 0 on a weekend.
+ * A weekday is min(ceiling, floor(credits left / weekdays left, today included), credits left).
+ * lowerCaps can only reduce that. They cannot raise it.
+ */
+export function weekdayRevealCap(input: {
+  today: string;
+  remaining: number;
+  resetDay?: number;
+  ceiling?: number;
+  lowerCaps?: number[];
+}) {
+  const remaining = Math.max(0, Math.floor(input.remaining));
+  if (!isEdmontonWeekday(input.today)) return 0;
+  const weekdays = weekdaysLeftInCycle(input.today, input.resetDay ?? HUNTER_CYCLE_RESET_DAY_DEFAULT);
+  if (weekdays < 1 || remaining < 1) return 0;
+  const ceiling = input.ceiling ?? HUNTER_WEEKDAY_CAP_CEILING_DEFAULT;
+  let cap = Math.min(ceiling, Math.floor(remaining / weekdays), remaining);
+  for (const lower of input.lowerCaps ?? []) {
+    if (!Number.isFinite(lower)) continue;
+    cap = Math.min(cap, Math.max(0, Math.floor(lower)));
+  }
+  return Math.max(0, cap);
+}
+
 /**
  * Reveals allowed today.
- * People-first search, before the push end: floor(remaining / days left), ceiling 190, never above the balance.
- * From the push end, and on the company search, the steady cap. Still never above the balance.
+ * Before the push end, people-first search uses floor(remaining / days left), ceiling 190, never above the balance.
+ * On the push-end date, and on the company search during the push, the steady cap.
+ * After the push end, the weekday cap. The steady default of 80 is not applied there.
  */
 export function dailyRevealCap(input: {
   today: string;
@@ -116,20 +185,66 @@ export function dailyRevealCap(input: {
   remaining: number;
   steady?: number;
   ceiling?: number;
+  weekdayCeiling?: number;
   pushEnd?: string;
   resetDay?: number;
+  lowerCaps?: number[];
 }) {
   const steady = input.steady ?? HUNTER_DAILY_REVEAL_CAP_DEFAULT;
   const ceiling = input.ceiling ?? HUNTER_REVEAL_CAP_CEILING_DEFAULT;
   const remaining = Math.max(0, Math.floor(input.remaining));
   const pushEnd = input.pushEnd ?? HUNTER_CYCLE_PUSH_END_DEFAULT;
+  const resetDay = input.resetDay ?? HUNTER_CYCLE_RESET_DAY_DEFAULT;
+  if (postPushStarted(input.today, pushEnd)) {
+    return weekdayRevealCap({
+      today: input.today,
+      remaining,
+      resetDay,
+      ceiling: input.weekdayCeiling ?? HUNTER_WEEKDAY_CAP_CEILING_DEFAULT,
+      lowerCaps: input.lowerCaps,
+    });
+  }
   if (!input.peopleFirst || !pushWindowOpen(input.today, pushEnd)) {
     return Math.min(steady, remaining);
   }
-  const daysLeft = cycleBounds(input.today, input.resetDay ?? HUNTER_CYCLE_RESET_DAY_DEFAULT).daysLeft;
+  const daysLeft = cycleBounds(input.today, resetDay).daysLeft;
   if (daysLeft < 1) return Math.min(steady, remaining);
   const paced = Math.floor(remaining / daysLeft);
   return Math.max(0, Math.min(ceiling, paced, remaining));
+}
+
+/** Today's cap, including the hard stop, and the weekdays left in the cycle. */
+export function revealCapSnapshot(input: {
+  today: string;
+  peopleFirst: boolean;
+  used: number;
+  allowance?: number;
+  steady?: number;
+  ceiling?: number;
+  weekdayCeiling?: number;
+  pushEnd?: string;
+  resetDay?: number;
+  lowerCaps?: number[];
+}) {
+  const allowance = input.allowance ?? HUNTER_CYCLE_ALLOWANCE_DEFAULT;
+  const resetDay = input.resetDay ?? HUNTER_CYCLE_RESET_DAY_DEFAULT;
+  const used = Number.isFinite(input.used) ? Math.floor(input.used) : 0;
+  const remaining = Math.max(0, allowance - used);
+  const paced = dailyRevealCap({
+    today: input.today,
+    peopleFirst: input.peopleFirst,
+    remaining,
+    steady: input.steady,
+    ceiling: input.ceiling,
+    weekdayCeiling: input.weekdayCeiling,
+    pushEnd: input.pushEnd,
+    resetDay,
+    lowerCaps: input.lowerCaps,
+  });
+  return {
+    cap: cycleHardStop(used, allowance) ? 0 : paced,
+    weekdaysLeft: weekdaysLeftInCycle(input.today, resetDay),
+  };
 }
 
 export function projectionOverAllowance(used: number, dailyCap: number, daysLeft: number, allowance: number) {

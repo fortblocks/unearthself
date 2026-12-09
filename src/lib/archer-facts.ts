@@ -49,6 +49,7 @@
  */
 
 import { approvableLetter, handoffEligibleCard } from "./coco-predraft.ts";
+import { releaseResearchedCard } from "./hunter-feed.ts";
 import { isSourcedFact } from "./coco-letter.ts";
 import {
   clearNeedsResearch,
@@ -404,7 +405,7 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
     if (!hook && signals.length === 0 && facts.length === 0) {
       return finish(200, { ok: true, cardId, sourced: isSourcedFact(company), coco: "ineligible" });
     }
-    const next = applyArcherFactPack(company, { hook, signals, facts });
+    const next = releaseResearchedCard(applyArcherFactPack(company, { hook, signals, facts }), edmontonToday());
     await saveBook({ ...loaded.book, companies: loaded.book.companies.map((item) => (item.id === cardId ? next : item)) });
     const sourced = isSourcedFact(next);
     if (!sourced || !approvableLetter(next)) {

@@ -152,7 +152,7 @@ export function isContactReady(company: {
 }
 
 function countsTowardDailyFile(company: Company) {
-  return !isTestCard(company) && !countryHoldReason(company) && company.review !== "held";
+  return !isTestCard(company) && !countryHoldReason(company) && company.review !== "held" && company.review !== "research";
 }
 
 /** Rows filed today that meet the contact-ready bar. A company row with no named person is left out. A staff test card, a card held for country, and a push-held card do not count toward the daily cap. */
