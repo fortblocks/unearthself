@@ -69,8 +69,14 @@ function hunterPending(company: Company, finding: LeadConsent, nowIso: string): 
     narrows: false,
     country: finding.country,
   };
-  if (finding.country === "United States") return { ...shared, state: finding.state };
-  return { ...shared, emailSource: finding.country === "Canada" ? canadaEmailSource(finding) : "" };
+  const apolloId = finding.apolloId || finding.source || "";
+  const pulledOn = finding.pulledOn || "";
+  const source = {
+    ...(apolloId ? { apolloId } : {}),
+    ...(pulledOn ? { pulledOn } : {}),
+  };
+  if (finding.country === "United States") return { ...shared, ...source, state: finding.state };
+  return { ...shared, ...source, emailSource: finding.country === "Canada" ? canadaEmailSource(finding) : "" };
 }
 
 /** An open Hunter conflict filed before the pending row existed still has to match the dedupe. */
@@ -93,6 +99,12 @@ function openHunterFindings(company: Company): ConsentPendingReview[] {
       ...(country ? { country } : {}),
       ...(facts?.state ? { state: facts.state } : {}),
       ...(facts?.emailSource ? { emailSource: facts.emailSource } : {}),
+      ...(company.apolloOrgId || company.apolloPersonId
+        ? { apolloId: company.apolloOrgId || company.apolloPersonId }
+        : {}),
+      ...((company.apolloPulledOn || company.contactRetrievedOn)
+        ? { pulledOn: company.apolloPulledOn || company.contactRetrievedOn }
+        : {}),
     });
     ids.add(conflict.findingId);
   }
@@ -137,7 +149,12 @@ function logConflict(company: Company, finding: LeadConsent, nowIso: string): Co
   return company;
 }
 
-function protectedOwner(owner: string) {
+/**
+ * A person, Archer, or a legacy record with no writer.
+ * An empty owner on a record that was never stamped is still that record. A missing record is not.
+ */
+function protectedOwner(consent: LeadConsent | undefined, owner: string) {
+  if (consent && !consent.writer?.trim()) return true;
   return owner !== "" && owner !== HUNTER_CONSENT_WRITER;
 }
 
@@ -166,10 +183,20 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
   const current = next.consent?.country === "United States" ? canonicalUsState(next.consent.state) : "";
   const owner = consentFieldOwner(next.consent, "state");
   if (current === state) return next;
-  if (protectedOwner(owner)) {
+  if (protectedOwner(next.consent, owner)) {
     const base: UnitedStatesConsent =
       next.consent?.country === "United States" ? { ...next.consent, state } : { country: "United States", state };
-    return logConflict(next, { ...base, state, source: company.apolloOrgId, apolloId: company.apolloOrgId }, nowIso);
+    return logConflict(
+      next,
+      {
+        ...base,
+        state,
+        source: company.apolloOrgId,
+        apolloId: company.apolloOrgId,
+        ...(company.apolloPulledOn ? { pulledOn: company.apolloPulledOn } : {}),
+      },
+      nowIso,
+    );
   }
   const pulledOn = company.apolloPulledOn || "";
   const proof = hunterEvidence(company.apolloOrgId, pulledOn);
@@ -197,17 +224,25 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
   const flagged = withFlag(company, APOLLO_ONLY_FLAG);
   const current = flagged.consent?.country === "Canada" ? canadaEmailSource(flagged.consent) : "";
   const owner = consentFieldOwner(flagged.consent, "emailSource");
+  const personId = company.apolloPersonId ?? "";
+  const pulledOn = company.contactRetrievedOn || company.apolloPulledOn || "";
   if (current === APOLLO_EMAIL_SOURCE) return flagged;
-  if (protectedOwner(owner)) {
+  if (protectedOwner(flagged.consent, owner)) {
     const finding: LeadConsent =
       flagged.consent?.country === "Canada"
         ? { ...flagged.consent, emailSource: APOLLO_EMAIL_SOURCE }
         : { country: "Canada", emailSource: APOLLO_EMAIL_SOURCE };
-    return logConflict(flagged, finding, nowIso);
+    return logConflict(
+      flagged,
+      {
+        ...finding,
+        ...(personId ? { source: personId, apolloId: personId } : {}),
+        ...(pulledOn ? { pulledOn } : {}),
+      },
+      nowIso,
+    );
   }
-  const personId = company.apolloPersonId ?? "";
   if (!personId) return flagged;
-  const pulledOn = company.contactRetrievedOn || company.apolloPulledOn || "";
   const proof = hunterEvidence(personId, pulledOn);
   if (!proof) return flagged;
   const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
@@ -250,21 +285,48 @@ export function applyHunterConsent(company: Company, nowIso = consentNowIso()): 
   return applyHunterApolloEmail(applyHunterOrgState(company, nowIso), nowIso);
 }
 
+export type HunterConsentCommit = { companies: Company[] | null; skippedStamps: number };
+
+function skippedStampLog(cardIds: readonly string[], reason: string) {
+  console.error(JSON.stringify({ consent: "hunter-stamp-skipped", skipped: cardIds.length, cardIds, reason }));
+}
+
+/** One fence write, then one more while the same lock is still held. */
+async function writeConsentBook(
+  redis: { eval: (script: string, keys: string[], args: string[]) => Promise<unknown> },
+  token: string,
+  book: unknown,
+) {
+  const payload = JSON.stringify(book);
+  const keys = [LEADS_LOCK_KEY, LEADS_KEY];
+  const first = await redis.eval(CONSENT_FENCE_SCRIPT, keys, [token, payload]);
+  if (Number(first) === 1) return true;
+  const second = await redis.eval(CONSENT_FENCE_SCRIPT, keys, [token, payload]);
+  return Number(second) === 1;
+}
+
 /**
  * Writes Hunter consent for cards this run already stamped in memory.
  * The book merge keeps whatever consent is already stored. This is the stamp that may add Hunter's fields.
  * Cards that were not part of the run are not visited.
+ * A failed fence write is tried once more under the lock, then logged. It is not dropped quietly.
  */
-export async function commitHunterConsent(ids: readonly string[]): Promise<Company[] | null> {
-  if (ids.length === 0) return null;
+export async function commitHunterConsent(ids: readonly string[]): Promise<HunterConsentCommit> {
+  if (ids.length === 0) return { companies: null, skippedStamps: 0 };
   const redis = await getRedisClient();
-  if (!redis || typeof redis.eval !== "function") return null;
+  if (!redis || typeof redis.eval !== "function") {
+    skippedStampLog(ids, "redis");
+    return { companies: null, skippedStamps: ids.length };
+  }
   const wanted = new Set(ids);
   const token = crypto.randomUUID();
-  if (!(await acquireBookLock(redis, token))) return null;
+  if (!(await acquireBookLock(redis, token))) {
+    skippedStampLog(ids, "lock");
+    return { companies: null, skippedStamps: ids.length };
+  }
   try {
     const current = parseBook(await redis.get<unknown>(LEADS_KEY));
-    let changed = false;
+    const skippedIds: string[] = [];
     const companies = current.companies.map((company) => {
       if (!wanted.has(company.id)) return company;
       const next = applyHunterConsent(company);
@@ -275,13 +337,16 @@ export async function commitHunterConsent(ids: readonly string[]): Promise<Compa
         JSON.stringify(next.consentConfirmations ?? null) === JSON.stringify(company.consentConfirmations ?? null);
       const sameFlags = JSON.stringify(next.cardFlags ?? null) === JSON.stringify(company.cardFlags ?? null);
       if (sameConsent && sameConflicts && samePending && sameConfirmations && sameFlags) return company;
-      changed = true;
+      skippedIds.push(company.id);
       return next;
     });
-    if (!changed) return current.companies;
-    const wrote = await redis.eval(CONSENT_FENCE_SCRIPT, [LEADS_LOCK_KEY, LEADS_KEY], [token, JSON.stringify({ ...current, companies })]);
-    if (Number(wrote) !== 1) return null;
-    return parseBook(await redis.get<unknown>(LEADS_KEY)).companies;
+    if (skippedIds.length === 0) return { companies: current.companies, skippedStamps: 0 };
+    const wrote = await writeConsentBook(redis, token, { ...current, companies });
+    if (!wrote) {
+      skippedStampLog(skippedIds, "write");
+      return { companies: null, skippedStamps: skippedIds.length };
+    }
+    return { companies: parseBook(await redis.get<unknown>(LEADS_KEY)).companies, skippedStamps: 0 };
   } finally {
     try {
       await releaseBookLock(redis, token);

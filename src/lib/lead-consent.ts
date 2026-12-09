@@ -59,9 +59,10 @@ export function formatConsentPulledDate(value: string): string {
   return `${day} ${month} ${match[1]}`;
 }
 
-/** Visible US line. The state is the full name. The date is the human form. The org id stays on the line. */
+/** Visible US line. The state is the full name. Blank org id or date is left off the line. */
 export function hunterApolloStateLine(state: string, orgId: string, pulledOn: string): string {
-  return `Company state per Apollo: ${state} (${orgId}, ${formatConsentPulledDate(pulledOn)})`;
+  const detail = [orgId.trim(), formatConsentPulledDate(pulledOn)].filter(Boolean).join(", ");
+  return detail ? `Company state per Apollo: ${state} (${detail})` : `Company state per Apollo: ${state}`;
 }
 
 const US_STATE_NAMES = [
