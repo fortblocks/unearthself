@@ -1235,7 +1235,7 @@ test("id allocation and settle do not touch outreach send or email code", () => 
   const allocator = withoutComments(sourceBetween(hunter, "export function nextCompanyId", "function mergeSignals"));
   const filing = withoutComments(sourceBetween(hunter, "export function fileHunterCards", "export function domainsForPrompt"));
   const settle = withoutComments(sourceBetween(campaign, "export function rejectedDomainsForFiling", "export function takeQueued"));
-  const caller = sourceBetween(hunter, "const inMemoryDomains", "companies = await persistCompanies");
+  const caller = sourceBetween(hunter, "const inMemoryDomains", "filedPersisted = await persistCompanies");
   const touched = [allocator, filing, settle, caller].join("\n");
   assert.match(allocator, /BigInt/);
   assert.equal(allocator.includes("Number("), false);
@@ -1252,7 +1252,7 @@ test("id allocation and settle do not read env or change Apollo plan, segment, o
   const vite = readFileSync(new URL("../../vite.config.ts", import.meta.url), "utf8");
   const allocator = withoutComments(sourceBetween(hunter, "export function nextCompanyId", "function mergeSignals"));
   const settle = withoutComments(sourceBetween(campaign, "export function rejectedDomainsForFiling", "export function takeQueued"));
-  const caller = sourceBetween(hunter, "const inMemoryDomains", "companies = await persistCompanies");
+  const caller = sourceBetween(hunter, "const inMemoryDomains", "filedPersisted = await persistCompanies");
   const touched = [allocator, settle, caller].join("\n");
   for (const token of ["process.env", "searchApollo", "apolloApiKey", "buyerTitlesAtCompany", "CAMPAIGN_SEGMENTS", "cron"]) {
     assert.equal(touched.includes(token), false, token);
