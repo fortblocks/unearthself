@@ -1543,6 +1543,8 @@ function consentTouch(company: Company | undefined) {
   return JSON.stringify({
     consent: company?.consent ?? null,
     conflicts: company?.consentConflicts ?? null,
+    pending: company?.consentPendingReview ?? null,
+    confirmations: company?.consentConfirmations ?? null,
   });
 }
 
@@ -1568,15 +1570,16 @@ export async function persistCompanies(start: Company[], hunter: Company[]) {
   const known = new Set(prior.keys());
   const prepared = hunter.map((company) => (known.has(company.id) ? company : withoutNewHunterConsent(company)));
   const merged = mergeHunterCompanies(start, prepared, fresh.book.companies);
-  if (fresh.storage !== "redis") return merged;
+  if (fresh.storage !== "redis") return Object.assign([...merged], { consentStampsSkipped: 0 });
   const before = new Set(fresh.book.companies.map((company) => company.id));
   const filed = merged
     .filter((company) => !before.has(company.id))
     .map((company) => ({ id: company.id, domain: company.domain }));
   const saved = await saveBook({ ...fresh.book, companies: merged }, { filed });
-  if (touched.length === 0) return saved.book.companies;
+  if (touched.length === 0) return Object.assign([...saved.book.companies], { consentStampsSkipped: 0 });
   const committed = await commitHunterConsent(touched);
-  return committed ?? saved.book.companies;
+  const rows = committed.companies ?? saved.book.companies;
+  return Object.assign([...rows], { consentStampsSkipped: committed.skippedStamps });
 }
 
 async function keepRunFlags(state: HunterState) {
@@ -2233,7 +2236,16 @@ export async function runHunterBatch(
   },
 ): Promise<
   | { ok: true; skipped: "paused" | "cards" | "busy" | "killed" | "hours"; callsToday: number; filedToday: number }
-  | { ok: true; filed: number; contactReady: number; updated: number; callsToday: number; filedToday: number; slot: string }
+  | {
+      ok: true;
+      filed: number;
+      contactReady: number;
+      updated: number;
+      callsToday: number;
+      filedToday: number;
+      slot: string;
+      consentStampsSkipped: number;
+    }
   | { ok: false; error: string }
 > {
   const redis = (await getRedisClient()) as HunterRedis | null;
@@ -2351,6 +2363,7 @@ export async function runHunterBatch(
     if (!state.reviewEpoch) state = { ...state, reviewEpoch: today };
     const expired = applyReviewExpiry(loaded.book.companies, today, hunterReviewDays(), state.reviewEpoch);
     let companies = expired.companies;
+    let consentStampsSkipped = 0;
     const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
     const startedAt = now.toISOString();
     const funnel = emptyFunnel();
@@ -2645,7 +2658,9 @@ export async function runHunterBatch(
       state = { ...state, cursor, filedOn: today, filedToday: counts.filedToday + gain, lockedUntil: 0 };
       const inMemoryDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
       const rejectedDomains = rejectedDomainsForFiling(pendingFile, inMemoryDomains, new Set(filed.collisionDomains));
-      companies = await persistCompanies(loaded.book.companies, companies);
+      const filedPersisted = await persistCompanies(loaded.book.companies, companies);
+      consentStampsSkipped += filedPersisted.consentStampsSkipped ?? 0;
+      companies = filedPersisted;
       const storedDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
       for (const row of pendingFile) {
         if (row.domain && !storedDomains.has(row.domain)) known.delete(row.domain);
@@ -2685,7 +2700,9 @@ export async function runHunterBatch(
     }
     actualDollars += apollo.buyerDollars;
     const contactReady = countContactReadyGain(loaded.book.companies, companies);
-    companies = await persistCompanies(loaded.book.companies, companies);
+    const settledPersisted = await persistCompanies(loaded.book.companies, companies);
+    consentStampsSkipped += settledPersisted.consentStampsSkipped ?? 0;
+    companies = settledPersisted;
     const cards = companies
       .filter((company) => filedThisRun.has(company.id))
       .map((company) => ({ id: company.id, domain: company.domain }));
@@ -2727,6 +2744,7 @@ export async function runHunterBatch(
       `Contact-ready cards today ${settled.filedToday} of ${HUNTER_CARD_CEILING}.`,
       held.length ? `Held unverified: ${held.slice(0, 8).join(", ")}.` : "",
       apolloLogNote(apollo.failures, apollo.note),
+      consentStampsSkipped > 0 ? `Hunter consent stamps skipped: ${consentStampsSkipped}.` : "",
       lastError,
     ]
       .filter(Boolean)
@@ -2822,6 +2840,7 @@ export async function runHunterBatch(
       callsToday: settled.callsToday,
       filedToday: settled.filedToday,
       slot: slotLabel,
+      consentStampsSkipped,
     };
   } catch (error) {
     const message = publicFailure(error);

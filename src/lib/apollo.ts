@@ -304,17 +304,25 @@ export function organizationDetail(row: Record<string, unknown> | null) {
 
 /**
  * State and country on Apollo's organization object.
- * A nested organization is the only source. A row with no nested organization is the organization itself.
- * The person row, a location object, a raw address, and the company site are not used.
+ * A nested organization is the only source.
+ * A flat person row uses organization_state and organization_country, not the person's own state.
+ * A row with neither a nested organization nor those fields is the organization itself.
+ * A location object, a raw address, and the company site are not used.
  */
 export function apolloOrganizationConsentLocation(row: Record<string, unknown> | null): { state: string; country: string } {
   if (!row) return { state: "", country: "" };
   const nested = asRecord(row.organization);
-  const source = nested ?? row;
-  return {
-    state: firstText(source.state, source.organization_state),
-    country: firstText(source.country, source.organization_country),
-  };
+  if (nested) {
+    return {
+      state: firstText(nested.state, nested.organization_state),
+      country: firstText(nested.country, nested.organization_country),
+    };
+  }
+  // A flat person row carries the organization fields beside the person's own state.
+  const orgState = firstText(row.organization_state);
+  const orgCountry = firstText(row.organization_country);
+  if (orgState || orgCountry) return { state: orgState, country: orgCountry };
+  return { state: firstText(row.state), country: firstText(row.country) };
 }
 
 function factsFromOrganization(org: Record<string, unknown> | null): { industry: string; headcount: string; employeeRange: string } {

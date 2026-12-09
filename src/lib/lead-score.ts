@@ -169,6 +169,10 @@ export type ConsentPendingReview = {
   noUnsolicitedStatement?: ConsentYesNo;
   roleFit?: string;
   state?: string;
+  /** Apollo organization or person id, for a Hunter conflict's source line. */
+  apolloId?: string;
+  /** ISO calendar date Apollo was pulled, for a Hunter conflict's source line. */
+  pulledOn?: string;
 };
 
 export type Company = {

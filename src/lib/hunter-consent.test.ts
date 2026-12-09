@@ -18,6 +18,7 @@ import { LeadCardActions, emptyCoco } from "./lead-card-view.ts";
 import {
   APOLLO_STATE_UNKNOWN,
   HUNTER_BOT_LINE,
+  CONSENT_LEGACY_UNSTAMPED,
   consentDesk,
   consentFieldOwner,
   consentSendRefusal,
@@ -40,9 +41,10 @@ afterEach(() => {
   useConsentClockForTests(null);
 });
 
-function memoryRedis() {
+function memoryRedis(fenceFails = 0) {
   const values = new Map<string, unknown>();
   const lock = redisLockStore(values);
+  let fencesLeft = fenceFails;
   return {
     async get<T>(key: string): Promise<T | null> {
       if (!lock.unexpired(key)) return null;
@@ -71,6 +73,10 @@ function memoryRedis() {
       return 1;
     },
     async eval(script: string, keys: string[] = [], args: string[] = []) {
+      if (script.includes("consent-fence") && fencesLeft > 0) {
+        fencesLeft -= 1;
+        return 0;
+      }
       return evalBookScript(script, keys, args, lock);
     },
     async hgetall() {
@@ -422,7 +428,21 @@ test("a Hunter re-run does not overwrite a person or Archer, and a different val
   const panel = renderToStaticMarkup(createElement(ConsentConflictPanel, { company: again, onResolved: () => undefined }));
   assert.equal(panel.includes("Send blocked"), true);
   assert.equal(panel.includes("The Archer finding is not on this card."), false);
-  assert.equal(panel.includes("hunter"), true);
+  assert.equal(panel.includes("Apollo company data (Hunter, bot)"), true);
+  assert.equal(
+    panel.includes(
+      "Sending is blocked because the human record and the Apollo company data disagree. Compare the rows, choose a resolution, and enter a reason.",
+    ),
+    true,
+  );
+  assert.equal(panel.includes("Apollo source"), true);
+  assert.equal(panel.includes("org-tx, 4 Dec 2026"), true);
+  assert.equal(panel.includes("Hunter (bot)"), true);
+  assert.equal(panel.includes("Archer finding"), false);
+  assert.equal(panel.includes("Quote"), false);
+  assert.equal(panel.includes("Source URL"), false);
+  assert.equal(panel.includes("https://range.example"), false);
+  assert.equal(panel.includes(">hunter<"), false);
   assert.equal(again.consentConflicts?.[0]?.id, open?.id);
   assert.equal(again.consentPendingReview?.length, 1);
   const other = applyHunterOrgState({ ...differed, apolloState: "NY" });
@@ -446,6 +466,75 @@ test("a Hunter re-run does not overwrite a person or Archer, and a different val
   const rerun = applyHunterOrgState(hunter);
   assert.equal(rerun.consent?.recordedAt, hunter.consent?.recordedAt);
   assert.equal(rerun.consentConflicts, undefined);
+});
+
+test("a legacy unstamped US state stays when Apollo differs, and the staff re-check stays", async () => {
+  useConsentClockForTests(() => NOW);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis);
+  const legacy = company({
+    id: "C-legacy-us",
+    domain: "legacy-us.example",
+    consent: { country: "United States", state: "Texas" },
+  });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [legacy] });
+  const challenged = applyHunterOrgState({
+    ...legacy,
+    apolloOrgId: ORG,
+    apolloState: "CA",
+    apolloCountry: "United States",
+    apolloPulledOn: PULLED,
+  });
+  const after = await persistCompanies([legacy], [challenged]);
+  const saved = after.find((item) => item.id === legacy.id);
+  assert.equal(saved?.consent?.country === "United States" && saved.consent.state, "Texas");
+  assert.equal(saved?.consent?.writer, undefined);
+  assert.equal(saved?.consent?.recordedAt, undefined);
+  assert.equal(saved?.consent?.history, undefined);
+  assert.equal(saved?.consentConflicts?.length, 1);
+  assert.deepEqual(saved?.consentConflicts?.[0]?.fields, ["state"]);
+  assert.equal(saved?.consentConflicts?.[0]?.finding?.state, "California");
+  assert.equal(consentSendRefusal(saved ?? legacy), CONSENT_LEGACY_UNSTAMPED);
+  const again = applyHunterOrgState(saved ?? challenged);
+  assert.equal(again.consentConflicts?.length, 1);
+  assert.equal(again.consent?.country === "United States" && again.consent.state, "Texas");
+  assert.equal(consentSendRefusal(again), CONSENT_LEGACY_UNSTAMPED);
+});
+
+test("a legacy unstamped Canadian email source stays when Apollo is present, and the staff re-check stays", async () => {
+  useConsentClockForTests(() => NOW);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis);
+  const url = "https://acme.example/team";
+  const legacy = company({
+    id: "C-legacy-ca",
+    domain: "acme.example",
+    city: "Calgary",
+    place: "Calgary, Alberta, Canada",
+    email: "jordan@acme.example",
+    emailSource: "Apollo",
+    consent: {
+      country: "Canada",
+      emailSource: url,
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+    },
+  });
+  assert.equal(consentSendRefusal(legacy), CONSENT_LEGACY_UNSTAMPED);
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [legacy] });
+  const challenged = applyHunterApolloEmail(legacy);
+  const after = await persistCompanies([legacy], [challenged]);
+  const saved = after.find((item) => item.id === legacy.id);
+  assert.equal(saved?.consent?.country === "Canada" && saved.consent.emailSource, url);
+  assert.equal(saved?.consent?.writer, undefined);
+  assert.equal(saved?.consent?.recordedAt, undefined);
+  assert.equal(saved?.consent?.history, undefined);
+  assert.equal(saved?.consentConflicts?.length, 1);
+  assert.deepEqual(saved?.consentConflicts?.[0]?.fields, ["basis", "emailSource", "addressPublished"]);
+  assert.equal(saved?.consentConflicts?.[0]?.human?.emailSource, url);
+  assert.equal(saved?.consentConflicts?.[0]?.finding?.emailSource, "Apollo");
+  assert.equal(consentSendRefusal(saved ?? legacy), CONSENT_LEGACY_UNSTAMPED);
 });
 
 test("a cleared mailbox appends a hunter history event and keeps the earlier entry", () => {
@@ -567,5 +656,173 @@ test("persist stores a new Hunter stamp and leaves a stored staff record in plac
   assert.equal(kept?.consent?.country === "United States" && kept.consent.state, "Colorado");
   assert.deepEqual(kept?.consentConflicts?.[0]?.fields, ["state"]);
   const quiet = await commitHunterConsent([staff.id]);
-  assert.equal(quiet?.find((item) => item.id === "C-300")?.consentConflicts?.length, 1);
+  assert.equal(quiet.companies?.find((item) => item.id === "C-300")?.consentConflicts?.length, 1);
+  assert.equal(quiet.skippedStamps, 0);
+});
+
+test("a flat person row files the organization state, not the person's state", () => {
+  const flat = apolloOrganizationConsentLocation({
+    id: "person-flat",
+    name: "Ada North",
+    email: "ada@range.example",
+    state: "CA",
+    country: "Canada",
+    organization_state: "TX",
+    organization_country: "United States",
+  });
+  assert.deepEqual(flat, { state: "TX", country: "United States" });
+  const org = readApolloOrganization({
+    id: "org-flat-person",
+    name: "Range Co",
+    primary_domain: "range.example",
+    state: "CA",
+    country: "Canada",
+    organization_state: "TX",
+    organization_country: "United States",
+  });
+  assert.equal(org?.state, "TX");
+  assert.equal(org?.orgCountry, "United States");
+});
+
+test("a blank Apollo org id or pull date is left off the desk line", () => {
+  assert.equal(hunterApolloStateLine("Texas", ORG, PULLED), "Company state per Apollo: Texas (org-tx, 4 Dec 2026)");
+  assert.equal(hunterApolloStateLine("Texas", ORG, ""), "Company state per Apollo: Texas (org-tx)");
+  assert.equal(hunterApolloStateLine("Texas", "  ", PULLED), "Company state per Apollo: Texas (4 Dec 2026)");
+  assert.equal(hunterApolloStateLine("Texas", "", ""), "Company state per Apollo: Texas");
+  for (const line of [
+    hunterApolloStateLine("Texas", ORG, ""),
+    hunterApolloStateLine("Texas", "", PULLED),
+    hunterApolloStateLine("Texas", "", ""),
+  ]) {
+    assert.equal(line.includes("(, )"), false);
+    assert.equal(line.includes(", )"), false);
+    assert.equal(line.includes("(,") , false);
+  }
+  const orgOnly = applyHunterOrgState(
+    company({ apolloOrgId: ORG, apolloState: "TX", apolloCountry: "United States", place: "Austin, Texas, United States" }),
+  );
+  const orgHtml = renderConsent(orgOnly);
+  assert.equal(orgHtml.includes("Company state per Apollo: Texas (org-tx)"), true);
+  assert.equal(orgHtml.includes("(, )"), false);
+  const dateOnly = company({
+    place: "Austin, Texas, United States",
+    consent: {
+      country: "United States",
+      state: "Texas",
+      writer: "hunter",
+      recordedAt: NOW,
+      pulledOn: PULLED,
+    },
+  });
+  const dateHtml = renderConsent(dateOnly);
+  assert.equal(dateHtml.includes("Company state per Apollo: Texas (4 Dec 2026)"), true);
+  assert.equal(dateHtml.includes("(, )"), false);
+  const bare = company({
+    place: "Austin, Texas, United States",
+    consent: { country: "United States", state: "Texas", writer: "hunter", recordedAt: NOW },
+  });
+  const bareHtml = renderConsent(bare);
+  assert.equal(bareHtml.includes("Company state per Apollo: Texas<"), true);
+  assert.equal(bareHtml.includes("Company state per Apollo: Texas ("), false);
+});
+
+test("a pending-only Hunter repair and a confirmation-only Hunter note are saved", async () => {
+  useConsentClockForTests(() => NOW);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis);
+  const staff = company({
+    id: "C-pending",
+    domain: "kept.example",
+    consent: {
+      country: "United States",
+      state: "Texas",
+      writer: "ada@example.com",
+      recordedAt: "2026-12-01T00:00:00.000Z",
+    },
+  });
+  const challenged = applyHunterOrgState({
+    ...staff,
+    apolloOrgId: ORG,
+    apolloState: "CA",
+    apolloCountry: "United States",
+    apolloPulledOn: PULLED,
+  });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [staff] });
+  const filed = await persistCompanies([staff], [challenged]);
+  const open = filed.find((item) => item.id === staff.id);
+  assert.equal(open?.consentPendingReview?.length, 1);
+  const stripped = { ...open!, consentPendingReview: undefined };
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [stripped] });
+  const repaired = applyHunterOrgState(stripped);
+  assert.equal(repaired.consent?.country === "United States" && repaired.consent.state, "Texas");
+  assert.equal(repaired.consentConflicts?.length, 1);
+  assert.equal(repaired.consentPendingReview?.length, 1);
+  const savedPending = await persistCompanies([stripped], [repaired]);
+  const pendingCard = savedPending.find((item) => item.id === staff.id);
+  assert.equal(pendingCard?.consentPendingReview?.length, 1);
+  assert.equal(pendingCard?.consent?.country === "United States" && pendingCard.consent.state, "Texas");
+  assert.equal(pendingCard?.consent?.writer, "ada@example.com");
+  assert.equal(savedPending.consentStampsSkipped, 0);
+
+  const resolved = {
+    ...pendingCard!,
+    consentConflicts: [
+      {
+        ...pendingCard!.consentConflicts![0]!,
+        events: [
+          {
+            resolution: "keep human record" as const,
+            reason: "Kept the staff state.",
+            resolvedBy: "Sam",
+            resolvedAt: NOW,
+          },
+        ],
+      },
+    ],
+  };
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [resolved] });
+  const confirmed = applyHunterOrgState(resolved);
+  assert.equal(confirmed.consentConflicts?.length, 1);
+  assert.equal(confirmed.consentConfirmations?.length, 1);
+  assert.equal(confirmed.consent?.country === "United States" && confirmed.consent.state, "Texas");
+  const savedNote = await persistCompanies([resolved], [confirmed]);
+  const noted = savedNote.find((item) => item.id === staff.id);
+  assert.equal(noted?.consentConfirmations?.length, 1);
+  assert.equal(noted?.consentConflicts?.length, 1);
+  assert.equal(noted?.consent?.country === "United States" && noted.consent.state, "Texas");
+  assert.equal(noted?.consent?.writer, "ada@example.com");
+  assert.equal(savedNote.consentStampsSkipped, 0);
+});
+
+test("a failed consent stamp is retried once under the lock, then logged", async () => {
+  useConsentClockForTests(() => NOW);
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (line?: unknown) => {
+    errors.push(String(line));
+  };
+  const card = () =>
+    filedUs({
+      apolloOrgId: ORG,
+      apolloState: "TX",
+      apolloCountry: "United States",
+    });
+  try {
+    useRedisClientForTests(memoryRedis(1));
+    const retried = await persistCompanies([], [card()]);
+    assert.equal(retried.consentStampsSkipped, 0);
+    const stamped = retried.find((item) => item.domain === "range.example")?.consent;
+    assert.equal(stamped?.writer, "hunter");
+    assert.equal(stamped?.country, "United States");
+    assert.equal(stamped?.country === "United States" ? stamped.state : "", "Texas");
+    assert.equal(errors.length, 0);
+
+    useRedisClientForTests(memoryRedis(2));
+    const dropped = await persistCompanies([], [card()]);
+    assert.equal(dropped.consentStampsSkipped, 1);
+    assert.equal(dropped.find((item) => item.domain === "range.example")?.consent?.writer, undefined);
+    assert.equal(errors.some((line) => line.includes('"consent":"hunter-stamp-skipped"') && line.includes('"skipped":1')), true);
+  } finally {
+    console.error = original;
+  }
 });

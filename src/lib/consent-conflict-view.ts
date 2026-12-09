@@ -1,4 +1,5 @@
 import { createElement, useState, type FormEvent, type ReactNode } from "react";
+import { formatConsentPulledDate } from "./lead-consent.ts";
 import { resolveLeadConsentConflict } from "./leads-api.ts";
 import {
   CONSENT_FACT_LABELS,
@@ -12,7 +13,19 @@ import {
   type ConsentConflict,
   type ConsentResolution,
 } from "./consent-conflict.ts";
-import type { Company } from "./lead-score.ts";
+import type { Company, ConsentPendingReview } from "./lead-score.ts";
+
+/** Heading on a conflict Hunter opened. Archer's heading stays "Archer finding". */
+export const HUNTER_CONFLICT_HEADING = "Apollo company data (Hunter, bot)";
+/** Column heading in that conflict's comparison. */
+export const HUNTER_CONFLICT_COLUMN = "Apollo company data";
+/** The blocked-send sentence when every open conflict on the card is Hunter's. */
+export const HUNTER_CONFLICT_INTRO =
+  "Sending is blocked because the human record and the Apollo company data disagree. Compare the rows, choose a resolution, and enter a reason.";
+/** Who recorded a Hunter conflict. */
+export const HUNTER_CONFLICT_RECORDED_BY = "Hunter (bot)";
+/** Label for the Apollo org id and pull date. */
+export const HUNTER_CONFLICT_SOURCE = "Apollo source";
 
 type ResolvedBook = { companies: Company[] };
 
@@ -80,18 +93,35 @@ function plainResolveError(error: string) {
   return "The conflict was not saved. Try again.";
 }
 
+function hunterConflict(conflict: ConsentConflict) {
+  return conflict.findingId.startsWith("hunter:");
+}
+
+function apolloSource(finding: ConsentPendingReview) {
+  return [finding.apolloId?.trim() ?? "", formatConsentPulledDate(finding.pulledOn ?? "")].filter(Boolean).join(", ");
+}
+
 function FindingRows({ conflict, company }: { conflict: ConsentConflict; company: Company }) {
   const finding = findingForConflict(company.consentPendingReview, conflict);
   if (!finding) {
-    return createElement("p", { className: "text-sm text-coal" }, "The Archer finding is not on this card.");
+    const missing = hunterConflict(conflict)
+      ? "The Apollo company data is not on this card."
+      : "The Archer finding is not on this card.";
+    return createElement("p", { className: "text-sm text-coal" }, missing);
   }
-  const rows: Array<[string, string]> = [
-    ["Source URL", finding.sourceUrl],
-    ["Quote", finding.quote],
-    ["Date checked", deskDate(finding.checkedOn)],
-    ["Recorded by", recordedBy(finding.writer)],
-    ["Recorded", deskDate(finding.recordedAt)],
-  ];
+  const rows: Array<[string, string]> = hunterConflict(conflict)
+    ? [
+        ...(apolloSource(finding) ? [[HUNTER_CONFLICT_SOURCE, apolloSource(finding)] as [string, string]] : []),
+        ["Recorded by", HUNTER_CONFLICT_RECORDED_BY],
+        ["Recorded", deskDate(finding.recordedAt)],
+      ]
+    : [
+        ["Source URL", finding.sourceUrl],
+        ["Quote", finding.quote],
+        ["Date checked", deskDate(finding.checkedOn)],
+        ["Recorded by", recordedBy(finding.writer)],
+        ["Recorded", deskDate(finding.recordedAt)],
+      ];
   return createElement(
     "div",
     { "data-conflict-finding": conflict.id, className: "grid gap-1" },
@@ -132,7 +162,11 @@ function comparisonTable(company: Company, conflict: ConsentConflict) {
         null,
         createElement("th", { className: "border border-shale px-2 py-1 text-left" }, "Field"),
         createElement("th", { className: "border border-shale px-2 py-1 text-left" }, "Human record"),
-        createElement("th", { className: "border border-shale px-2 py-1 text-left" }, "Archer finding"),
+        createElement(
+          "th",
+          { className: "border border-shale px-2 py-1 text-left" },
+          hunterConflict(conflict) ? HUNTER_CONFLICT_COLUMN : "Archer finding",
+        ),
       ),
     ),
     createElement(
@@ -313,7 +347,11 @@ function ConflictCard({
     createElement(
       "div",
       null,
-      createElement("p", { className: "text-xs tracking-widest text-[#7A5B2B] uppercase" }, "Archer finding"),
+      createElement(
+        "p",
+        { className: "text-xs tracking-widest text-[#7A5B2B] uppercase" },
+        hunterConflict(conflict) ? HUNTER_CONFLICT_HEADING : "Archer finding",
+      ),
       createElement(FindingRows, { conflict, company }),
     ),
     createElement(ResolveForm, { company, conflict, onResolved }),
@@ -358,7 +396,9 @@ export function ConsentConflictPanel({
     createElement(
       "p",
       { className: "text-sm text-coal" },
-      "Sending is blocked because the human record and the Archer finding disagree. Compare the rows, choose a resolution, and enter a reason.",
+      conflicts.every(hunterConflict)
+        ? HUNTER_CONFLICT_INTRO
+        : "Sending is blocked because the human record and the Archer finding disagree. Compare the rows, choose a resolution, and enter a reason.",
     ),
   ];
   for (const conflict of conflicts) {
