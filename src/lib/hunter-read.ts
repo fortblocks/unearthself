@@ -3,6 +3,8 @@
  * GET /api/hunter/read with Authorization: Bearer $HUNTER_READ_TOKEN.
  * The token is not logged. The response has no secrets and writes nothing.
  * With no limit, cursor, offset, or date, the snapshot stays the first 40 cards, and each card includes its book id.
+ * Each card includes emailSource and emailProvenance: Apollo reveal, a site page, or another source, plus the source and date fields stored on the card.
+ * The email address, name, and title stay off this view.
  * limit, cursor, offset, and date page the same list, up to 200 cards a page, and can keep one filedOn day.
  */
 
@@ -240,6 +242,40 @@ function shownFiledOn(company: { filedOn?: string; scoutBatch?: string }) {
   return company.filedOn ?? company.scoutBatch ?? "";
 }
 
+type EmailProvenance = {
+  kind: "" | "apollo-reveal" | "site" | "other";
+  contactSource?: "Apollo" | "Public page";
+  via?: "Public page" | "Apollo";
+  url?: string;
+  seenOn?: string;
+  sourceDate?: string;
+  contactRetrievedOn?: string;
+  apolloUpdatedOn?: string;
+  apolloCheckedOn?: string;
+  apolloPersonId?: string;
+};
+
+/** Where the stored email came from. The address itself is not included. */
+function emailProvenance(company: Company): EmailProvenance {
+  const source = (company.emailSource ?? "").trim();
+  const field = company.fieldSources?.email;
+  const page = /^https?:\/\//i.test(source);
+  const apolloMarked = source === "Apollo" || (!page && (company.contactSource === "Apollo" || field?.via === "Apollo"));
+  const siteMarked = page || company.contactSource === "Public page" || field?.via === "Public page";
+  const kind: EmailProvenance["kind"] = apolloMarked ? "apollo-reveal" : siteMarked ? "site" : source ? "other" : "";
+  const provenance: EmailProvenance = { kind };
+  if (company.contactSource) provenance.contactSource = company.contactSource;
+  if (field?.via) provenance.via = field.via;
+  if (field?.url) provenance.url = field.url;
+  if (field?.seenOn) provenance.seenOn = field.seenOn;
+  if (field?.sourceDate) provenance.sourceDate = field.sourceDate;
+  if (company.contactRetrievedOn) provenance.contactRetrievedOn = company.contactRetrievedOn;
+  if (company.apolloUpdatedOn) provenance.apolloUpdatedOn = company.apolloUpdatedOn;
+  if (company.apolloCheckedOn) provenance.apolloCheckedOn = company.apolloCheckedOn;
+  if (company.apolloPersonId) provenance.apolloPersonId = company.apolloPersonId;
+  return provenance;
+}
+
 /** Public card. `id` is the book id POST /api/hunter/archer accepts as `cardId`. */
 function snapshotCard(company: Company) {
   return {
@@ -252,6 +288,8 @@ function snapshotCard(company: Company) {
     pipeline: company.pipeline ?? "",
     place: company.place ?? "",
     consentGaps: consentDesk(company).lines.filter((line) => line.missing).map((line) => line.label),
+    emailSource: company.emailSource ?? "",
+    emailProvenance: emailProvenance(company),
     ...readCardFields(company),
   };
 }

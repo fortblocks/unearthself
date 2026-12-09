@@ -1142,6 +1142,8 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       "consentGaps",
       "contactStatus",
       "domain",
+      "emailProvenance",
+      "emailSource",
       "filedOn",
       "fitBand",
       "id",

@@ -16,7 +16,7 @@ import {
   CONSENT_RESOLUTIONS,
   type ConsentResolution,
 } from "./consent-conflict.ts";
-import { applyFieldEvidence, consentHasHumanField, creditArcherWrote, readArcherEvidence, staffFieldEvidence } from "./lead-consent.ts";
+import { consentHasHumanField, creditArcherWrote, evidenceForArcherStamp, readArcherEvidence, staffFieldEvidence } from "./lead-consent.ts";
 import { consentNowIso, nextRecordedAt, useConsentClockForTests } from "./lead-consent-clock.ts";
 import {
   LEADS_KEY,
@@ -99,8 +99,9 @@ export async function writeStampedCardConsent(input: {
    */
   conflict?: { findingOptedOut: boolean; humanOptedOut: boolean; narrows: boolean };
   /**
-   * Archer's page and date for the fields this stamp changes. Both must be present, the page must
-   * equal the https email source, and the date must equal checkedOn. Hunter does not use this argument.
+   * Archer's page and date for the fields this stamp changes. Both must be present, and the date must
+   * equal checkedOn. An https email source must equal the page. An Apollo email source already on the
+   * card keeps the person id and pull date, and the page is stored on the other fields. Hunter does not use this argument.
    * Staff evidence is taken from an https email source on the save.
    */
   evidence?: unknown;
@@ -128,12 +129,12 @@ export async function writeStampedCardConsent(input: {
     let consentBody = written.consent;
     if (input.writer === "archer") {
       consentBody = creditArcherWrote(consentBody, company.consent);
-      const evidence = readArcherEvidence(input.evidence, consentBody);
+      const evidence = readArcherEvidence(input.evidence, consentBody, company);
       if (!evidence.ok) {
         result = { ok: false, field: evidence.field, message: evidence.message };
         return result;
       }
-      if (evidence.pageUrl) consentBody = applyFieldEvidence(consentBody, { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn });
+      if (evidence.pageUrl) consentBody = evidenceForArcherStamp(consentBody, { pageUrl: evidence.pageUrl, checkedOn: evidence.checkedOn });
     } else if (input.writer !== "hunter") {
       const staff = staffFieldEvidence(consentBody);
       if (staff) consentBody = { ...consentBody, evidence: staff };
