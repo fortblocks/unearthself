@@ -144,7 +144,7 @@ test("config defaults: reveal cap 80, ceiling 190, cycle day 19, allowance 2500,
   assert.equal(hunterPeopleSearchEnabled(""), true);
   assert.equal(hunterPeopleSearchEnabled("company"), false);
   assert.equal(CAMPAIGN_COMPANIES_PER_PASS, 4);
-  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
 });
 
 test("the 19 Nov cycle opens at 590, so 0 counted leaves 1,910 and the hard stop includes that opening", () => {

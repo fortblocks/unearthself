@@ -244,8 +244,14 @@ export type Company = {
   apolloState?: string;
   /** Apollo organization id for the state above. */
   apolloOrgId?: string;
-  /** Country on that same organization object. */
+  /**
+   * Country from Apollo. The search stores the organization record.
+   * A reveal may fill a blank from that organization, or from the person when the organization country is blank.
+   * It is never taken from the domain or from the searched queue.
+   */
   apolloCountry?: string;
+  /** Set when a reveal filled a blank apolloCountry. Says which Apollo object the country came from. */
+  apolloCountryVia?: "organization" | "person";
   /** ISO date Hunter read that organization. */
   apolloPulledOn?: string;
   /** Search region used when the Hunter filed or updated the card. */

@@ -915,6 +915,21 @@ test("a flat person row files the organization state, not the person's state", (
   });
   assert.equal(org?.state, "TX");
   assert.equal(org?.orgCountry, "United States");
+  assert.deepEqual(apolloOrganizationConsentLocation({ country: "Canada" }), { state: "", country: "Canada" });
+  const countryOnly = readApolloOrganization({
+    id: "org-country-only",
+    name: "Range Co",
+    primary_domain: "range.ca",
+    country: "Canada",
+  });
+  assert.equal(countryOnly?.orgCountry, "Canada");
+  const domainOnly = readApolloOrganization({
+    id: "org-domain-only",
+    name: "Range Co",
+    primary_domain: "range.ca",
+  });
+  assert.equal(domainOnly?.orgCountry, "");
+  assert.equal(domainOnly?.place, "");
 });
 
 test("a blank Apollo org id or pull date is left off the desk line", () => {

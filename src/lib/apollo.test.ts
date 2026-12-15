@@ -15,11 +15,13 @@ import {
   apolloSearchParams,
   applyApolloContact,
   apolloFailureCode,
+  apolloOrganizationConsentLocation,
   enrichHunterContacts,
   apolloOrganizationFacts,
   companySearchParams,
   pickSearchPerson,
   readApolloOrganization,
+  readApolloReveal,
   searchApolloCompanies,
 } from "./apollo.ts";
 import { hasBuyerContact, isContactReady } from "./hunter-cap.ts";
@@ -652,4 +654,145 @@ test("a clear buyer spends one email lookup, and the 48th lookup stops the next"
   assert.equal(capped.failures.ceiling, 1);
   assert.equal(capped.note, APOLLO_CEILING);
   assert.equal(capped.companies.filter((card) => card.email).length, 1);
+});
+
+test("organization_country wins, and a blank organization_country falls back to country on the same record", () => {
+  assert.deepEqual(apolloOrganizationConsentLocation({ organization_country: "United States", country: "Canada" }), {
+    state: "",
+    country: "United States",
+  });
+  assert.deepEqual(apolloOrganizationConsentLocation({ country: "Canada" }), { state: "", country: "Canada" });
+  assert.deepEqual(
+    apolloOrganizationConsentLocation({ organization: { organization_country: "United States", country: "Canada" } }),
+    { state: "", country: "United States" },
+  );
+  assert.deepEqual(apolloOrganizationConsentLocation({ organization: { country: "Canada" } }), { state: "", country: "Canada" });
+  const fromCountry = readApolloOrganization({
+    id: "org-country",
+    name: "Range Co",
+    primary_domain: "range.ca",
+    country: "Canada",
+    city: "Halifax",
+    state: "Nova Scotia",
+  });
+  assert.equal(fromCountry?.orgCountry, "Canada");
+  assert.equal(fromCountry?.country, "Canada");
+  assert.equal(fromCountry?.place, "Halifax, Nova Scotia, Canada");
+  const bare = readApolloOrganization({ id: "org-bare", name: "Range Co", primary_domain: "range.ca" });
+  assert.equal(bare?.orgCountry, "");
+  assert.equal(bare?.country, "");
+  assert.equal(bare?.place, "");
+});
+
+test("a paid reveal stores the organization or person country and does not infer one from the domain", () => {
+  const revealed = readApolloReveal({
+    person: {
+      id: "person-country",
+      name: "Ada North",
+      title: "Head of People",
+      email: "ada@north.example",
+      email_status: "verified",
+      updated_at: "2026-06-01T12:00:00.000Z",
+      country: "United States",
+      state: "Washington",
+      city: "Seattle",
+      organization: {
+        name: "North Co",
+        primary_domain: "north.ca",
+        organization_country: "Canada",
+        country: "United States",
+        city: "Vancouver",
+        state: "British Columbia",
+      },
+    },
+  });
+  assert.equal(revealed?.organizationCountry, "Canada");
+  assert.equal(revealed?.personCountry, "United States");
+  const card = company({
+    org: "North Co",
+    domain: "north.ca",
+    place: "",
+    city: "Elsewhere",
+    apolloCountry: "",
+    holdReason: "country-unconfirmed",
+  });
+  const filed = applyApolloContact(card, revealed, "2026-12-15");
+  assert.equal(filed.apolloCountry, "Canada");
+  assert.equal(filed.apolloCountryVia, "organization");
+  assert.equal(filed.place, "Vancouver, British Columbia, Canada");
+  assert.equal(filed.fieldSources?.place?.via, "Apollo");
+  assert.equal(filed.fieldSources?.place?.seenOn, "2026-12-15");
+  assert.equal(filed.holdReason, undefined);
+
+  const personOnly = readApolloReveal({
+    person: {
+      id: "person-only",
+      name: "Ada North",
+      title: "Head of People",
+      email: "ada@north.example",
+      email_status: "verified",
+      country: "Canada",
+      state: "Ontario",
+      city: "Toronto",
+      organization: { name: "North Co", primary_domain: "north.ca" },
+    },
+  });
+  const fromPerson = applyApolloContact(card, personOnly, "2026-12-15");
+  assert.equal(fromPerson.apolloCountry, "Canada");
+  assert.equal(fromPerson.apolloCountryVia, "person");
+  assert.equal(fromPerson.place, "Toronto, Ontario, Canada");
+  assert.equal(fromPerson.fieldSources?.place?.via, "Apollo");
+
+  const countryField = readApolloReveal({
+    person: {
+      id: "person-field",
+      name: "Ada North",
+      title: "Head of People",
+      email: "ada@north.example",
+      email_status: "verified",
+      organization: { name: "North Co", primary_domain: "north.ca", country: "Canada", state: "Alberta" },
+    },
+  });
+  assert.equal(countryField?.organizationCountry, "Canada");
+  const fromOrgCountry = applyApolloContact(card, countryField, "2026-12-15");
+  assert.equal(fromOrgCountry.apolloCountry, "Canada");
+  assert.equal(fromOrgCountry.apolloCountryVia, "organization");
+  assert.equal(fromOrgCountry.place, "Alberta, Canada");
+
+  const blank = readApolloReveal({
+    person: {
+      id: "person-blank",
+      name: "Ada North",
+      title: "Head of People",
+      email: "ada@retreat.ca",
+      email_status: "verified",
+      organization: { name: "North Co", primary_domain: "retreat.ca" },
+    },
+  });
+  const inferred = applyApolloContact(
+    company({ org: "North Co", domain: "retreat.ca", place: "", city: "Elsewhere", apolloCountry: "", holdReason: "country-unconfirmed" }),
+    blank,
+    "2026-12-15",
+  );
+  assert.equal(inferred.apolloCountry ?? "", "");
+  assert.equal(inferred.place ?? "", "");
+  assert.equal(inferred.apolloCountryVia, undefined);
+  assert.equal(inferred.holdReason, "country-unconfirmed");
+  assert.equal(blank?.organizationCountry, "");
+  assert.equal(blank?.personCountry, "");
+
+  const kept = applyApolloContact(
+    company({
+      org: "North Co",
+      domain: "north.ca",
+      place: "Calgary, Alberta, Canada",
+      apolloCountry: "Canada",
+      city: "Calgary",
+    }),
+    personOnly,
+    "2026-12-15",
+  );
+  assert.equal(kept.apolloCountry, "Canada");
+  assert.equal(kept.place, "Calgary, Alberta, Canada");
+  assert.equal(kept.apolloCountryVia, undefined);
 });

@@ -17,7 +17,7 @@ import {
   applyBuyerTitleBoost,
   CAMPAIGN_COMPANIES_PER_PASS,
   collectRegion,
-  THREE_CITY_LOCATIONS,
+  campaignQueueTarget,
   companySource,
   holdFilingRows,
   rejectedDomainsForFiling,
@@ -2123,15 +2123,7 @@ async function confirmCampaignAfterPersist(
   await saveCampaign(redis, settleFiledRows(state, pending, presentDomains, rejectedDomains, requeueTally));
 }
 
-function campaignQueueTarget(queue: CampaignQueue): { tier: "three-city" | "canada" | "us"; locations: string[]; name: string } {
-  if (queue === "cities") {
-    return { tier: "three-city", locations: [...THREE_CITY_LOCATIONS], name: "Edmonton, Calgary, and Red Deer" };
-  }
-  if (queue === "us") return { tier: "us", locations: ["United States"], name: "the United States" };
-  return { tier: "canada", locations: ["Canada"], name: "Canada" };
-}
-
-/** Cities and Canada-wide only. A United States queue has no partner. */
+/** Alberta and the rest of Canada only. A United States queue has no partner. */
 function otherCanadaQueue(queue: CampaignQueue): "cities" | "canada" | null {
   if (queue === "cities") return "canada";
   if (queue === "canada") return "cities";

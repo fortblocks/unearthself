@@ -222,7 +222,7 @@ describe("country hold", { concurrency: 1 }, () => {
     assert.equal(companyCountry({ city: "Red Deer" }), "Canada");
     assert.equal(countryHoldReason({ place: "CA" }), COUNTRY_HOLD_REASON);
     assert.equal(phaseOneCountry("CA", "", "canada"), false);
-    assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+    assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
   });
 
   test("fixture cards keep the country the city already gives them", () => {
