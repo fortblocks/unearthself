@@ -897,6 +897,14 @@ function numberOrNull(value: unknown) {
   return Number.isFinite(n) ? n : null;
 }
 
+/** A missing or null pagination field stays missing. Zero is a real count. */
+function finiteCount(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function stringList(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
@@ -1107,6 +1115,40 @@ export function readPeopleSearch(body: unknown): ApolloPersonHit[] {
 }
 
 /**
+ * How far a people-search page goes.
+ * A reported total_pages is used as Apollo sent it.
+ * When that field is missing, the last page is total_entries divided by per_page.
+ * When neither field is present, a full raw page is not the last page.
+ * A short page, or a page with no raw rows, is the last page.
+ * rawRows is the people array length before local filtering or dedupe.
+ */
+export function peopleSearchPages(input: {
+  page: number;
+  perPage: number;
+  rawRows: number;
+  body: Record<string, unknown>;
+}): { totalPages: number; lastPage: boolean } {
+  const pagination = asRecord(input.body.pagination);
+  const reported = finiteCount(pagination?.total_pages);
+  if (reported != null && reported > 0) {
+    return { totalPages: reported, lastPage: input.page >= reported };
+  }
+  const entries = finiteCount(pagination?.total_entries) ?? finiteCount(input.body.total_entries);
+  const echoedPerPage = finiteCount(pagination?.per_page);
+  const pageSize = echoedPerPage != null && echoedPerPage > 0 ? echoedPerPage : input.perPage;
+  if (entries != null && entries >= 0 && pageSize > 0) {
+    const totalPages = entries === 0 ? Math.max(1, input.page) : Math.max(1, Math.ceil(entries / pageSize));
+    return { totalPages, lastPage: input.page >= totalPages };
+  }
+  const shortOrEmpty = input.rawRows === 0 || (input.perPage > 0 && input.rawRows < input.perPage);
+  if (shortOrEmpty) {
+    const totalPages = Math.max(1, input.page);
+    return { totalPages, lastPage: true };
+  }
+  return { totalPages: input.page + 1, lastPage: false };
+}
+
+/**
  * Apollo people search. Documented at zero credits. The response is not an email reveal.
  * Company search stays on mixed_companies/search and is still one credit a page.
  */
@@ -1121,7 +1163,7 @@ export async function searchApolloPeople(input: {
   maxRetries?: number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
-}): Promise<{ failure: string } | { people: ApolloPersonHit[]; totalPages: number; credits: 0 }> {
+}): Promise<{ failure: string } | { people: ApolloPersonHit[]; totalPages: number; rawRows: number; keptRows: number; credits: 0 }> {
   const requestBody = peopleSearchBody(input);
   console.info(JSON.stringify({ hunter: "apollo-people-search", credits: 0, page: input.page }));
   const called = await apolloCall(
@@ -1141,7 +1183,8 @@ export async function searchApolloPeople(input: {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { failure: "Apollo returned an unexpected shape" };
   const record = body as Record<string, unknown>;
   if (!Array.isArray(record.people)) return { failure: "Apollo returned an unexpected shape" };
-  const pagination = asRecord(record.pagination);
-  const totalPages = numberOrNull(pagination?.total_pages) ?? 1;
-  return { people: readPeopleSearch(body), totalPages: totalPages > 0 ? totalPages : 1, credits: 0 };
+  const rawRows = record.people.length;
+  const people = readPeopleSearch(body);
+  const pages = peopleSearchPages({ page: input.page, perPage: input.perPage, rawRows, body: record });
+  return { people, totalPages: pages.totalPages, rawRows, keptRows: people.length, credits: 0 };
 }
