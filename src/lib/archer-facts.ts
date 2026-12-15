@@ -10,6 +10,8 @@
  * Snippets stored on facts are the pack's notes. They do not make a hooked letter eligible.
  * Optional pack fields are stored on the hook or signal and never gate a card.
  * { cardId, noFact: true, reason, checkedOn } marks the card researched-no-fact and files noHookLetter.
+ * A blank country is filled from the Apollo organisation country already stored on the card.
+ * That filled card is saved and used for consent, the letter, and the Coco handoff. The domain is not a country. This route does not call Apollo.
  * When the pack passes isSourcedFact and the existing letter gate, the card is handed to Coco
  * through predraftWakeTarget. Copy Humanizer and cocoDraft === "checked" are unchanged.
  * A consent write uses this same route and the same Bearer token. It does not wake Coco.
@@ -49,7 +51,7 @@
  */
 
 import { approvableLetter, handoffEligibleCard } from "./coco-predraft.ts";
-import { releaseResearchedCard } from "./hunter-feed.ts";
+import { fillCountryFromApollo, releaseResearchedCard } from "./hunter-feed.ts";
 import { isSourcedFact } from "./coco-letter.ts";
 import {
   clearNeedsResearch,
@@ -64,7 +66,7 @@ import { checkedOnInEdmonton, consentClockDate } from "./lead-consent-clock.ts";
 import { canadaEmailSource, consentFindingNarrows, creditArcherWrote, readArcherEvidence, readConsentWrite } from "./lead-consent.ts";
 import { CONSENT_STAFF_RECORD, CONSENT_UNKNOWN_CARD, writeStampedCardConsent } from "./lead-consent-write.ts";
 import { isTestCard } from "./test-card.ts";
-import { getRedisClient, loadBook, saveBook } from "./leads-book.ts";
+import { getRedisClient, loadBook, saveBook, type LeadsBook } from "./leads-book.ts";
 import { edmontonToday, type CardHook, type Company, type DatedSignal, type LeadConsent, type PackMeta, type SignalKind } from "./lead-score.ts";
 
 export const ARCHER_WRITE_TOKEN_ENV = "ARCHER_WRITE_TOKEN";
@@ -227,6 +229,22 @@ function appendFacts(existing: readonly CardFact[], added: readonly CardFact[]) 
   return next;
 }
 
+/**
+ * Blank country only, from the Apollo organisation country already on the card.
+ * fillCountryFromApollo does not read the domain. No extra rows, so nothing calls Apollo.
+ * Review is not changed here. A card that already names Canada or the United States is returned as it is.
+ */
+async function persistStoredApolloCountry(book: LeadsBook, company: Company): Promise<Company> {
+  const result = fillCountryFromApollo(company, edmontonToday());
+  if (!result.fill) return company;
+  await saveBook({
+    ...book,
+    companies: book.companies.map((item) => (item.id === company.id ? result.company : item)),
+  });
+  console.info(JSON.stringify({ hunter: "country-fill", ...result.fill }));
+  return result.company;
+}
+
 /** Lands a pack on the card. Eligibility stays with isSourcedFact, which reads the hook and dated signals. */
 export function applyArcherFactPack(
   company: Company,
@@ -286,9 +304,10 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
     if (!redis) return finish(503, { error: "Unavailable", retryable: true });
     const loaded = await loadBook();
     if (loaded.storage !== "redis") return finish(503, { error: "Unavailable", retryable: true });
-    const company = loaded.book.companies.find((item) => item.id === cardId);
+    let company = loaded.book.companies.find((item) => item.id === cardId);
     if (!company) return finish(404, { error: "unknown-card" });
     if (isTestCard(company)) return finish(200, { ok: true, skipped: "test-card" });
+    company = await persistStoredApolloCountry(loaded.book, company);
     if ("consent" in row) {
       if (row.noFact != null || row.hook != null || row.signals != null || row.facts != null) {
         return finish(400, { error: "invalid", field: "consent" });
