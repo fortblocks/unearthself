@@ -11,6 +11,8 @@
  * Optional pack fields are stored on the hook or signal and never gate a card.
  * { cardId, noFact: true, reason, checkedOn } marks the card researched-no-fact and files noHookLetter.
  * A blank country is filled from the Apollo organisation country already stored on the card.
+ * If that is still blank and the card came from the US search queue, the country is filled as the United States.
+ * That queue fill is source search-queue-us and does not write apolloCountry.
  * That filled card is saved and used for consent, the letter, and the Coco handoff. The domain is not a country. This route does not call Apollo.
  * When the pack passes isSourcedFact and the existing letter gate, the card is handed to Coco
  * through predraftWakeTarget. Copy Humanizer and cocoDraft === "checked" are unchanged.
@@ -230,12 +232,14 @@ function appendFacts(existing: readonly CardFact[], added: readonly CardFact[]) 
 }
 
 /**
- * Blank country only, from the Apollo organisation country already on the card.
- * fillCountryFromApollo does not read the domain. No extra rows, so nothing calls Apollo.
- * Review is not changed here. A card that already names Canada or the United States is returned as it is.
+ * Blank country only. First the Apollo organisation country already on the card.
+ * If that is still blank, a US search-queue card is filled as the United States.
+ * That queue fill does not write apolloCountry. The domain is not a country.
+ * No extra rows, so nothing calls Apollo. Review is not changed here.
+ * A card that already names Canada or the United States is returned as it is.
  */
 async function persistStoredApolloCountry(book: LeadsBook, company: Company): Promise<Company> {
-  const result = fillCountryFromApollo(company, edmontonToday());
+  const result = fillCountryFromApollo(company, edmontonToday(), [], { usSearchQueue: true });
   if (!result.fill) return company;
   await saveBook({
     ...book,
