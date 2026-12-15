@@ -29,6 +29,7 @@ import {
   needsAnotherPage,
   nextWeights,
   pageDropNote,
+  campaignPageLog,
   profileSignalsOnPage,
   campaignEmployeeRanges,
   searchDraw,
@@ -2274,8 +2275,9 @@ async function prepareCampaignDrafts(
         return searched.failure;
       }
       await noteBillableSearch(searched.credits, peopleFirst ? "people" : "company");
-      const organizations = peopleFirst
-        ? organizationsFromPeople("people" in searched ? searched.people : [], peopleByDomain)
+      const peoplePage = "people" in searched ? searched : null;
+      const organizations = peoplePage
+        ? organizationsFromPeople(peoplePage.people, peopleByDomain)
         : "organizations" in searched
           ? searched.organizations
           : [];
@@ -2285,11 +2287,28 @@ async function prepareCampaignDrafts(
         organizations.map((org) => stampSearchIndustry(org, segment.industries)),
         input.today,
         searched.totalPages,
+        peoplePage ? peoplePage.rawRows : undefined,
       );
       state = accepted.state;
       pulledThis = true;
       const dropNote = pageDropNote(accepted);
-      console.info(JSON.stringify({ hunter: "campaign-page", region, queue, tier: target.tier, returned: accepted.returned, seen: accepted.seen, outOfRegion: accepted.outOfRegion, rerouted: accepted.rerouted, added: accepted.added }));
+      console.info(
+        JSON.stringify(
+          campaignPageLog({
+            region,
+            queue,
+            tier: target.tier,
+            returned: accepted.returned,
+            seen: accepted.seen,
+            outOfRegion: accepted.outOfRegion,
+            rerouted: accepted.rerouted,
+            added: accepted.added,
+            pagesPulled: accepted.state.pagesPulled,
+            rawRows: peoplePage?.rawRows,
+            keptRows: peoplePage?.keptRows,
+          }),
+        ),
+      );
       lines.push(dropNote);
       if (peopleFirst) {
         state = weightQueuedBySize(state, queue, state.nextPage[queue] - 1);
