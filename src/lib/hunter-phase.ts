@@ -1160,8 +1160,29 @@ export function alignMailUnit<T extends object>(hunted: T, current: T, next: T):
   return record as T;
 }
 
-/** Keep a desk edit made while Hunter was running, and keep cards Hunter filed. */
-export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunter: T[], fresh: T[]): T[] {
+function reviewStillUnreviewed(company: object) {
+  const review = (company as { review?: unknown }).review;
+  return review == null || review === "unreviewed";
+}
+
+/** Hunter's expiry list. A desk review that landed before the save stays. */
+function applyListedReviewExpiry<T extends { id: string }>(stored: T, next: T, expiredIds: ReadonlySet<string>): T {
+  if (!expiredIds.has(stored.id) || !reviewStillUnreviewed(stored)) return next;
+  return { ...next, review: "expired-unreviewed" } as T;
+}
+
+/**
+ * Keep a desk edit made while Hunter was running, and keep cards Hunter filed.
+ * expiredIds is Hunter's own move from unreviewed to expired-unreviewed.
+ * That review is written only when the stored card is still unreviewed.
+ */
+export function mergeHunterCompanies<T extends { id: string }>(
+  start: T[],
+  hunter: T[],
+  fresh: T[],
+  expiredIds: readonly string[] = [],
+): T[] {
+  const expire = new Set(expiredIds);
   const startBy = new Map(start.map((company) => [company.id, company]));
   const hunterBy = new Map(hunter.map((company) => [company.id, company]));
   const seen = new Set<string>();
@@ -1171,7 +1192,7 @@ export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunte
     const hunted = hunterBy.get(current.id);
     const started = startBy.get(current.id);
     if (!hunted) {
-      merged.push(current);
+      merged.push(applyListedReviewExpiry(current, current, expire));
       continue;
     }
     if (!started) {
@@ -1182,7 +1203,7 @@ export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunte
         if (BUYER_FILL.has(key) && blankField(current[field]) && !blankField(hunted[field])) continue;
         created[field] = current[field];
       }
-      merged.push(alignMailUnit(hunted, current, created));
+      merged.push(applyListedReviewExpiry(current, alignMailUnit(hunted, current, created), expire));
       continue;
     }
     const next = { ...current };
@@ -1199,7 +1220,7 @@ export function mergeHunterCompanies<T extends { id: string }>(start: T[], hunte
       const field = key as keyof T;
       if (blankField(current[field]) && blankField(started[field]) && !blankField(hunted[field])) next[field] = hunted[field];
     }
-    merged.push(alignMailUnit(hunted, current, next));
+    merged.push(applyListedReviewExpiry(current, alignMailUnit(hunted, current, next), expire));
   }
   for (const hunted of hunter) {
     if (!seen.has(hunted.id)) merged.unshift(hunted);
