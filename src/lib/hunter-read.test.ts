@@ -525,9 +525,9 @@ test("GET /api/hunter/read?view=weekly returns the Monday plan without emails", 
     assert.equal(body.campaign.segmentId, "tech");
     assert.equal(body.campaign.source, "Build");
     assert.equal(body.campaign.seenCount, 2);
-    assert.equal(body.campaign.split.canada, 80);
-    assert.equal(body.campaign.split.us, 20);
-    assert.equal(body.campaign.splitReason, "Canada tilt approved by Christopher 24 Nov");
+    assert.equal(body.campaign.split.canada, 38);
+    assert.equal(body.campaign.split.us, 10);
+    assert.equal(body.campaign.splitReason, "16 Alberta, 22 rest of Canada, and 10 United States, approved by Christopher 15 Dec 2026");
     assert.equal(body.campaign.nextPage.cities, 1);
     assert.deepEqual(body.campaign.exhausted, { cities: false, canada: false, us: false });
     assert.equal(body.weekToDate.cardsFiled, 1);

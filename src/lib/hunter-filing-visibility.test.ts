@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { APOLLO_QUEUE_EMPTY, buyerTitlesAtCompany, enrichHunterContacts, type ApolloOrganization } from "./apollo.ts";
 import { useBuyerJudgeForTests } from "./buyer-judgment-server.ts";
-import { acceptPage, CAMPAIGN_PAGES_PER_REGION, freshCampaign, HUNTER_CAMPAIGN_KEY, type CampaignState } from "./hunter-campaign.ts";
+import { acceptPage, ALBERTA_LOCATIONS, CAMPAIGN_PAGES_PER_REGION, freshCampaign, HUNTER_CAMPAIGN_KEY, REST_OF_CANADA_LOCATIONS, searchDraw, type CampaignState } from "./hunter-campaign.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { formatFunnelDrops } from "./hunter-drops.ts";
 import { logHunterRunLine, type HunterRunStages } from "./hunter-runs.ts";
@@ -22,6 +22,20 @@ import { redisLockStore } from "./redis-fake.ts";
 
 const HUNT_AT = new Date("2026-11-19T18:00:00.000Z");
 const TODAY = "2026-11-19";
+
+function cursorFor(queue: "cities" | "canada" | "us") {
+  for (let cursor = 0; cursor < 48; cursor += 1) {
+    if (searchDraw(cursor).queue === queue) return cursor;
+  }
+  throw new Error(`no ${queue} draw`);
+}
+
+function cursorCanadaThenUs() {
+  for (let cursor = 0; cursor < 48; cursor += 1) {
+    if (searchDraw(cursor).queue === "canada" && searchDraw(cursor + 1).queue === "us") return cursor;
+  }
+  throw new Error("no rest-of-Canada draw followed by the United States");
+}
 
 function memoryRedis() {
   const values = new Map<string, unknown>();
@@ -1044,8 +1058,8 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
       assert.equal(result.ok, true);
       const lines = requeueLines(consoles.info);
       assert.equal(lines.length, 1);
-      // Cities, the empty Canada pass falling through to that same row, then cities again.
-      assert.equal(lines[0]?.count, 3);
+      // Alberta, then the United States (no fall-through), then rest of Canada falling through to the same row.
+      assert.equal(lines[0]?.count, 2);
     } finally {
       consoles.restore();
       restoreRun(previousFetch, env);
@@ -1082,7 +1096,8 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(run.campaign.pagesPulled.us, seeded.pagesPulled.us);
     assert.equal(run.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
     assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
-    assert.equal(searches.some((call) => call.locations?.includes("Edmonton, Alberta, Canada")), true);
+    assert.deepEqual(searches[0]?.locations, [...ALBERTA_LOCATIONS]);
+    assert.equal(searches.some((call) => call.locations?.includes("British Columbia, Canada")), false);
   });
 
   test("an empty Canada-wide pass draws the city queue and the cards stay region Canada", async () => {
@@ -1098,7 +1113,8 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
         return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
       },
     });
-    const run = await runOneCampaignPass({ ...seeded, drawCursor: 1 });
+    const canadaCursor = cursorFor("canada");
+    const run = await runOneCampaignPass({ ...seeded, drawCursor: canadaCursor });
     assert.equal(run.result.ok, true);
     const pass = run.pass;
     assert.ok(pass);
@@ -1107,11 +1123,12 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(pass.drawn > 0, true);
     assert.equal(run.book.companies[0]?.domain, "city.example");
     assert.equal(run.book.companies[0]?.hunterRegion, "canada");
-    assert.equal(run.campaign.drawCursor, 2);
+    assert.equal(run.campaign.drawCursor, canadaCursor + 1);
     assert.equal(run.campaign.pagesPulled.canada, 1);
     assert.equal(run.campaign.queued.find((row) => row.domain === "south.example")?.status, "queued");
     assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
-    assert.deepEqual(searches[0]?.locations, ["Canada"]);
+    assert.deepEqual(searches[0]?.locations, [...REST_OF_CANADA_LOCATIONS]);
+    assert.equal(searches[0]?.locations.some((place) => /alberta/i.test(place)), false);
   });
 
   test("both Canada queues empty ends the pass with no United States draw", async () => {
@@ -1165,7 +1182,8 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
         return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
       },
     });
-    const drawn = await runOneCampaignPass({ ...seeded, drawCursor: 4 });
+    const usCursor = cursorFor("us");
+    const drawn = await runOneCampaignPass({ ...seeded, drawCursor: usCursor });
     assert.equal(drawn.result.ok, true);
     const pass = drawn.pass;
     assert.ok(pass);
@@ -1175,7 +1193,7 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(drawn.book.companies.length, 1);
     assert.equal(drawn.book.companies[0]?.domain, "south.example");
     assert.equal(drawn.book.companies[0]?.hunterRegion, "us");
-    assert.equal(drawn.campaign.drawCursor, 5);
+    assert.equal(drawn.campaign.drawCursor, usCursor + 1);
     assert.equal(drawn.campaign.queued.find((row) => row.domain === "wide.example")?.status, "queued");
     assert.equal(drawn.campaign.queued.find((row) => row.domain === "city.example")?.status, "queued");
     assert.equal(searches.length, 0);
@@ -1189,18 +1207,18 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
         return { organizations: [], totalEntries: 0, totalPages: 1, credits: 1 as const };
       },
     });
-    const missed = await runOneCampaignPass({ ...emptyUs, drawCursor: 4 });
+    const missed = await runOneCampaignPass({ ...emptyUs, drawCursor: usCursor });
     const emptyPass = missed.pass;
     assert.ok(emptyPass);
     assert.equal(emptyPass.queue, "us");
     assert.equal(emptyPass.fallThrough, false);
     assert.equal(emptyPass.drawn, 0);
     assert.equal(missed.book.companies.length, 0);
-    assert.equal(missed.campaign.drawCursor, 5);
+    assert.equal(missed.campaign.drawCursor, usCursor + 1);
     assert.equal(missed.campaign.queued.find((row) => row.domain === "wide.example")?.status, "queued");
     assert.equal(missed.campaign.queued.find((row) => row.domain === "city.example")?.status, "queued");
     assert.deepEqual(emptySearches.map((call) => call.country), ["United States"]);
-    assert.equal(emptySearches.some((call) => call.locations?.includes("Canada") || call.locations?.includes("Edmonton, Alberta, Canada")), false);
+    assert.equal(emptySearches.some((call) => call.locations?.includes("Alberta, Canada") || call.locations?.includes("British Columbia, Canada")), false);
   });
 
   test("the pass stage log includes the drawn queue and the fall-through flag", async () => {
@@ -1258,16 +1276,18 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(run.campaign.pagesPulled.cities, 1);
     assert.equal(run.campaign.pagesPulled.canada, CAMPAIGN_PAGES_PER_REGION);
     assert.equal(run.campaign.pagesPulled.us, 0);
-    assert.equal(searches.some((call) => call.locations?.includes("Canada") && !call.locations.includes("Edmonton, Alberta, Canada")), false);
+    assert.deepEqual(searches[0]?.locations, [...ALBERTA_LOCATIONS]);
+    assert.equal(searches.some((call) => call.locations?.includes("British Columbia, Canada")), false);
     assert.equal(searches.some((call) => call.locations?.includes("United States")), false);
   });
 
   test("a failed partner search ends the pass, advances the cursor, and the next run reaches the United States", async () => {
     const today = edmontonToday(HUNT_AT);
     const south = org({ id: "south-w2", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const canadaCursor = cursorCanadaThenUs();
     const seeded = {
       ...acceptPage(freshCampaign(today), "us", [south], today, 4).state,
-      drawCursor: 3,
+      drawCursor: canadaCursor,
       exhausted: { cities: false, canada: true, us: true },
     };
     useApolloCampaignForTests({
@@ -1280,7 +1300,7 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(failed.passes[0]?.fallThrough, true);
     assert.equal(failed.passes[0]?.drawn, 0);
     assert.equal(failed.passes[0]?.why, "Apollo request failed: http-503");
-    assert.equal(failed.campaign.drawCursor, 4);
+    assert.equal(failed.campaign.drawCursor, canadaCursor + 1);
     assert.equal(failed.campaign.planNote.includes("Apollo HTTP 503"), true);
     assert.equal((failed.line?.apollo?.failures?.["http-503"] ?? 0) >= 1, true);
     assert.match(failed.line?.apollo?.note ?? "", /Apollo company search failed/);
@@ -1296,15 +1316,16 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(next.pass?.queue, "us");
     assert.equal(next.pass?.fallThrough, false);
     assert.equal((next.pass?.drawn ?? 0) > 0, true);
-    assert.equal(next.campaign.drawCursor, 5);
+    assert.equal(next.campaign.drawCursor, canadaCursor + 2);
   });
 
   test("an empty partner page does not stop the run before the United States slot", async () => {
     const today = edmontonToday(HUNT_AT);
     const south = org({ id: "south-w3", name: "South Co", domain: "south.example", website: "https://south.example", place: "Seattle, WA", country: "United States" });
+    const canadaCursor = cursorCanadaThenUs();
     const seeded = {
       ...acceptPage(freshCampaign(today), "us", [south], today, 4).state,
-      drawCursor: 3,
+      drawCursor: canadaCursor,
       exhausted: { cities: false, canada: true, us: true },
     };
     const searches: { country?: string; locations?: string[] }[] = [];
@@ -1324,10 +1345,10 @@ describe("hunter filing visibility", { concurrency: 1 }, () => {
     assert.equal(run.passes[1]?.queue, "us");
     assert.equal(run.passes[1]?.fallThrough, false);
     assert.equal((run.passes[1]?.drawn ?? 0) > 0, true);
-    assert.equal(run.campaign.drawCursor, 5);
+    assert.equal(run.campaign.drawCursor, canadaCursor + 2);
     assert.equal(run.campaign.planNote.includes("out of Apollo results"), false);
     assert.equal(searches.length, 1);
-    assert.equal(searches[0]?.locations?.includes("Edmonton, Alberta, Canada"), true);
+    assert.equal(searches[0]?.locations?.includes("Alberta, Canada"), true);
     assert.equal(searches.some((call) => call.country === "United States" || call.locations?.includes("United States")), false);
   });
 });

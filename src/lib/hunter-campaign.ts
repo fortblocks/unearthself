@@ -21,10 +21,42 @@ export const APOLLO_BASIC_MONTHLY_CREDITS = 2500;
 export const CAMPAIGN_PAGES_PER_REGION = 10;
 /** Bump when a stored queue must be retired so the next runs pull fresh pages. */
 export const CAMPAIGN_STATE_VERSION = 3;
-export const THREE_CITY_LOCATIONS = ["Edmonton, Alberta, Canada", "Calgary, Alberta, Canada", "Red Deer, Alberta, Canada"] as const;
+/**
+ * Alberta queue. The stored queue id stays "cities" so nextPage, exhausted, pagesPulled, and filed queue tags keep their shape.
+ * The Apollo string uses the same "Region, Canada" form as the older city lines.
+ */
+export const ALBERTA_LOCATIONS = ["Alberta, Canada"] as const;
+/**
+ * Rest of Canada, with Alberta left out. British Columbia first, then Ontario, then the other provinces and territories.
+ * Quebec is unaccented, matching the other Apollo location strings already in this file.
+ */
+export const REST_OF_CANADA_LOCATIONS = [
+  "British Columbia, Canada",
+  "Ontario, Canada",
+  "Quebec, Canada",
+  "Manitoba, Canada",
+  "Saskatchewan, Canada",
+  "Nova Scotia, Canada",
+  "New Brunswick, Canada",
+  "Newfoundland and Labrador, Canada",
+  "Prince Edward Island, Canada",
+  "Northwest Territories, Canada",
+  "Nunavut, Canada",
+  "Yukon, Canada",
+] as const;
 export const CAMPAIGN_COMPANIES_PER_PASS = 4;
-/** Campaign draws only. The older slot walker keeps HUNTER_REGION_SPLIT. */
-export const CAMPAIGN_SPLIT = { canada: 80, us: 20 } as const;
+/**
+ * Search draws, not filed cards. 16 Alberta, 22 rest of Canada, 10 United States.
+ * canada is the two Canadian queues added together, so a stored split stays { canada, us }.
+ * The older slot walker keeps HUNTER_REGION_SPLIT.
+ */
+export const CAMPAIGN_MIX = { alberta: 16, restOfCanada: 22, us: 10 } as const;
+export const CAMPAIGN_SPLIT = {
+  canada: CAMPAIGN_MIX.alberta + CAMPAIGN_MIX.restOfCanada,
+  us: CAMPAIGN_MIX.us,
+} as const;
+export const CAMPAIGN_MIX_REASON = "16 Alberta, 22 rest of Canada, and 10 United States, approved by Christopher 15 Dec 2026";
+/** Previous campaign default. A stored campaign with this reason is migrated to CAMPAIGN_MIX. */
 export const CANADA_TILT_REASON = "Canada tilt approved by Christopher 24 Nov";
 
 export type CampaignQueue = "cities" | "canada" | "us";
@@ -45,10 +77,10 @@ export type CampaignSegment = {
 
 /** The catalogue Hunter may choose. The active segment is the one that is searched. */
 export const CAMPAIGN_SEGMENTS: CampaignSegment[] = [
-  { id: "tech", label: "Technology companies, Canada and the United States, no headcount cap", industries: ["information technology & services"] },
-  { id: "energy", label: "Energy companies, Canada and the United States, no headcount cap", industries: ["oil & energy"] },
-  { id: "professional", label: "Professional services, Canada and the United States, no headcount cap", industries: ["management consulting"] },
-  { id: "healthcare", label: "Healthcare companies, Canada and the United States, no headcount cap", industries: ["hospital & health care"] },
+  { id: "tech", label: "Technology companies, Canada and the United States, 11 to 500 staff", industries: ["information technology & services"] },
+  { id: "energy", label: "Energy companies, Canada and the United States, 11 to 500 staff", industries: ["oil & energy"] },
+  { id: "professional", label: "Professional services, Canada and the United States, 11 to 500 staff", industries: ["management consulting"] },
+  { id: "healthcare", label: "Healthcare companies, Canada and the United States, 11 to 500 staff", industries: ["hospital & health care"] },
 ];
 
 export const FIRST_SEGMENT = CAMPAIGN_SEGMENTS[0]!;
@@ -152,23 +184,30 @@ export function isMonday(iso: string) {
   return weekStartMonday(iso) === iso;
 }
 
-/** 80/20 Canada and the United States for a new or switched campaign. */
+/** The 16/22/10 mix for a new or switched campaign. Stored as the Canada/US pair 38/10. */
 export function splitForSegment(_segmentId: string): { split: { canada: number; us: number }; reason: string } {
   return {
     split: { canada: CAMPAIGN_SPLIT.canada, us: CAMPAIGN_SPLIT.us },
-    reason: CANADA_TILT_REASON,
+    reason: CAMPAIGN_MIX_REASON,
   };
 }
 
-/** The approved 80/20 replaces the old 70/30 default and the previous 85/15 tilt. Hunter can still keep a different split. */
+/**
+ * Migrates a stored 80/20, 70/30, or 85/15 split to the 16/22/10 mix.
+ * The cursor, page counters, seen ids, and queue flags stay as they are.
+ * Loading a campaign that is already 38/10 changes nothing, so a second load is safe.
+ * A Hunter-set pair other than those three defaults is left alone.
+ */
 export function applyCanadaTilt(state: CampaignState): CampaignState {
   const legacyDefault =
-    (state.split.canada === 70 && state.split.us === 30) || (state.split.canada === 85 && state.split.us === 15);
+    (state.split.canada === 80 && state.split.us === 20) ||
+    (state.split.canada === 70 && state.split.us === 30) ||
+    (state.split.canada === 85 && state.split.us === 15);
   if (legacyDefault) {
     return {
       ...state,
       split: { canada: CAMPAIGN_SPLIT.canada, us: CAMPAIGN_SPLIT.us },
-      splitReason: CANADA_TILT_REASON,
+      splitReason: CAMPAIGN_MIX_REASON,
     };
   }
   return state;
@@ -557,21 +596,82 @@ export type SearchDraw = {
   locations: string[];
 };
 
+const CAMPAIGN_MIX_PARTS: { queue: CampaignQueue; weight: number }[] = [
+  { queue: "cities", weight: CAMPAIGN_MIX.alberta },
+  { queue: "canada", weight: CAMPAIGN_MIX.restOfCanada },
+  { queue: "us", weight: CAMPAIGN_MIX.us },
+];
+
 /**
- * 80/20 Canada/United States by default. Canadian draws alternate, city queue first,
- * between Edmonton, Calgary, and Red Deer and a Canada-wide search.
- * No location inside either country is excluded.
+ * One cycle of 48 search draws: 16 Alberta, 22 rest of Canada, 10 United States.
+ * Bresenham spreads the weights. The cycle is then rotated so draw 0 is Alberta.
+ * Building it again returns the same queues in the same order.
+ */
+export function campaignMixCycle(): CampaignQueue[] {
+  const total = CAMPAIGN_MIX_PARTS.reduce((sum, part) => sum + part.weight, 0);
+  const errors = CAMPAIGN_MIX_PARTS.map(() => 0);
+  const cycle: CampaignQueue[] = [];
+  while (cycle.length < total) {
+    for (let index = 0; index < CAMPAIGN_MIX_PARTS.length; index += 1) {
+      errors[index] = (errors[index] ?? 0) + (CAMPAIGN_MIX_PARTS[index]?.weight ?? 0);
+    }
+    let pick = 0;
+    for (let index = 1; index < errors.length; index += 1) {
+      if ((errors[index] ?? 0) > (errors[pick] ?? 0)) pick = index;
+    }
+    errors[pick] = (errors[pick] ?? 0) - total;
+    cycle.push(CAMPAIGN_MIX_PARTS[pick]?.queue ?? "cities");
+  }
+  const start = cycle.indexOf("cities");
+  if (start > 0) return [...cycle.slice(start), ...cycle.slice(0, start)];
+  return cycle;
+}
+
+const MIX_CYCLE = campaignMixCycle();
+
+/** Locations sent for a queue. The tier id "three-city" is the Alberta-wide queue. */
+export function campaignQueueTarget(queue: CampaignQueue): { tier: SearchDraw["tier"]; locations: string[]; name: string } {
+  if (queue === "cities") return { tier: "three-city", locations: [...ALBERTA_LOCATIONS], name: "Alberta" };
+  if (queue === "us") return { tier: "us", locations: ["United States"], name: "the United States" };
+  return { tier: "canada", locations: [...REST_OF_CANADA_LOCATIONS], name: "the rest of Canada" };
+}
+
+function usesCampaignMix(split: { canada: number; us: number }) {
+  return split.canada === CAMPAIGN_SPLIT.canada && split.us === CAMPAIGN_SPLIT.us;
+}
+
+function positiveIndex(cursor: number, length: number) {
+  if (length <= 0) return 0;
+  return ((cursor % length) + length) % length;
+}
+
+/**
+ * Weights apply to searches, not to filed cards.
+ * Each pass reads this once and then adds one to drawCursor.
+ * A pass can file many cards, and an empty Canadian queue can fall through to the other Canadian queue in the same pass.
+ * Counting filed cards would need a new counter beside the daily cap of 48. The stored cursor stays the rotation.
+ * A stored split of 38/10 selects this cycle. Any other { canada, us } pair still alternates Alberta and the rest of Canada inside its Canada share.
+ * The same cursor on the same split always returns the same queue.
  */
 export function searchDraw(cursor: number, split: { canada: number; us: number } = CAMPAIGN_SPLIT): SearchDraw {
+  const queue = queueForCursor(cursor, split);
+  const target = campaignQueueTarget(queue);
+  return {
+    region: queue === "us" ? "us" : "canada",
+    queue,
+    tier: target.tier,
+    locations: target.locations,
+  };
+}
+
+function queueForCursor(cursor: number, split: { canada: number; us: number }): CampaignQueue {
+  if (usesCampaignMix(split)) return MIX_CYCLE[positiveIndex(cursor, MIX_CYCLE.length)] ?? "cities";
   const cycle = searchRegionCycle({ canada: split.canada, us: split.us });
-  const index = cycle.length ? cursor % cycle.length : 0;
+  const index = cycle.length ? positiveIndex(cursor, cycle.length) : 0;
   const slot = cycle[index] ?? "canada";
-  if (slot === "us") return { region: "us", queue: "us", tier: "us", locations: ["United States"] };
+  if (slot === "us") return "us";
   const canadaIndex = cycle.slice(0, index + 1).filter((item) => item === "canada").length - 1;
-  if (canadaIndex % 2 === 0) {
-    return { region: "canada", queue: "cities", tier: "three-city", locations: [...THREE_CITY_LOCATIONS] };
-  }
-  return { region: "canada", queue: "canada", tier: "canada", locations: ["Canada"] };
+  return canadaIndex % 2 === 0 ? "cities" : "canada";
 }
 
 function fundingWithin18Months(iso: string, today = "2026-11-20") {

@@ -1257,7 +1257,7 @@ test("id allocation and settle do not read env or change Apollo plan, segment, o
   for (const token of ["process.env", "searchApollo", "apolloApiKey", "buyerTitlesAtCompany", "CAMPAIGN_SEGMENTS", "cron"]) {
     assert.equal(touched.includes(token), false, token);
   }
-  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
   assert.deepEqual(
     CAMPAIGN_SEGMENTS.map((segment) => segment.id),
     ["tech", "energy", "professional", "healthcare"],
