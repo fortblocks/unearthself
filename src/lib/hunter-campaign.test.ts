@@ -7,8 +7,13 @@ import {
   applyHunterSegment,
   apolloProfileSignals,
   CAMPAIGN_PAGES_PER_REGION,
+  ALBERTA_LOCATIONS,
+  CAMPAIGN_MIX,
+  CAMPAIGN_MIX_REASON,
   CAMPAIGN_SPLIT,
   CANADA_TILT_REASON,
+  REST_OF_CANADA_LOCATIONS,
+  campaignMixCycle,
   collectRegion,
   holdFilingRows,
   rejectedDomainsForFiling,
@@ -34,10 +39,9 @@ import {
   stampSearchIndustry,
   STARTING_WEIGHTS,
   suggestSegment,
-  THREE_CITY_LOCATIONS,
   withMondaySuggestion,
 } from "./hunter-campaign.ts";
-import { companySearchParams, readApolloOrganization } from "./apollo.ts";
+import { companySearchParams, peopleSearchBody, readApolloOrganization } from "./apollo.ts";
 import { normalizeDomain } from "./lead-score.ts";
 import { HUNTER_REGION_WEIGHTS, regionWeightForPlace } from "../data/hunter-profile.ts";
 import { fileHunterCards, verifyHunterDrafts, type HunterDraft } from "./leads-hunter.ts";
@@ -71,9 +75,10 @@ test("the first segment is technology, signed, with the default split", () => {
   assert.equal(state.signed, true);
   assert.equal(state.segmentId, "tech");
   assert.equal(signedSegment(state).industries[0], "information technology & services");
-  assert.deepEqual(state.split, { canada: 80, us: 20 });
-  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
-  assert.equal(state.splitReason, CANADA_TILT_REASON);
+  assert.deepEqual(state.split, { canada: 38, us: 10 });
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
+  assert.deepEqual(CAMPAIGN_MIX, { alberta: 16, restOfCanada: 22, us: 10 });
+  assert.equal(state.splitReason, CAMPAIGN_MIX_REASON);
   assert.equal(state.nextPage.cities, 1);
   assert.equal(state.exhausted.cities, false);
   assert.match(state.planNote, /20th November 2026/);
@@ -331,8 +336,9 @@ test("Canadian draws alternate the city queue first, and fifteen percent are the
   assert.equal(draws.filter((item) => item.queue === "us").length, 3);
   assert.equal(draws[0]?.queue, "cities");
   assert.equal(draws[1]?.queue, "canada");
-  assert.deepEqual(draws[0]?.locations, [...THREE_CITY_LOCATIONS]);
-  assert.deepEqual(draws[1]?.locations, ["Canada"]);
+  assert.deepEqual(draws[0]?.locations, [...ALBERTA_LOCATIONS]);
+  assert.deepEqual(draws[1]?.locations, [...REST_OF_CANADA_LOCATIONS]);
+  assert.equal(draws[1]?.locations.some((place) => /alberta/i.test(place)), false);
   assert.deepEqual(draws[17]?.locations, ["United States"]);
   const params = companySearchParams({ locations: draws[0]?.locations, industries: ["information technology & services"], page: 1, perPage: 100 });
   assert.equal(params.has("organization_not_locations[]"), false);
@@ -344,17 +350,44 @@ test("Canadian draws alternate the city queue first, and fifteen percent are the
   assert.equal(regionWeightForPlace("Seattle, WA", "us"), 6);
 });
 
-test("the default campaign draw is 80 percent Canada and 20 percent the United States", () => {
-  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
-  const draws = Array.from({ length: 20 }, (_, index) => searchDraw(index));
-  assert.equal(draws.filter((item) => item.region === "canada").length, 16);
-  assert.equal(draws.filter((item) => item.region === "us").length, 4);
-  assert.equal(draws.filter((item) => item.queue === "cities").length, 8);
-  assert.equal(draws.filter((item) => item.queue === "canada").length, 8);
+test("the default campaign draw is 16 Alberta, 22 rest of Canada, and 10 United States searches", () => {
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
+  assert.deepEqual(campaignMixCycle(), campaignMixCycle());
+  const draws = Array.from({ length: 48 }, (_, index) => searchDraw(index));
+  assert.equal(draws.filter((item) => item.queue === "cities").length, 16);
+  assert.equal(draws.filter((item) => item.queue === "canada").length, 22);
+  assert.equal(draws.filter((item) => item.queue === "us").length, 10);
+  assert.equal(draws.filter((item) => item.region === "canada").length, 38);
+  assert.equal(draws.filter((item) => item.region === "us").length, 10);
   assert.equal(draws.some((item) => item.region !== "canada" && item.region !== "us"), false);
   assert.equal(draws.some((item) => item.locations.some((place) => /europe|mexico|germany/i.test(place))), false);
   assert.equal(draws[0]?.queue, "cities");
-  assert.equal(draws[4]?.queue, "us");
+  assert.deepEqual(draws[0]?.locations, ["Alberta, Canada"]);
+  const rest = draws.find((item) => item.queue === "canada");
+  assert.ok(rest);
+  assert.equal(rest.locations.includes("Canada"), false);
+  assert.equal(rest.locations.some((place) => /alberta/i.test(place)), false);
+  assert.equal(rest.locations[0], "British Columbia, Canada");
+  assert.equal(rest.locations.length, 12);
+  assert.deepEqual(searchDraw(0), searchDraw(48));
+  assert.deepEqual(searchDraw(7), searchDraw(55));
+  const albertaBody = peopleSearchBody({ locations: draws[0]!.locations, page: 6, perPage: 100 });
+  assert.deepEqual(albertaBody.person_locations, ["Alberta, Canada"]);
+  assert.deepEqual(albertaBody.organization_locations, ["Alberta, Canada"]);
+  const restBody = peopleSearchBody({ locations: rest.locations, page: 15, perPage: 100 });
+  assert.deepEqual(restBody.person_locations, [...REST_OF_CANADA_LOCATIONS]);
+  assert.deepEqual(restBody.organization_locations, [...REST_OF_CANADA_LOCATIONS]);
+  assert.equal((restBody.person_locations as string[]).some((place) => /alberta/i.test(place)), false);
+  const us = draws.find((item) => item.queue === "us");
+  assert.ok(us);
+  const usBody = peopleSearchBody({ locations: us.locations, page: 8, perPage: 100 });
+  assert.deepEqual(usBody.person_locations, ["United States"]);
+  assert.deepEqual(usBody.organization_locations, ["United States"]);
+  for (const body of [albertaBody, restBody, usBody]) {
+    assert.deepEqual(body.organization_num_employees_ranges, ["11,20", "21,50", "51,100", "101,200", "201,500"]);
+    assert.equal("q_organization_keyword_tags" in body, false);
+    assert.equal(body.include_similar_titles, true);
+  }
   const outside = acceptPage(
     freshCampaign("2026-11-20"),
     "canada",
@@ -368,7 +401,7 @@ test("the default campaign draw is 80 percent Canada and 20 percent the United S
 });
 
 test("a filed company sits on the queue that matches its own country", () => {
-  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 80, us: 20 });
+  assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
   const canadaSearch = acceptPage(
     freshCampaign("2026-11-20"),
     "canada",
@@ -474,31 +507,47 @@ test("a stuck exhausted campaign pulls again without a manual edit", () => {
   assert.equal(stillCapped.exhausted.cities, false);
 });
 
-test("a stored 70/30 campaign takes the Canada tilt, and the city queue stays separate", () => {
+test("a stored 80/20 campaign takes the 16/22/10 mix, and a second load stays there", () => {
   const stored = {
-    ...freshCampaign("2026-11-24"),
-    split: { canada: 70, us: 30 },
-    splitReason: "No clear lean. The default is 70 percent Canada and 30 percent the United States.",
-    nextPage: { canada: 4, us: 2 },
-    pagesPulled: { canada: 3, us: 1 },
-    exhausted: { canada: false, us: false },
+    ...freshCampaign("2026-12-15"),
+    split: { canada: 80, us: 20 },
+    splitReason: CANADA_TILT_REASON,
+    drawCursor: 17,
+    nextPage: { cities: 6, canada: 15, us: 8 },
+    pagesPulled: { cities: 1, canada: 1, us: 1 },
+    exhausted: { cities: true, canada: true, us: true },
+    seenIds: ["keep-me"],
+    weekStart: "2026-12-14",
   };
-  const loaded = loadCampaignState(stored as unknown, "2026-11-24");
-  assert.deepEqual(loaded.split, { canada: 80, us: 20 });
-  assert.equal(loaded.splitReason, CANADA_TILT_REASON);
+  const loaded = loadCampaignState(stored as unknown, "2026-12-15");
+  assert.deepEqual(loaded.split, { canada: 38, us: 10 });
+  assert.equal(loaded.splitReason, CAMPAIGN_MIX_REASON);
+  assert.equal(loaded.drawCursor, 17);
+  assert.deepEqual(loaded.nextPage, { cities: 6, canada: 15, us: 8 });
+  assert.deepEqual(loaded.pagesPulled, { cities: 1, canada: 1, us: 1 });
+  assert.deepEqual(loaded.exhausted, { cities: true, canada: true, us: true });
+  assert.deepEqual(loaded.seenIds, ["keep-me"]);
+  const again = loadCampaignState(loaded, "2026-12-15");
+  assert.deepEqual(again.split, loaded.split);
+  assert.equal(again.splitReason, loaded.splitReason);
+  assert.equal(again.drawCursor, loaded.drawCursor);
+  assert.deepEqual(again.nextPage, loaded.nextPage);
+  assert.deepEqual(searchDraw(again.drawCursor, again.split), searchDraw(17));
+  const fromSeventy = loadCampaignState(
+    { ...stored, split: { canada: 70, us: 30 }, splitReason: "No clear lean. The default is 70 percent Canada and 30 percent the United States." } as unknown,
+    "2026-12-15",
+  );
+  assert.deepEqual(fromSeventy.split, { canada: 38, us: 10 });
+  assert.equal(fromSeventy.drawCursor, 17);
   const previousTilt = loadCampaignState(
     { ...stored, split: { canada: 85, us: 15 }, splitReason: CANADA_TILT_REASON } as unknown,
-    "2026-11-24",
+    "2026-12-15",
   );
-  assert.deepEqual(previousTilt.split, { canada: 80, us: 20 });
-  assert.equal(previousTilt.splitReason, CANADA_TILT_REASON);
-  assert.equal(loaded.nextPage.canada, 4);
-  assert.equal(loaded.nextPage.cities, 1);
-  assert.equal(loaded.pagesPulled.cities, 0);
-  assert.equal(loaded.exhausted.cities, false);
+  assert.deepEqual(previousTilt.split, { canada: 38, us: 10 });
+  assert.equal(previousTilt.splitReason, CAMPAIGN_MIX_REASON);
   const custom = loadCampaignState(
     { ...stored, split: { canada: 60, us: 40 }, splitReason: "Hunter set this split." } as unknown,
-    "2026-11-24",
+    "2026-12-15",
   );
   assert.deepEqual(custom.split, { canada: 60, us: 40 });
   assert.equal(custom.splitReason, "Hunter set this split.");

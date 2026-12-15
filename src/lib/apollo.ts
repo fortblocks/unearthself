@@ -5,7 +5,7 @@
  * Phone numbers are never requested. Waterfall enrichment stays off.
  */
 
-import { HUNTER_PHASE_ONE_COUNTRIES } from "../data/hunter-profile.ts";
+import { applyCountryHold, HUNTER_PHASE_ONE_COUNTRIES } from "../data/hunter-profile.ts";
 import { buyerCheckInput, isClearBuyer, isStoredJudgment, type BuyerJudgment, type BuyerJudgmentInput, type FitRating } from "./buyer-judgment.ts";
 import { assignEnrichment, hasBuyerContact } from "./hunter-cap.ts";
 import { HUNTER_DAILY_REVEAL_CAP_DEFAULT, HUNTER_PEOPLE_EMPLOYEE_RANGES, hunterDailyRevealCap } from "./hunter-config.ts";
@@ -41,6 +41,14 @@ export type ApolloReveal = {
   updatedOn: string;
   organizationName: string;
   organizationDomain: string;
+  /** Country, state, and city on the organization in the reveal. Blank when Apollo did not send them. */
+  organizationCountry?: string;
+  organizationState?: string;
+  organizationCity?: string;
+  /** The person's own country, state, and city. Not read from the email domain. */
+  personCountry?: string;
+  personState?: string;
+  personCity?: string;
 };
 
 export function apolloApiKey(raw?: string | null) {
@@ -308,9 +316,9 @@ export function organizationDetail(row: Record<string, unknown> | null) {
 /**
  * State and country on Apollo's organization object, for consent only.
  * A nested organization is the only source when it is present.
- * A flat person row uses organization_state and organization_country.
- * The person's own state and country are not a company location. With neither organization field, consent has no state.
- * A location object, a raw address, and the company site are not used.
+ * A flat organization record prefers organization_country, then country on that same record.
+ * A flat person row (it has an email or a personal name) keeps the person's own country out of the company.
+ * The person's state is not the company state. A raw address, a location object, and the company site are not used.
  */
 export function apolloOrganizationConsentLocation(row: Record<string, unknown> | null): { state: string; country: string } {
   if (!row) return { state: "", country: "" };
@@ -318,13 +326,19 @@ export function apolloOrganizationConsentLocation(row: Record<string, unknown> |
   if (nested) {
     return {
       state: firstText(nested.state, nested.organization_state),
-      country: firstText(nested.country, nested.organization_country),
+      country: firstText(nested.organization_country, nested.country),
     };
   }
   return {
     state: firstText(row.organization_state),
-    country: firstText(row.organization_country),
+    country: firstText(row.organization_country, flatOrganizationCountry(row)),
   };
+}
+
+/** country on an organization record. A person row's own country is not a company country. */
+function flatOrganizationCountry(row: Record<string, unknown>) {
+  if (text(row.email) || text(row.email_status) || text(row.first_name) || text(row.last_name)) return "";
+  return text(row.country);
 }
 
 function factsFromOrganization(org: Record<string, unknown> | null): { industry: string; headcount: string; employeeRange: string } {
@@ -349,6 +363,28 @@ export function searchPersonFacts(body: unknown, personId: string): { industry: 
   return factsFromOrganization(asRecord(row?.organization));
 }
 
+/** City, state, and country already on an Apollo record. The domain and the email are not read. */
+function apolloRecordLocation(record: Record<string, unknown> | null, kind: "organization" | "person") {
+  if (!record) return { city: "", state: "", country: "" };
+  const location = asRecord(record.primary_location);
+  if (kind === "organization") {
+    return {
+      city: firstText(record.city, record.organization_city, location?.city),
+      state: firstText(record.state, record.organization_state, location?.state),
+      country: firstText(record.organization_country, record.country, location?.country),
+    };
+  }
+  return {
+    city: firstText(record.city, location?.city),
+    state: firstText(record.state, location?.state),
+    country: firstText(record.country, location?.country),
+  };
+}
+
+function revealPlace(city: string, state: string, country: string) {
+  return [city, state, country].map((part) => part.trim()).filter(Boolean).join(", ");
+}
+
 export function readApolloReveal(body: unknown): ApolloReveal | null {
   const record = asRecord(body);
   const person = asRecord(record?.person);
@@ -366,6 +402,8 @@ export function readApolloReveal(body: unknown): ApolloReveal | null {
       text(current?.updated_at),
   );
   const name = text(person.name) || [text(person.first_name), text(person.last_name)].filter(Boolean).join(" ");
+  const orgLocation = apolloRecordLocation(organization, "organization");
+  const personLocation = apolloRecordLocation(person, "person");
   return {
     id,
     name,
@@ -375,6 +413,12 @@ export function readApolloReveal(body: unknown): ApolloReveal | null {
     updatedOn,
     organizationName: text(organization?.name) || text(current?.organization_name) || text(contact?.organization_name),
     organizationDomain: text(organization?.primary_domain),
+    organizationCountry: orgLocation.country,
+    organizationState: orgLocation.state,
+    organizationCity: orgLocation.city,
+    personCountry: personLocation.country,
+    personState: personLocation.state,
+    personCity: personLocation.city,
   };
 }
 
@@ -394,6 +438,33 @@ export function applyApolloContact(company: Company, person: ApolloReveal | null
   if (!verified || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) flags.add(APOLLO_EMAIL_NOT_VERIFIED);
   // A missing or unverified email stays blank. The name and title are kept. No pattern address is built.
   const usableEmail = flags.has(APOLLO_EMAIL_NOT_VERIFIED) ? "" : email;
+  const organizationCountry = (person.organizationCountry ?? "").trim();
+  const personCountry = (person.personCountry ?? "").trim();
+  const hadCountry = Boolean((company.apolloCountry ?? "").trim());
+  const hadPlace = Boolean((company.place ?? "").trim());
+  const countryFill: { apolloCountry: string; apolloCountryVia: "organization" | "person" } | null = hadCountry
+    ? null
+    : organizationCountry
+      ? { apolloCountry: organizationCountry, apolloCountryVia: "organization" }
+      : personCountry
+        ? { apolloCountry: personCountry, apolloCountryVia: "person" }
+        : null;
+  const location = organizationCountry
+    ? { city: person.organizationCity ?? "", state: person.organizationState ?? "", country: organizationCountry }
+    : personCountry
+      ? { city: person.personCity ?? "", state: person.personState ?? "", country: personCountry }
+      : { city: "", state: "", country: "" };
+  const filledPlace = revealPlace(location.city, location.state, location.country);
+  const wrotePlace = !hadPlace && Boolean(filledPlace);
+  const placeSource =
+    wrotePlace && /^\d{4}-\d{2}-\d{2}$/.test(today)
+      ? {
+          url: "",
+          via: "Apollo" as const,
+          seenOn: today,
+          ...(person.updatedOn && /^\d{4}-\d{2}-\d{2}$/.test(person.updatedOn) ? { sourceDate: person.updatedOn } : {}),
+        }
+      : null;
   const next: Company = {
     ...company,
     buyerName: person.name,
@@ -407,6 +478,8 @@ export function applyApolloContact(company: Company, person: ApolloReveal | null
     apolloUpdatedOn: person.updatedOn,
     apolloCheckedOn: today,
     revealOn: company.review === "held" && usableEmail ? company.revealOn || today : company.revealOn,
+    ...(countryFill ?? {}),
+    ...(wrotePlace ? { place: filledPlace } : {}),
     cardFlags: [...flags],
     caslStatus: usableEmail ? "recorded" : company.caslStatus,
     casl: usableEmail ? apolloCaslBasis(today, person.title) : company.casl,
@@ -419,12 +492,15 @@ export function applyApolloContact(company: Company, person: ApolloReveal | null
         seenOn: today,
         sourceDate: person.updatedOn,
       }),
+      ...(placeSource ? { place: placeSource } : {}),
     },
   };
   // A new address does not keep the previous address's mailbox mark.
   const sameAddress = company.email.trim().toLowerCase() === usableEmail;
   const addressed = sameAddress ? next : assignMailUnit(next, { email: next.email, emailSource: next.emailSource });
-  return assignEnrichment(addressed, today);
+  const enriched = assignEnrichment(addressed, today);
+  // Place is what the country hold reads. A country stored only on apolloCountry would leave the hold in place.
+  return wrotePlace ? applyCountryHold(enriched) : enriched;
 }
 
 async function readJson(response: Response, key: string) {
