@@ -110,6 +110,8 @@ test("classes stay empty until a class is confirmed, with no placeholder section
   const page = readFileSync(new URL("../components/basecamp/ClassesPage.tsx", import.meta.url), "utf8");
   assert.match(page, /Coming soon/);
   assert.match(page, /CLASSES_BRIDGE/);
+  assert.equal(basecampPages.CLASSES_BRIDGE, "Nothing on this page can be booked yet.");
+  assert.doesNotMatch(basecampPages.CLASSES_BRIDGE, /prices below are the template/);
   assert.match(page, /CLASS_OFFERINGS\.length > 0/);
   assert.doesNotMatch(page, /\[PLACEHOLDER/);
   assert.doesNotMatch(page, /sendEnquiryAlert/);

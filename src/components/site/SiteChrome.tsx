@@ -106,11 +106,15 @@ function BasecampNav({ active, pathname }: { active: boolean; pathname: string }
       const pad = `${Math.ceil(gap)}px`;
       if (current.style.paddingTop !== pad) current.style.paddingTop = pad;
       current.style.left = "0px";
-      const rect = current.getBoundingClientRect();
+      const word = anchor.querySelector("a");
+      const label = current.querySelector("a");
       let next = 0;
+      if (word && label) next = word.getBoundingClientRect().left - label.getBoundingClientRect().left;
+      current.style.left = `${next}px`;
+      const rect = current.getBoundingClientRect();
       const overflowRight = rect.right - (window.innerWidth - PANEL_GUTTER);
       if (overflowRight > 0) next -= overflowRight;
-      const overflowLeft = PANEL_GUTTER - (rect.left + next);
+      const overflowLeft = PANEL_GUTTER - (rect.left - Math.max(overflowRight, 0));
       if (overflowLeft > 0) next += overflowLeft;
       current.style.left = `${next}px`;
     };
@@ -179,13 +183,13 @@ function BasecampNav({ active, pathname }: { active: boolean; pathname: string }
           <ul
             id="basecamp-offerings"
             aria-labelledby="basecamp-nav"
-            className="basecamp-nav-menu min-w-72 border border-fossil/15 bg-coal p-1.5 shadow-xl"
+            className="basecamp-nav-menu min-w-72 border border-fossil/15 bg-coal py-1.5 pr-1.5 shadow-xl"
           >
             {BASECAMP_OFFERINGS.map((offering) => (
               <li key={offering.id}>
                 <Link
                   to={offering.to}
-                  className="block rounded-[2px] px-3 py-2.5 text-[0.78rem] font-semibold tracking-wide text-fossil uppercase hover:bg-fossil/10 hover:text-ember focus-visible:bg-fossil/10 focus-visible:text-ember focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sandstone"
+                  className="block rounded-[2px] py-2.5 pr-3 text-[0.78rem] font-semibold tracking-wide text-fossil uppercase hover:bg-fossil/10 hover:text-ember focus-visible:bg-fossil/10 focus-visible:text-ember focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sandstone"
                   aria-current={pathname === offering.to ? "page" : undefined}
                 >
                   {offering.title}

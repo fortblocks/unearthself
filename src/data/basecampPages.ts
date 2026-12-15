@@ -21,8 +21,7 @@ export const TREATMENTS_HAVEN_LINE = "Staying the night? Explore The Haven.";
 
 export const TEMP_IMAGE_CAPTION = "Temporary photograph.";
 
-export const CLASSES_BRIDGE =
-  "Nothing on this page can be booked yet. The schedule, the descriptions and the prices below are the template we will fill once each class is confirmed.";
+export const CLASSES_BRIDGE = "Nothing on this page can be booked yet.";
 
 export const CLASSES_KINDS =
   "When the programme opens, it will cover movement and meditation, creative workshops and shared learning. Each one will be added here as its own class, with a date, a description and a price.";
