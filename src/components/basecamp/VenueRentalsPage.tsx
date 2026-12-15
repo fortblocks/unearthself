@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { Link } from "@tanstack/react-router";
 import { offeringById } from "@/data/basecampOfferings";
 import {
@@ -11,16 +12,17 @@ import {
   VENUE_STAY,
   VENUE_TREATMENTS_NOTE,
 } from "@/data/basecampPages";
-import { PRIMARY_SPACES, VENUE_FIELDS } from "@/data/basecampSpaces";
-import { FieldList, Placeholder } from "@/components/basecamp/Placeholder";
+import { PRIMARY_SPACES } from "@/data/basecampSpaces";
+import { FieldList } from "@/components/basecamp/Placeholder";
+import { Divider } from "@/components/site/Divider";
 import { emberLink, textLink } from "@/components/basecamp/linkStyles";
 
 const summary = offeringById("venue")?.summary ?? "";
 
 export function VenueRentalsPage() {
   return (
-    <article className="px-6 pt-32 pb-20">
-      <div className="mx-auto max-w-3xl">
+    <article className="pt-32 pb-20">
+      <div className="mx-auto max-w-3xl px-6">
         <p className="mb-4 text-[0.72rem] tracking-[0.28em] text-sandstone uppercase">Basecamp</p>
         <h1 className="font-display text-[clamp(2.4rem,6vw,4.6rem)] leading-[0.9] uppercase">Private venue rentals</h1>
         <p className="mt-6 text-lg text-fossil/80">{summary}</p>
@@ -32,7 +34,7 @@ export function VenueRentalsPage() {
         </p>
       </div>
 
-      <div className="mx-auto mt-12 max-w-3xl">
+      <div className="mx-auto mt-12 max-w-3xl px-6">
         <section aria-labelledby="venue-formats">
           <h2 id="venue-formats" className="font-display text-3xl uppercase">
             Suitable gatherings
@@ -46,9 +48,12 @@ export function VenueRentalsPage() {
           </h2>
           <p className="mt-4 text-lg text-fossil/80">{VENUE_SPACES_NOTE}</p>
         </section>
+      </div>
 
         {PRIMARY_SPACES.map((space) => (
-          <section key={space.id} className="border-t border-fossil/10 py-12" aria-labelledby={`venue-${space.id}`}>
+          <Fragment key={space.id}>
+          <Divider />
+          <section className="mx-auto max-w-3xl px-6 py-12" aria-labelledby={`venue-${space.id}`}>
             <h2 id={`venue-${space.id}`} className="font-display text-4xl uppercase">
               {space.name}
             </h2>
@@ -56,10 +61,6 @@ export function VenueRentalsPage() {
             <FieldList
               rows={[
                 { label: "Description", value: space.description },
-                ...VENUE_FIELDS.map((field) => ({
-                  label: field.label,
-                  value: <Placeholder name={field.placeholder} />,
-                })),
                 {
                   label: "In-house treatments",
                   value: (
@@ -67,16 +68,18 @@ export function VenueRentalsPage() {
                       <Link to="/basecamp/treatments" className={textLink}>
                         Treatments & Thermal Circuit
                       </Link>
-                      . {VENUE_TREATMENTS_NOTE} <Placeholder name="event treatments" />
+                      . {VENUE_TREATMENTS_NOTE}
                     </>
                   ),
                 },
               ]}
             />
           </section>
+          </Fragment>
         ))}
 
-        <section className="border-t border-fossil/10 py-12" aria-labelledby="venue-stay">
+        <Divider />
+        <section className="mx-auto max-w-3xl px-6 py-12" aria-labelledby="venue-stay">
           <h2 id="venue-stay" className="font-display text-4xl uppercase">
             Accommodation
           </h2>
@@ -86,12 +89,11 @@ export function VenueRentalsPage() {
               Explore The Haven
             </Link>
           </p>
-          <p className="mt-4 text-fossil/80">
-            {VENUE_CANALTA} <Placeholder name="Canalta website" />
-          </p>
+          <p className="mt-4 text-fossil/80">{VENUE_CANALTA}</p>
         </section>
 
-        <section className="border-t border-fossil/10 py-12" aria-labelledby="venue-enquiry">
+        <Divider />
+        <section className="mx-auto max-w-3xl px-6 py-12" aria-labelledby="venue-enquiry">
           <h2 id="venue-enquiry" className="font-display text-4xl uppercase">
             Enquire
           </h2>
@@ -103,7 +105,6 @@ export function VenueRentalsPage() {
             </Link>
           </p>
         </section>
-      </div>
     </article>
   );
 }

@@ -119,7 +119,7 @@ const DESCRIPTIONS: Record<string, string> = {
   facial:
     "Fifty-five minutes on the treatment table for an advanced facial. It is cleansing and hydrating, and it includes glycolic acid, so it goes further than a quick refresh.",
   brow: "A twenty-minute brow tint to deepen the colour of your brows. It is a short add-on you can book on its own or beside another treatment.",
-  rmt: "Fifty-five minutes of massage with a registered massage therapist, a regulated health professional. The work is clinical, focused on the soft tissues and joints. We provide the room; their diary is their own, so this session depends on their availability.",
+  rmt: "Fifty-five minutes of massage with a registered massage therapist.",
   sound:
     "A fifty-five-minute group sound bath. You lie back on a mat, with a blanket and pillow, and sometimes an eye mask, while a practitioner plays instruments such as crystal singing bowls, gongs, and chimes. These run on dates when we have a session booked, rather than every day, so we will let you know what is coming up if you want to join.",
 };
@@ -257,7 +257,7 @@ test("Basecamp landing uses the working-draft copy and keeps the hero frame", ()
   assert.match(book, /\{VISIT_LABEL\}/);
   assert.match(book, /to="\/haven"/);
   assert.match(book, /to="\/book\/retreat"/);
-  assert.match(book, /\[PLACEHOLDER: Canalta website\]/);
+  assert.doesNotMatch(book, /\[PLACEHOLDER/);
   const hero = book.indexOf("{HERO_KICKER}");
   const buttons = book.indexOf("Basecamp offerings");
   const story = book.indexOf("{STORY_LABEL}");

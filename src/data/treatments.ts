@@ -237,7 +237,7 @@ export const TREATMENTS: Treatment[] = [
     status: "active",
     line: "Fifty-five minutes with a registered massage therapist.",
     description:
-      "Fifty-five minutes of massage with a registered massage therapist, a regulated health professional. The work is clinical, focused on the soft tissues and joints. We provide the room; their diary is their own, so this session depends on their availability.",
+      "Fifty-five minutes of massage with a registered massage therapist.",
   },
   {
     id: "sound",

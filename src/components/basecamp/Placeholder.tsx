@@ -1,9 +1,5 @@
 import type { ReactNode } from "react";
 
-export function Placeholder({ name }: { name: string }) {
-  return <span className="text-sandstone">[PLACEHOLDER: {name}]</span>;
-}
-
 export function FieldList({ rows }: { rows: { label: string; value: ReactNode }[] }) {
   return (
     <dl className="mt-6 grid gap-4">

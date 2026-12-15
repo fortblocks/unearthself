@@ -16,17 +16,17 @@ export type TemporaryImage = {
 export const TEMPORARY_IMAGES: TemporaryImage[] = [
   {
     id: "thermal-circuit",
-    src: "/images/basecamp/lounge.jpg",
-    alt: "Basecamp lounge used in place of a Thermal Circuit photograph (temporary image)",
+    src: "/images/basecamp/building.jpg",
+    alt: "The Basecamp building, standing in for a Thermal Circuit photograph (temporary image)",
     replaces: "thermal-circuit-from-lounge-TEMP",
-    note: "Stand-in is the existing lounge photo. Adapted thermal-circuit file was missing. Replace with a real Thermal Circuit photograph.",
+    note: "Stand-in is the existing building photo. Replace with a real Thermal Circuit photograph.",
   },
   {
     id: "treatment-space",
-    src: "/images/basecamp/reception.jpg",
-    alt: "Basecamp reception used in place of a treatment-space photograph (temporary image)",
+    src: "/images/basecamp/building.jpg",
+    alt: "The Basecamp building, standing in for a treatment-space photograph (temporary image)",
     replaces: "treatment-space-from-reception-TEMP",
-    note: "Stand-in is the existing reception photo. Adapted treatment-space file was missing. Replace with a real treatment-space photograph.",
+    note: "Stand-in is the existing building photo. Replace with a real treatment-space photograph.",
   },
 ];
 

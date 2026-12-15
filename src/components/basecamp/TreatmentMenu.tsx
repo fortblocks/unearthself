@@ -37,14 +37,14 @@ export function TreatmentMenu() {
           <section key={section.id}>
             {section.id === "sessions" ? (
               <figure className="mb-8">
-                {/* TEMP IMAGE: stand-in from lounge.jpg. Adapted thermal-circuit file was missing. Replace with a real photo. */}
+                {/* TEMP IMAGE: stand-in from building.jpg until a real Thermal Circuit photograph arrives. */}
                 <img src={thermal.src} alt={thermal.alt} className="aspect-[16/9] w-full object-cover" />
                 <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
               </figure>
             ) : null}
             {section.id === "body" ? (
               <figure className="mb-8">
-                {/* TEMP IMAGE: stand-in from reception.jpg. Adapted treatment-space file was missing. Replace with a real photo. */}
+                {/* TEMP IMAGE: stand-in from building.jpg until a real treatment-space photograph arrives. */}
                 <img src={treatmentSpace.src} alt={treatmentSpace.alt} className="aspect-[16/9] w-full object-cover" />
                 <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
               </figure>
