@@ -117,5 +117,7 @@ test("nav and homepage banner point at the new Basecamp pages", () => {
   assert.match(home, /to="\/basecamp\/venue-rentals"/);
   assert.match(home, /to="\/bootcamp"/);
   assert.match(home, /to="\/builder"/);
+  assert.match(home, /the thermal circuit, bodywork, red light and more/);
+  assert.doesNotMatch(home, /body wraps/);
   assert.equal(HOME_BANNER_KICKER, "At Basecamp");
 });

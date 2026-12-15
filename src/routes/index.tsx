@@ -112,7 +112,7 @@ function Home() {
             </div>
             <p className="mt-4 text-[0.68rem] tracking-[0.18em] text-sandstone uppercase">Spa & Wellness Center</p>
             <h3 className="font-display mt-1 text-3xl uppercase">Basecamp</h3>
-            <p className="mt-2 text-fossil/65">Come experience our newly refurbished spa facility in the heart of downtown Drumheller. We offer red light therapy, body wraps, massage, cold plunge, infrared saunas and more.</p>
+            <p className="mt-2 text-fossil/65">Come experience our newly refurbished spa facility in the heart of downtown Drumheller. We offer the thermal circuit, bodywork, red light and more.</p>
           </Link>
           <Link to="/haven" className="group block">
             <div className="aspect-[4/3] overflow-hidden bg-shale">
