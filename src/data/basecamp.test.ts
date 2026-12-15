@@ -35,30 +35,39 @@ test("the five offerings keep the working-draft order, copy and links", () => {
   assert.match(BASECAMP_OFFERINGS[4]?.summary ?? "", /corporate gatherings and seminars/);
 });
 
-test("temporary images are the building photo, captioned on every use", () => {
+test("temporary images match the pre-146 stand-ins and stay captioned", () => {
   assert.equal(TEMP_IMAGE_CAPTION, "Temporary photograph.");
   assert.deepEqual(
     TEMPORARY_IMAGES.map((image) => [image.id, image.src]),
     [
-      ["thermal-circuit", "/images/basecamp/building.jpg"],
-      ["treatment-space", "/images/basecamp/building.jpg"],
+      ["thermal-circuit", "/images/basecamp/lounge.jpg"],
+      ["treatment-space", "/images/basecamp/reception.jpg"],
     ],
   );
   for (const image of TEMPORARY_IMAGES) {
     assert.match(image.alt, /\(temporary image\)$/);
-    assert.doesNotMatch(image.src, /lounge\.jpg|reception\.jpg/);
   }
+  assert.deepEqual(
+    BASECAMP_OFFERINGS.map((offering) => [offering.id, offering.image.src]),
+    [
+      ["treatments", "/images/basecamp/lounge.jpg"],
+      ["classes", "/images/basecamp/building.jpg"],
+      ["packages", "/images/exp-hoodoos.jpg"],
+      ["host", "/images/basecamp/building.jpg"],
+      ["venue", "/images/basecamp/reception.jpg"],
+    ],
+  );
   const landing = readFileSync(new URL("../components/basecamp/BasecampLanding.tsx", import.meta.url), "utf8");
   const menu = readFileSync(new URL("../components/basecamp/TreatmentMenu.tsx", import.meta.url), "utf8");
   assert.equal((landing.match(/TEMP_IMAGE_CAPTION/g) ?? []).length, 3);
   assert.equal((menu.match(/TEMP_IMAGE_CAPTION/g) ?? []).length, 3);
-  assert.match(landing, /offering\.image\.src === "\/images\/basecamp\/building\.jpg"/);
-  assert.deepEqual(
-    BASECAMP_OFFERINGS.filter((offering) => offering.image.src === "/images/basecamp/building.jpg").map((offering) => offering.id),
-    ["treatments", "classes", "host", "venue"],
-  );
-  assert.doesNotMatch(landing, /lounge\.jpg|reception\.jpg/);
-  assert.doesNotMatch(menu, /lounge\.jpg|reception\.jpg/);
+  const hero = landing.slice(0, landing.indexOf('aria-label="Basecamp offerings"'));
+  assert.match(hero, /temporaryImage\("thermal-circuit"\)/);
+  assert.match(hero, /src=\{thermal\.src\}/);
+  assert.match(hero, /TEMP_IMAGE_CAPTION/);
+  assert.match(landing, /offering\.image\.temporaryId \|\| offering\.image\.src === "\/images\/basecamp\/building\.jpg"/);
+  assert.match(menu, /temporaryImage\("thermal-circuit"\)/);
+  assert.match(menu, /temporaryImage\("treatment-space"\)/);
   const renderedPages = [
     "../components/basecamp/BasecampLanding.tsx",
     "../components/basecamp/TreatmentMenu.tsx",
