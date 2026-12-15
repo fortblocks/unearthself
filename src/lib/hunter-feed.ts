@@ -19,12 +19,15 @@ export type ApolloOrgRow = {
   country?: string;
 };
 
+/** Provenance for a country filled from the US search queue. Not an Apollo country. */
+export const SEARCH_QUEUE_US_SOURCE = "search-queue-us" as const;
+
 export type CountryFill = {
   cardId: string;
   domain: string;
   old: string;
   new: string;
-  source: "apollo-row";
+  source: "apollo-row" | typeof SEARCH_QUEUE_US_SOURCE;
   date: string;
 };
 
@@ -101,14 +104,63 @@ function rowMatches(company: Company, row: ApolloOrgRow) {
 }
 
 /**
+ * The US people-search queue. Blank cards keep the queue that found them.
+ * The queue is the `queue:us` token in lineage.query. Canada is `queue:canada`.
+ * Alberta's three cities are `queue:cities`. hunterRegion is the draw region, not the queue.
+ */
+function fromUsSearchQueue(company: Company): boolean {
+  if (company.lineage?.method !== "apollo-campaign") return false;
+  return /(?:^|\|)queue:us(?:\||$)/.test(company.lineage.query ?? "");
+}
+
+function applyNamedCountry(
+  company: Company,
+  next: "Canada" | "United States",
+  source: CountryFill["source"],
+  today: string,
+  writeApolloCountry: boolean,
+): { company: Company; fill: CountryFill } {
+  const place = (company.place ?? "").trim();
+  const placeNext = place ? `${place}, ${next}` : next;
+  const tags = company.segmentTags
+    ? { ...company.segmentTags, country: next }
+    : { segment: "unassigned", titleClass: "", sizeBand: "", country: next, fitBand: "" };
+  const filled = applyCountryHold({
+    ...company,
+    place: placeNext,
+    segmentTags: tags,
+    ...(writeApolloCountry
+      ? { apolloCountry: company.apolloCountry?.trim() ? company.apolloCountry : next }
+      : {}),
+  });
+  return {
+    company: filled,
+    fill: {
+      cardId: company.id,
+      domain: company.domain,
+      old: "",
+      new: next,
+      source,
+      date: today,
+    },
+  };
+}
+
+/**
  * Fills a blank country from a stored Apollo organisation row.
  * The card's own apolloCountry is that row. Extra rows match on id or domain,
  * because some Apollo ids lost precision. Nothing is inferred from the domain.
+ * When usSearchQueue is set and no row names a country, a card from the US search
+ * queue is filled as the United States with source search-queue-us. apolloCountry
+ * stays as stored, including blank. Canada and Alberta queues are left blank.
+ * An existing Canada or United States country is not overwritten.
+ * The nightly held feed does not set usSearchQueue.
  */
 export function fillCountryFromApollo(
   company: Company,
   today: string,
   extraRows: readonly ApolloOrgRow[] = [],
+  options?: { usSearchQueue?: boolean },
 ): { company: Company; fill: CountryFill | null } {
   if (feedCountry(company) || companyCountry(company) === "other") return { company, fill: null };
   const rows: ApolloOrgRow[] = [
@@ -124,29 +176,11 @@ export function fillCountryFromApollo(
       break;
     }
   }
-  if (!next) return { company, fill: null };
-  const place = (company.place ?? "").trim();
-  const placeNext = place ? `${place}, ${next}` : next;
-  const tags = company.segmentTags
-    ? { ...company.segmentTags, country: next }
-    : { segment: "unassigned", titleClass: "", sizeBand: "", country: next, fitBand: "" };
-  const filled = applyCountryHold({
-    ...company,
-    place: placeNext,
-    segmentTags: tags,
-    apolloCountry: company.apolloCountry?.trim() ? company.apolloCountry : next,
-  });
-  return {
-    company: filled,
-    fill: {
-      cardId: company.id,
-      domain: company.domain,
-      old: "",
-      new: next,
-      source: "apollo-row",
-      date: today,
-    },
-  };
+  if (!next) {
+    if (!options?.usSearchQueue || !fromUsSearchQueue(company)) return { company, fill: null };
+    return applyNamedCountry(company, "United States", SEARCH_QUEUE_US_SOURCE, today, false);
+  }
+  return applyNamedCountry(company, next, "apollo-row", today, true);
 }
 
 function revealAge(company: Company, today: string) {
