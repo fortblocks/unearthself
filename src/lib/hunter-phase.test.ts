@@ -660,6 +660,41 @@ test("unreviewed cards expire, and method rates wait for enough reviews", () => 
   assert.equal(bookedThisMonth([{ pipeline: "sent", pipelineOn: "2026-11-02" }], "2026-11"), 0);
 });
 
+test("an expiry list stores expired-unreviewed only while the stored review is still unreviewed", () => {
+  type Row = { id: string; review?: string; why: string };
+  const start: Row[] = [
+    { id: "old", review: "unreviewed", why: "old" },
+    { id: "blank", why: "old" },
+    { id: "approve", review: "unreviewed", why: "old" },
+    { id: "skip", review: "unreviewed", why: "old" },
+    { id: "held", review: "held", why: "old" },
+    { id: "waiting", review: "unreviewed", why: "old" },
+  ];
+  const hunter = start.map((row) => ({ ...row, why: "from the run" }));
+  const fresh = start.map((row) => {
+    if (row.id === "approve") return { ...row, review: "approved" };
+    if (row.id === "skip") return { ...row, review: "skipped" };
+    return row;
+  });
+  const merged = mergeHunterCompanies(start, hunter, fresh, ["old", "blank", "approve", "skip", "held"]);
+  const byId = new Map(merged.map((row) => [row.id, row]));
+  assert.equal(byId.get("old")?.review, "expired-unreviewed");
+  assert.equal(byId.get("old")?.why, "from the run");
+  assert.equal(byId.get("blank")?.review, "expired-unreviewed");
+  assert.equal(byId.get("approve")?.review, "approved");
+  assert.equal(byId.get("skip")?.review, "skipped");
+  assert.equal(byId.get("held")?.review, "held");
+  assert.equal(byId.get("waiting")?.review, "unreviewed");
+
+  const ignored = mergeHunterCompanies(
+    start,
+    start.map((row) => ({ ...row, review: "expired-unreviewed", why: "from the run" })),
+    start,
+  );
+  assert.equal(ignored.find((row) => row.id === "old")?.review, "unreviewed");
+  assert.equal(ignored.find((row) => row.id === "old")?.why, "from the run");
+});
+
 test("a 25-point card with no fit signal is rejected, and the daily file cap stays 48", () => {
   const source = "https://paper.example/about";
   const cards = verifyHunterDrafts(
