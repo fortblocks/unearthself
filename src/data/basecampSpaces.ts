@@ -1,6 +1,6 @@
 /**
  * Space names and one-line descriptions are from the architecture brief.
- * Capacities, floor areas, facilities and catering are not confirmed: pages print placeholders.
+ * Capacities, floor areas, facilities and catering are not confirmed, and are not shown.
  */
 
 export type PrimarySpace = {

@@ -1,8 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { offeringById } from "@/data/basecampOfferings";
 import { HOST_BRIDGE, HOST_ENQUIRY, HOST_OTHER, HOST_SEPARATE } from "@/data/basecampPages";
-import { HOST_FIELDS, OPTIONAL_WORKSHOP_SPACES, PRIMARY_SPACES } from "@/data/basecampSpaces";
-import { FieldList, Placeholder } from "@/components/basecamp/Placeholder";
+import { OPTIONAL_WORKSHOP_SPACES, PRIMARY_SPACES } from "@/data/basecampSpaces";
+import { FieldList } from "@/components/basecamp/Placeholder";
 import { emberLink, textLink } from "@/components/basecamp/linkStyles";
 
 const summary = offeringById("host")?.summary ?? "";
@@ -27,10 +27,6 @@ export function HostWorkshopPage() {
             <FieldList
               rows={[
                 { label: "Suitable activities", value: space.description },
-                ...HOST_FIELDS.map((field) => ({
-                  label: field.label,
-                  value: <Placeholder name={field.placeholder} />,
-                })),
                 {
                   label: "Booking enquiry",
                   value: (
@@ -60,14 +56,7 @@ export function HostWorkshopPage() {
                       {space.linkLabel}
                     </Link>
                   </p>
-                ) : (
-                  <p className="mt-3">
-                    <Placeholder name="location" />
-                  </p>
-                )}
-                <p className="mt-3">
-                  <Placeholder name="capacity" />
-                </p>
+                ) : null}
               </article>
             ))}
           </div>
@@ -83,9 +72,6 @@ export function HostWorkshopPage() {
             <Link to="/book/retreat" hash="host-a-workshop" className={emberLink}>
               Enquire about hosting
             </Link>
-          </p>
-          <p className="mt-4 text-sm text-fossil/55">
-            <Placeholder name="price" />
           </p>
         </section>
       </div>

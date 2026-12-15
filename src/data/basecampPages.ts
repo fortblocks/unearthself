@@ -15,7 +15,7 @@ export const TREATMENTS_LIGHT_LINE =
   "Twenty minutes of red light, in front of three panels. On its own, or added to a treatment.";
 
 export const TREATMENTS_BODY_LINE =
-  "Therapeutic bodywork, massage and treatments, booked one at a time.";
+  "Bodywork, massage and treatments, booked one at a time.";
 
 export const TREATMENTS_HAVEN_LINE = "Staying the night? Explore The Haven.";
 

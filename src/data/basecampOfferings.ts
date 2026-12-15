@@ -36,7 +36,7 @@ export const BASECAMP_OFFERINGS: BasecampOffering[] = [
     title: "Treatments & Thermal Circuit",
     to: "/basecamp/treatments",
     summary:
-      "Explore the restorative benefits of deep heat, cold immersion and rejuvenating light through our Thermal Therapy Circuit, including infrared sauna, Himalayan salt sauna and cold plunge. Complement your experience with therapeutic bodywork, massage and treatments.",
+      "Move between deep heat, cold immersion and red light in our Thermal Circuit, including infrared sauna, Himalayan salt sauna and cold plunge. Add bodywork, massage or another treatment to your visit.",
     linkLabel: "Explore wellness",
     image: { src: thermal.src, alt: thermal.alt, temporaryId: "thermal-circuit" },
   },

@@ -11,8 +11,8 @@ import {
   VENUE_STAY,
   VENUE_TREATMENTS_NOTE,
 } from "@/data/basecampPages";
-import { PRIMARY_SPACES, VENUE_FIELDS } from "@/data/basecampSpaces";
-import { FieldList, Placeholder } from "@/components/basecamp/Placeholder";
+import { PRIMARY_SPACES } from "@/data/basecampSpaces";
+import { FieldList } from "@/components/basecamp/Placeholder";
 import { emberLink, textLink } from "@/components/basecamp/linkStyles";
 
 const summary = offeringById("venue")?.summary ?? "";
@@ -56,10 +56,6 @@ export function VenueRentalsPage() {
             <FieldList
               rows={[
                 { label: "Description", value: space.description },
-                ...VENUE_FIELDS.map((field) => ({
-                  label: field.label,
-                  value: <Placeholder name={field.placeholder} />,
-                })),
                 {
                   label: "In-house treatments",
                   value: (
@@ -67,7 +63,7 @@ export function VenueRentalsPage() {
                       <Link to="/basecamp/treatments" className={textLink}>
                         Treatments & Thermal Circuit
                       </Link>
-                      . {VENUE_TREATMENTS_NOTE} <Placeholder name="event treatments" />
+                      . {VENUE_TREATMENTS_NOTE}
                     </>
                   ),
                 },
@@ -86,9 +82,7 @@ export function VenueRentalsPage() {
               Explore The Haven
             </Link>
           </p>
-          <p className="mt-4 text-fossil/80">
-            {VENUE_CANALTA} <Placeholder name="Canalta website" />
-          </p>
+          <p className="mt-4 text-fossil/80">{VENUE_CANALTA}</p>
         </section>
 
         <section className="border-t border-fossil/10 py-12" aria-labelledby="venue-enquiry">
