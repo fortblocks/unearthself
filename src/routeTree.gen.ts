@@ -41,6 +41,11 @@ import { Route as AdminMoneyRouteImport } from './routes/admin.money'
 import { Route as AdminPipelineRouteImport } from './routes/admin.pipeline'
 import { Route as AdminRiskRouteImport } from './routes/admin.risk'
 import { Route as AdminSocialsRouteImport } from './routes/admin.socials'
+import { Route as BasecampIndexRouteImport } from './routes/basecamp.index'
+import { Route as BasecampClassesRouteImport } from './routes/basecamp.classes'
+import { Route as BasecampHostAWorkshopRouteImport } from './routes/basecamp.host-a-workshop'
+import { Route as BasecampTreatmentsRouteImport } from './routes/basecamp.treatments'
+import { Route as BasecampVenueRentalsRouteImport } from './routes/basecamp.venue-rentals'
 import { Route as BookRetreatRouteImport } from './routes/book.retreat'
 import { Route as BookTreatmentRouteImport } from './routes/book.treatment'
 import { Route as D14IndexRouteImport } from './routes/d14.index'
@@ -255,6 +260,31 @@ const AdminSocialsRoute = AdminSocialsRouteImport.update({
   id: '/socials',
   path: '/socials',
   getParentRoute: () => AdminRoute,
+} as any)
+const BasecampIndexRoute = BasecampIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => BasecampRoute,
+} as any)
+const BasecampClassesRoute = BasecampClassesRouteImport.update({
+  id: '/classes',
+  path: '/classes',
+  getParentRoute: () => BasecampRoute,
+} as any)
+const BasecampHostAWorkshopRoute = BasecampHostAWorkshopRouteImport.update({
+  id: '/host-a-workshop',
+  path: '/host-a-workshop',
+  getParentRoute: () => BasecampRoute,
+} as any)
+const BasecampTreatmentsRoute = BasecampTreatmentsRouteImport.update({
+  id: '/treatments',
+  path: '/treatments',
+  getParentRoute: () => BasecampRoute,
+} as any)
+const BasecampVenueRentalsRoute = BasecampVenueRentalsRouteImport.update({
+  id: '/venue-rentals',
+  path: '/venue-rentals',
+  getParentRoute: () => BasecampRoute,
 } as any)
 const BookRetreatRoute = BookRetreatRouteImport.update({
   id: '/book/retreat',
@@ -501,16 +531,18 @@ const QuestAdminSafetyRoute = QuestAdminSafetyRouteImport.update({
   path: '/safety',
   getParentRoute: () => QuestAdminRoute,
 } as any)
-const ApiHunterStaffEmailMxRecheckRoute = ApiHunterStaffEmailMxRecheckRouteImport.update({
-  id: '/api/hunter/staff/email-mx-recheck',
-  path: '/api/hunter/staff/email-mx-recheck',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiHunterStaffFooterScanRoute = ApiHunterStaffFooterScanRouteImport.update({
-  id: '/api/hunter/staff/footer-scan',
-  path: '/api/hunter/staff/footer-scan',
-  getParentRoute: () => rootRouteImport,
-} as any)
+const ApiHunterStaffEmailMxRecheckRoute =
+  ApiHunterStaffEmailMxRecheckRouteImport.update({
+    id: '/api/hunter/staff/email-mx-recheck',
+    path: '/api/hunter/staff/email-mx-recheck',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiHunterStaffFooterScanRoute =
+  ApiHunterStaffFooterScanRouteImport.update({
+    id: '/api/hunter/staff/footer-scan',
+    path: '/api/hunter/staff/footer-scan',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiHunterStaffTestCardRoute = ApiHunterStaffTestCardRouteImport.update({
   id: '/api/hunter/staff/test-card',
   path: '/api/hunter/staff/test-card',
@@ -531,7 +563,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/admin': typeof AdminRouteWithChildren
-  '/basecamp': typeof BasecampRoute
+  '/basecamp': typeof BasecampRouteWithChildren
   '/bootcamp': typeof BootcampRoute
   '/brand': typeof BrandRoute
   '/builder': typeof BuilderRoute
@@ -559,6 +591,10 @@ export interface FileRoutesByFullPath {
   '/admin/pipeline': typeof AdminPipelineRoute
   '/admin/risk': typeof AdminRiskRoute
   '/admin/socials': typeof AdminSocialsRoute
+  '/basecamp/classes': typeof BasecampClassesRoute
+  '/basecamp/host-a-workshop': typeof BasecampHostAWorkshopRoute
+  '/basecamp/treatments': typeof BasecampTreatmentsRoute
+  '/basecamp/venue-rentals': typeof BasecampVenueRentalsRoute
   '/book/retreat': typeof BookRetreatRoute
   '/book/treatment': typeof BookTreatmentRoute
   '/d14/basecamp': typeof D14BasecampRoute
@@ -586,6 +622,7 @@ export interface FileRoutesByFullPath {
   '/things-to-see/$slug': typeof ThingsToSeeSlugRoute
   '/u/$token': typeof UTokenRoute
   '/admin/': typeof AdminIndexRoute
+  '/basecamp/': typeof BasecampIndexRoute
   '/d14/': typeof D14IndexRoute
   '/haven/': typeof HavenIndexRoute
   '/journal/': typeof JournalIndexRoute
@@ -618,7 +655,6 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
-  '/basecamp': typeof BasecampRoute
   '/bootcamp': typeof BootcampRoute
   '/brand': typeof BrandRoute
   '/builder': typeof BuilderRoute
@@ -641,6 +677,10 @@ export interface FileRoutesByTo {
   '/admin/pipeline': typeof AdminPipelineRoute
   '/admin/risk': typeof AdminRiskRoute
   '/admin/socials': typeof AdminSocialsRoute
+  '/basecamp/classes': typeof BasecampClassesRoute
+  '/basecamp/host-a-workshop': typeof BasecampHostAWorkshopRoute
+  '/basecamp/treatments': typeof BasecampTreatmentsRoute
+  '/basecamp/venue-rentals': typeof BasecampVenueRentalsRoute
   '/book/retreat': typeof BookRetreatRoute
   '/book/treatment': typeof BookTreatmentRoute
   '/d14/basecamp': typeof D14BasecampRoute
@@ -667,6 +707,7 @@ export interface FileRoutesByTo {
   '/things-to-see/$slug': typeof ThingsToSeeSlugRoute
   '/u/$token': typeof UTokenRoute
   '/admin': typeof AdminIndexRoute
+  '/basecamp': typeof BasecampIndexRoute
   '/d14': typeof D14IndexRoute
   '/haven': typeof HavenIndexRoute
   '/journal': typeof JournalIndexRoute
@@ -701,7 +742,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/admin': typeof AdminRouteWithChildren
-  '/basecamp': typeof BasecampRoute
+  '/basecamp': typeof BasecampRouteWithChildren
   '/bootcamp': typeof BootcampRoute
   '/brand': typeof BrandRoute
   '/builder': typeof BuilderRoute
@@ -729,6 +770,10 @@ export interface FileRoutesById {
   '/admin/pipeline': typeof AdminPipelineRoute
   '/admin/risk': typeof AdminRiskRoute
   '/admin/socials': typeof AdminSocialsRoute
+  '/basecamp/classes': typeof BasecampClassesRoute
+  '/basecamp/host-a-workshop': typeof BasecampHostAWorkshopRoute
+  '/basecamp/treatments': typeof BasecampTreatmentsRoute
+  '/basecamp/venue-rentals': typeof BasecampVenueRentalsRoute
   '/book/retreat': typeof BookRetreatRoute
   '/book/treatment': typeof BookTreatmentRoute
   '/d14/basecamp': typeof D14BasecampRoute
@@ -756,6 +801,7 @@ export interface FileRoutesById {
   '/things-to-see/$slug': typeof ThingsToSeeSlugRoute
   '/u/$token': typeof UTokenRoute
   '/admin/': typeof AdminIndexRoute
+  '/basecamp/': typeof BasecampIndexRoute
   '/d14/': typeof D14IndexRoute
   '/haven/': typeof HavenIndexRoute
   '/journal/': typeof JournalIndexRoute
@@ -819,6 +865,10 @@ export interface FileRouteTypes {
     | '/admin/pipeline'
     | '/admin/risk'
     | '/admin/socials'
+    | '/basecamp/classes'
+    | '/basecamp/host-a-workshop'
+    | '/basecamp/treatments'
+    | '/basecamp/venue-rentals'
     | '/book/retreat'
     | '/book/treatment'
     | '/d14/basecamp'
@@ -846,6 +896,7 @@ export interface FileRouteTypes {
     | '/things-to-see/$slug'
     | '/u/$token'
     | '/admin/'
+    | '/basecamp/'
     | '/d14/'
     | '/haven/'
     | '/journal/'
@@ -878,7 +929,6 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/about'
-    | '/basecamp'
     | '/bootcamp'
     | '/brand'
     | '/builder'
@@ -901,6 +951,10 @@ export interface FileRouteTypes {
     | '/admin/pipeline'
     | '/admin/risk'
     | '/admin/socials'
+    | '/basecamp/classes'
+    | '/basecamp/host-a-workshop'
+    | '/basecamp/treatments'
+    | '/basecamp/venue-rentals'
     | '/book/retreat'
     | '/book/treatment'
     | '/d14/basecamp'
@@ -927,6 +981,7 @@ export interface FileRouteTypes {
     | '/things-to-see/$slug'
     | '/u/$token'
     | '/admin'
+    | '/basecamp'
     | '/d14'
     | '/haven'
     | '/journal'
@@ -988,6 +1043,10 @@ export interface FileRouteTypes {
     | '/admin/pipeline'
     | '/admin/risk'
     | '/admin/socials'
+    | '/basecamp/classes'
+    | '/basecamp/host-a-workshop'
+    | '/basecamp/treatments'
+    | '/basecamp/venue-rentals'
     | '/book/retreat'
     | '/book/treatment'
     | '/d14/basecamp'
@@ -1015,6 +1074,7 @@ export interface FileRouteTypes {
     | '/things-to-see/$slug'
     | '/u/$token'
     | '/admin/'
+    | '/basecamp/'
     | '/d14/'
     | '/haven/'
     | '/journal/'
@@ -1049,7 +1109,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRoute: typeof AboutRoute
   AdminRoute: typeof AdminRouteWithChildren
-  BasecampRoute: typeof BasecampRoute
+  BasecampRoute: typeof BasecampRouteWithChildren
   BootcampRoute: typeof BootcampRoute
   BrandRoute: typeof BrandRoute
   BuilderRoute: typeof BuilderRoute
@@ -1318,6 +1378,41 @@ declare module '@tanstack/react-router' {
       fullPath: '/admin/socials'
       preLoaderRoute: typeof AdminSocialsRouteImport
       parentRoute: typeof AdminRoute
+    }
+    '/basecamp/': {
+      id: '/basecamp/'
+      path: '/'
+      fullPath: '/basecamp/'
+      preLoaderRoute: typeof BasecampIndexRouteImport
+      parentRoute: typeof BasecampRoute
+    }
+    '/basecamp/classes': {
+      id: '/basecamp/classes'
+      path: '/classes'
+      fullPath: '/basecamp/classes'
+      preLoaderRoute: typeof BasecampClassesRouteImport
+      parentRoute: typeof BasecampRoute
+    }
+    '/basecamp/host-a-workshop': {
+      id: '/basecamp/host-a-workshop'
+      path: '/host-a-workshop'
+      fullPath: '/basecamp/host-a-workshop'
+      preLoaderRoute: typeof BasecampHostAWorkshopRouteImport
+      parentRoute: typeof BasecampRoute
+    }
+    '/basecamp/treatments': {
+      id: '/basecamp/treatments'
+      path: '/treatments'
+      fullPath: '/basecamp/treatments'
+      preLoaderRoute: typeof BasecampTreatmentsRouteImport
+      parentRoute: typeof BasecampRoute
+    }
+    '/basecamp/venue-rentals': {
+      id: '/basecamp/venue-rentals'
+      path: '/venue-rentals'
+      fullPath: '/basecamp/venue-rentals'
+      preLoaderRoute: typeof BasecampVenueRentalsRouteImport
+      parentRoute: typeof BasecampRoute
     }
     '/book/retreat': {
       id: '/book/retreat'
@@ -1742,6 +1837,26 @@ const AdminRouteChildren: AdminRouteChildren = {
 
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
+interface BasecampRouteChildren {
+  BasecampClassesRoute: typeof BasecampClassesRoute
+  BasecampHostAWorkshopRoute: typeof BasecampHostAWorkshopRoute
+  BasecampTreatmentsRoute: typeof BasecampTreatmentsRoute
+  BasecampVenueRentalsRoute: typeof BasecampVenueRentalsRoute
+  BasecampIndexRoute: typeof BasecampIndexRoute
+}
+
+const BasecampRouteChildren: BasecampRouteChildren = {
+  BasecampClassesRoute: BasecampClassesRoute,
+  BasecampHostAWorkshopRoute: BasecampHostAWorkshopRoute,
+  BasecampTreatmentsRoute: BasecampTreatmentsRoute,
+  BasecampVenueRentalsRoute: BasecampVenueRentalsRoute,
+  BasecampIndexRoute: BasecampIndexRoute,
+}
+
+const BasecampRouteWithChildren = BasecampRoute._addFileChildren(
+  BasecampRouteChildren,
+)
+
 interface D14RouteChildren {
   D14BasecampRoute: typeof D14BasecampRoute
   D14SeamRoute: typeof D14SeamRoute
@@ -1847,7 +1962,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
   AdminRoute: AdminRouteWithChildren,
-  BasecampRoute: BasecampRoute,
+  BasecampRoute: BasecampRouteWithChildren,
   BootcampRoute: BootcampRoute,
   BrandRoute: BrandRoute,
   BuilderRoute: BuilderRoute,

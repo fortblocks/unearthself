@@ -1,4 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { HOME_BANNER_KICKER } from "@/data/basecampPages";
+import { offeringById } from "@/data/basecampOfferings";
 
 export const Route = createFileRoute("/")({
   component: Home,
@@ -110,7 +112,7 @@ function Home() {
             </div>
             <p className="mt-4 text-[0.68rem] tracking-[0.18em] text-sandstone uppercase">Spa & Wellness Center</p>
             <h3 className="font-display mt-1 text-3xl uppercase">Basecamp</h3>
-            <p className="mt-2 text-fossil/65">Come experience our newly refurbished spa facility in the heart of downtown Drumheller. We offer red light therapy, body wraps, massage, cold plunge, infrared saunas and more.</p>
+            <p className="mt-2 text-fossil/65">Come experience our newly refurbished spa facility in the heart of downtown Drumheller. We offer the thermal circuit, bodywork, red light and more.</p>
           </Link>
           <Link to="/haven" className="group block">
             <div className="aspect-[4/3] overflow-hidden bg-shale">
@@ -124,6 +126,34 @@ function Home() {
             <h3 className="font-display mt-1 text-3xl uppercase">The Haven</h3>
             <p className="mt-2 text-fossil/65">Drumheller's premier hotel accommodation. Four luxury apartment suites conveniently located within a short walking distance of downtown's bars, restaurants and shopping.</p>
           </Link>
+        </div>
+      </section>
+
+      <section aria-label="Classes and private venue rentals" className="bg-fossil text-coal">
+        <div className="mx-auto max-w-5xl px-6 py-16">
+          <p className="mb-8 text-[0.72rem] tracking-[0.28em] text-shale uppercase">{HOME_BANNER_KICKER}</p>
+          <div className="grid gap-12 md:grid-cols-2 md:gap-16">
+            <div>
+              <h2 className="font-display text-4xl uppercase">Classes & workshops</h2>
+              <p className="mt-4 text-lg text-coal/75">{offeringById("classes")?.summary}</p>
+              <Link
+                to="/basecamp/classes"
+                className="mt-6 inline-flex rounded-[2px] bg-ember px-7 py-3.5 text-[0.78rem] font-semibold tracking-[0.16em] text-white uppercase focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal"
+              >
+                Explore classes
+              </Link>
+            </div>
+            <div>
+              <h2 className="font-display text-4xl uppercase">Private venue rentals</h2>
+              <p className="mt-4 text-lg text-coal/75">{offeringById("venue")?.summary}</p>
+              <Link
+                to="/basecamp/venue-rentals"
+                className="mt-6 inline-flex rounded-[2px] bg-ember px-7 py-3.5 text-[0.78rem] font-semibold tracking-[0.16em] text-white uppercase focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coal"
+              >
+                Explore venue rentals
+              </Link>
+            </div>
+          </div>
         </div>
       </section>
     </main>

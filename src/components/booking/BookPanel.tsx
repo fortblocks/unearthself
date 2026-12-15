@@ -304,7 +304,7 @@ function BasecampFace() {
 
       {lines.length === 0 ? (
         <p className="border border-dashed border-coal/15 px-4 py-6 text-center text-sm text-coal/45">
-          Add a treatment from Basecamp. The + on each line puts it here.
+          Add a treatment from Treatments and Thermal Circuit. The + on each line puts it here.
         </p>
       ) : (
         <ul className="divide-y divide-coal/10 border-y border-coal/10">
