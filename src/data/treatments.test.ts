@@ -4,14 +4,25 @@ import test from "node:test";
 import {
   HERO_KICKER,
   HERO_SENTENCE,
-  MENU_HEADING,
-  MENU_LABEL,
   MENU_NOTE,
   STORY_LABEL,
+  VISIT_ACCOMMODATION,
+  VISIT_INQUIRIES,
+  VISIT_INTRO,
+  VISIT_LABEL,
+  VISIT_LOCATION,
   WHAT_IT_IS,
   WHAT_IT_IS_PARAGRAPHS,
 } from "./basecampCopy.ts";
-import { TREATMENT_GROUPS, TREATMENTS, treatmentById } from "./treatments.ts";
+import {
+  isPublicService,
+  PUBLIC_SECTIONS,
+  publicTreatmentById,
+  publicTreatments,
+  TREATMENT_GROUPS,
+  TREATMENTS,
+  treatmentById,
+} from "./treatments.ts";
 
 const PLACEHOLDER = /lorem ipsum|coming soon|add what you want|book opens the same panel|\bTODO\b/i;
 
@@ -108,10 +119,67 @@ const DESCRIPTIONS: Record<string, string> = {
   facial:
     "Fifty-five minutes on the treatment table for an advanced facial. It is cleansing and hydrating, and it includes glycolic acid, so it goes further than a quick refresh.",
   brow: "A twenty-minute brow tint to deepen the colour of your brows. It is a short add-on you can book on its own or beside another treatment.",
-  rmt: "Fifty-five minutes of massage with a registered massage therapist, a regulated health professional. The work is clinical, focused on the soft tissues and joints. We provide the room; their diary is their own, so this session depends on their availability.",
+  rmt: "Fifty-five minutes of massage with a registered massage therapist.",
   sound:
     "A fifty-five-minute group sound bath. You lie back on a mat, with a blanket and pillow, and sometimes an eye mask, while a practitioner plays instruments such as crystal singing bowls, gongs, and chimes. These run on dates when we have a session booked, rather than every day, so we will let you know what is coming up if you want to join.",
 };
+
+const ACTIVE = [
+  "quad-ir",
+  "single-ir",
+  "steam",
+  "plunge",
+  "circuit",
+  "red-light",
+  "lymph",
+  "stone",
+  "unearthed",
+  "rmt",
+  "sound",
+] as const;
+
+const ARCHIVED = [
+  "mud-bath",
+  "herbal-bath",
+  "reiki",
+  "exfoliation",
+  "herbal-wrap",
+  "mud-wrap",
+  "seaweed",
+  "mud-red",
+  "facial",
+  "brow",
+] as const;
+
+test("archived services stay on record and leave the public menu", () => {
+  assert.deepEqual(
+    TREATMENTS.filter((t) => t.status === "active").map((t) => t.id),
+    [...ACTIVE],
+  );
+  assert.deepEqual(
+    TREATMENTS.filter((t) => t.status === "archived").map((t) => t.id),
+    [...ARCHIVED],
+  );
+  assert.equal(TREATMENTS.filter((t) => t.status === "hidden").length, 0);
+  assert.deepEqual(
+    publicTreatments().map((t) => t.id),
+    [...ACTIVE],
+  );
+  assert.equal(isPublicService("active"), true);
+  assert.equal(isPublicService("hidden"), false);
+  assert.equal(isPublicService("archived"), false);
+  assert.equal(publicTreatmentById("reiki"), undefined);
+  assert.equal(publicTreatmentById("stone")?.name, "Stone, hot or cool");
+  assert.equal(treatmentById("reiki")?.status, "archived");
+  assert.deepEqual(
+    PUBLIC_SECTIONS.flatMap((section) => section.ids),
+    ["quad-ir", "single-ir", "steam", "plunge", "circuit", "red-light", "stone", "lymph", "unearthed", "rmt", "sound"],
+  );
+  assert.equal(
+    TREATMENTS.some((t) => /guided thermal/i.test(t.name)),
+    false,
+  );
+});
 
 test("treatment copy is the approved guest sentences", () => {
   assert.deepEqual(
@@ -119,7 +187,7 @@ test("treatment copy is the approved guest sentences", () => {
     [
       [
         "heat",
-        "Book the shared infrared sauna, salt stone steam, cold plunge or baths in Fire and Ice, or take the circuit.",
+        "Book the shared infrared sauna, the single sauna, salt stone steam, the cold plunge, or the Fire and Ice circuit.",
       ],
       [
         "light",
@@ -127,7 +195,7 @@ test("treatment copy is the approved guest sentences", () => {
       ],
       [
         "table",
-        "One person in a private room: Reiki, stone work, wraps, facials and Unearthed Bodyworks.",
+        "One person in a private room: stone work, lymphatic bodywork and Unearthed Bodyworks.",
       ],
       [
         "with",
@@ -147,63 +215,69 @@ test("treatment copy is the approved guest sentences", () => {
   assert.equal(treatmentById("missing"), undefined);
 });
 
-test("Basecamp hero matches the Bootcamp structure and drops the hotel wording", () => {
-  assert.equal(HERO_KICKER, "Right in the middle of Drumheller");
-  assert.equal(
-    HERO_SENTENCE,
-    "Our refurbished spa in downtown Drumheller, where you warm up slowly and finish the afternoon on a treatment table.",
-  );
-  assert.equal(STORY_LABEL, "The story of a visit");
-  assert.equal(
-    WHAT_IT_IS,
-    "An afternoon of heat, cold and quiet.",
-  );
+test("Basecamp landing uses the working-draft copy and keeps the hero frame", () => {
+  assert.equal(HERO_KICKER, "Wellness in the heart of the valley");
+  assert.equal(HERO_SENTENCE, "A place to reset, reconnect and experience something different.");
+  assert.equal(STORY_LABEL, "Return to center");
+  assert.equal(WHAT_IT_IS, "A place to gather, restore and explore.");
   assert.deepEqual(WHAT_IT_IS_PARAGRAPHS, [
-    "You come in from downtown Drumheller with the Badlands still on the horizon, and the first thing to do is nothing at all. You hang up your coat, take a breath, and let the day you arrived with sit a little further back.",
-    "From there, the Fire and Ice room holds a shared infrared sauna, a salt stone steam room, a cold plunge and baths. You can book one of them, or take the Fire and Ice circuit. The single infrared sauna is a private option if you want the heat to yourself.",
-    "Later you settle onto a treatment table, one person at a time in a private room. Haven guests can book Basecamp during a stay. If you live in town, or you are only in Drumheller for the day, you are just as welcome.",
+    "Basecamp is a multi-faceted space for wellness, connection and belonging.",
+    "Across three distinct spaces, you'll find room for quiet reflection, personal restoration, shared experiences and gatherings of all kinds.",
+    "Spend time in the Thermal Circuit, book a restorative treatment, explore a class or workshop, or bring people together for a retreat or private event.",
+    "Whether you're visiting the Valley or part of the local community, Basecamp offers a place to pause, reconnect and restore body, mind and spirit.",
   ]);
   assert.doesNotMatch(WHAT_IT_IS_PARAGRAPHS.join("\n"), /—|–/);
-  assert.doesNotMatch(HERO_SENTENCE, /off the street|downtown street/);
-  assert.equal(MENU_LABEL, "Planning your afternoon");
-  assert.equal(MENU_HEADING, "Everything on the menu.");
+  assert.equal(VISIT_LABEL, "Plan your visit");
+  assert.match(VISIT_INTRO, /Located in Drumheller, Alberta/);
+  assert.equal(VISIT_LOCATION, "Drumheller, Alberta, Canada. 356 4 St. W");
+  assert.equal(
+    VISIT_ACCOMMODATION,
+    "Explore stays at The Haven and our nearby accommodation partner, Canalta.",
+  );
+  assert.equal(VISIT_INQUIRIES, "Get in touch with our team to plan your visit.");
   assert.equal(
     MENU_NOTE,
     "Prices in Canadian dollars, from a single sauna or steam to a full afternoon.",
   );
-  const opening = [HERO_KICKER, HERO_SENTENCE, WHAT_IT_IS, ...WHAT_IT_IS_PARAGRAPHS, MENU_NOTE].join("\n");
+  const opening = [HERO_KICKER, HERO_SENTENCE, WHAT_IT_IS, ...WHAT_IT_IS_PARAGRAPHS].join("\n");
   assert.doesNotMatch(opening, PLACEHOLDER);
-  assert.doesNotMatch(opening, /boutique hotel|under one roof|Base Camp|the house|Not a gym floor|Check in\. Exhale/i);
+  assert.doesNotMatch(opening, /boutique hotel|under one roof|Base Camp|Not a gym floor|Check in\. Exhale/i);
 
-  const book = readFileSync(new URL("../components/basecamp/TreatmentBook.tsx", import.meta.url), "utf8");
+  const book = readFileSync(new URL("../components/basecamp/BasecampLanding.tsx", import.meta.url), "utf8");
   assert.match(book, /min-h-\[70vh\]/);
   assert.match(book, /max-w-5xl px-6 pb-16 pt-28/);
   assert.match(book, /mb-5 text-\[clamp\(2\.6rem,7vw,5\.2rem\)\]/);
-  assert.doesNotMatch(book, /max-w-\[16ch\]/);
   assert.match(book, /Badlands/);
   assert.match(book, /Book your visit/);
-  assert.doesNotMatch(book, /Request a conversation/);
   assert.match(book, /setOpen\(true\)/);
-  assert.doesNotMatch(book, /\/book\/retreat/);
   assert.match(book, /\{STORY_LABEL\}/);
   assert.match(book, /\{WHAT_IT_IS\}/);
-  assert.doesNotMatch(book, /whitespace-nowrap/);
-  assert.match(book, /mb-4 text-lg text-fossil\/80/);
-  assert.match(book, /text-lg text-fossil\/80/);
   assert.match(book, /WHAT_IT_IS_PARAGRAPHS/);
-  const whatItIs = book.indexOf("{STORY_LABEL}");
-  const menu = book.indexOf("{MENU_LABEL}");
-  assert.ok(whatItIs > 0 && menu > whatItIs);
-  assert.match(book, /Add \$\{treatment\.name\}/);
-  assert.doesNotMatch(book, />\s*Book\s*</);
+  assert.match(book, /aria-label="Basecamp offerings"/);
+  assert.match(book, /\{VISIT_LABEL\}/);
+  assert.match(book, /to="\/haven"/);
+  assert.match(book, /to="\/book\/retreat"/);
+  assert.doesNotMatch(book, /\[PLACEHOLDER/);
+  const hero = book.indexOf("{HERO_KICKER}");
+  const buttons = book.indexOf("Basecamp offerings");
+  const story = book.indexOf("{STORY_LABEL}");
+  const visit = book.indexOf("{VISIT_LABEL}");
+  assert.ok(hero > 0 && buttons > hero && story > buttons && visit > story);
+  assert.doesNotMatch(book, /Mud bath|Reiki|Herbal wrap|Advanced facial|Brow tint/);
   assert.doesNotMatch(book, /Not a gym floor with a candle/);
-  assert.doesNotMatch(book, /the house/i);
-  assert.doesNotMatch(book, /Come in from/);
   assert.doesNotMatch(book, /Check in\. Exhale/);
-  assert.doesNotMatch(book, /boutique hotel|under one roof|The Haven|The place/i);
-  assert.doesNotMatch(book, /Book opens the same panel/);
-  assert.doesNotMatch(book, /\/basecamp\/\$slug/);
-  assert.match(book, /\{MENU_HEADING\}/);
-  assert.match(book, /aria-expanded/);
-  assert.doesNotMatch(book, PLACEHOLDER);
+
+  const menu = readFileSync(new URL("../components/basecamp/TreatmentMenu.tsx", import.meta.url), "utf8");
+  assert.match(menu, /publicTreatmentById/);
+  assert.match(menu, /aria-expanded/);
+  assert.match(menu, /Add \$\{treatment\.name\}/);
+  assert.doesNotMatch(menu, /Mud bath|Reiki|Full body exfoliation/);
+  assert.doesNotMatch(menu, PLACEHOLDER);
+
+  const request = readFileSync(new URL("../routes/book.treatment.tsx", import.meta.url), "utf8");
+  assert.match(request, /publicTreatments\(\)/);
+  assert.doesNotMatch(request, /TREATMENTS\.map/);
+
+  const booking = readFileSync(new URL("../lib/booking/context.tsx", import.meta.url), "utf8");
+  assert.match(booking, /t\.status !== "active"/);
 });

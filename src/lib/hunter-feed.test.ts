@@ -5,6 +5,7 @@ import { predraftBlock } from "./coco-predraft.ts";
 import { contactReadyFiledToday } from "./hunter-cap.ts";
 import { HUNTER_FEED_NIGHTLY_DEFAULT, HUNTER_FEED_PER_RUN_DEFAULT, hunterFeedNightly, hunterFeedPerRun } from "./hunter-config.ts";
 import { describeFeed, fillCountryFromApollo, planArcherFeed, releaseResearchedCard, sourcedOrgCountry } from "./hunter-feed.ts";
+import { makeLineage } from "./hunter-phase.ts";
 import { handleArcherFeed } from "./hunter-feed-run.ts";
 import { applyReviewExpiry } from "./hunter-phase.ts";
 import { archiveEligible } from "./lead-archive.ts";
@@ -172,6 +173,153 @@ test("a blank country is filled only from a stored Apollo organisation row", () 
   assert.equal(plan.cards.map((row) => row.id).includes("9007199254740993"), true);
   assert.equal(plan.cards.map((row) => row.id).includes("dot"), false);
   assert.equal(plan.held.blank, 1);
+});
+
+function queueLineage(queue: "us" | "canada" | "cities", method: "apollo-campaign" | "xai-web-search" = "apollo-campaign") {
+  return makeLineage({
+    method: method === "apollo-campaign" ? "apollo-campaign" : undefined,
+    query: `campaign:tech|queue:${queue}`,
+    signals: [],
+    sourceUrl: "https://northwind.example/about",
+  });
+}
+
+test("a blank US-queue card is filled as the United States without writing apolloCountry", () => {
+  const tags = { segment: "tech", titleClass: "people", sizeBand: "51-200", country: "", fitBand: "strong" };
+  const blank = card({
+    id: "queue-us",
+    domain: "extenet.example",
+    place: "",
+    city: "Elsewhere",
+    apolloCountry: "",
+    segmentTags: tags,
+    holdReason: "country-unconfirmed",
+    lineage: queueLineage("us"),
+  });
+  assert.equal(fillCountryFromApollo(blank, TODAY).fill, null);
+  const filled = fillCountryFromApollo(blank, TODAY, [], { usSearchQueue: true });
+  assert.deepEqual(filled.fill, {
+    cardId: "queue-us",
+    domain: "extenet.example",
+    old: "",
+    new: "United States",
+    source: "search-queue-us",
+    date: TODAY,
+  });
+  assert.equal(filled.company.place, "United States");
+  assert.equal(filled.company.segmentTags?.country, "United States");
+  assert.equal(filled.company.segmentTags?.segment, "tech");
+  assert.equal(filled.company.apolloCountry, "");
+  assert.equal(filled.company.holdReason, undefined);
+  assert.equal(filled.company.review, "held");
+  const again = fillCountryFromApollo(filled.company, TODAY, [], { usSearchQueue: true });
+  assert.equal(again.fill, null);
+  assert.equal(again.company, filled.company);
+
+  const dotted = card({
+    id: "dot-us",
+    domain: "retreat.ca",
+    place: "",
+    apolloCountry: "",
+    segmentTags: undefined,
+    lineage: queueLineage("us"),
+  });
+  const fromQueue = fillCountryFromApollo(dotted, TODAY, [], { usSearchQueue: true });
+  assert.equal(fromQueue.fill?.source, "search-queue-us");
+  assert.equal(fromQueue.company.place, "United States");
+  assert.equal(fromQueue.company.apolloCountry, "");
+});
+
+test("a blank card from a Canada or Alberta queue stays blank, and an existing country is left as stored", () => {
+  const canada = card({
+    id: "queue-ca",
+    domain: "harbour.example",
+    place: "",
+    apolloCountry: "",
+    segmentTags: undefined,
+    lineage: queueLineage("canada"),
+  });
+  const cities = card({
+    id: "queue-cities",
+    domain: "calgary.example",
+    place: "",
+    apolloCountry: "",
+    segmentTags: undefined,
+    lineage: queueLineage("cities"),
+  });
+  const otherMethod = card({
+    id: "not-campaign",
+    domain: "other.example",
+    place: "",
+    apolloCountry: "",
+    segmentTags: undefined,
+    lineage: queueLineage("us", "xai-web-search"),
+  });
+  for (const row of [canada, cities, otherMethod]) {
+    const result = fillCountryFromApollo(row, TODAY, [], { usSearchQueue: true });
+    assert.equal(result.fill, null);
+    assert.equal(result.company.place, "");
+    assert.equal(result.company.apolloCountry, "");
+  }
+
+  const alreadyCanada = card({
+    id: "kept-ca",
+    domain: "kept-ca.example",
+    place: "Calgary, Alberta, Canada",
+    apolloCountry: "",
+    lineage: queueLineage("us"),
+  });
+  const keptCanada = fillCountryFromApollo(alreadyCanada, TODAY, [], { usSearchQueue: true });
+  assert.equal(keptCanada.fill, null);
+  assert.equal(keptCanada.company.place, "Calgary, Alberta, Canada");
+  assert.equal(keptCanada.company.apolloCountry, "");
+  assert.equal(keptCanada.company.segmentTags?.country, "Canada");
+
+  const alreadyUs = card({
+    id: "kept-us",
+    domain: "kept-us.example",
+    place: "Austin, United States",
+    apolloCountry: "",
+    segmentTags: { segment: "tech", titleClass: "people", sizeBand: "51-200", country: "United States", fitBand: "strong" },
+    lineage: queueLineage("us"),
+  });
+  const keptUs = fillCountryFromApollo(alreadyUs, TODAY, [], { usSearchQueue: true });
+  assert.equal(keptUs.fill, null);
+  assert.equal(keptUs.company.place, "Austin, United States");
+  assert.equal(keptUs.company.apolloCountry, "");
+});
+
+test("a stored Apollo country wins over the US queue and the nightly held feed does not apply the queue rule", () => {
+  const named = card({
+    id: "apollo-wins",
+    domain: "harbour.example",
+    place: "",
+    apolloCountry: "Canada",
+    apolloOrgId: "org-harbour",
+    segmentTags: undefined,
+    lineage: queueLineage("us"),
+  });
+  const fromCard = fillCountryFromApollo(named, TODAY, [], { usSearchQueue: true });
+  assert.equal(fromCard.fill?.new, "Canada");
+  assert.equal(fromCard.fill?.source, "apollo-row");
+  assert.equal(fromCard.company.place, "Canada");
+  assert.equal(fromCard.company.apolloCountry, "Canada");
+
+  const held = card({
+    id: "held-us",
+    domain: "held-us.example",
+    place: "",
+    apolloCountry: "",
+    segmentTags: undefined,
+    review: "held",
+    lineage: queueLineage("us"),
+  });
+  const plan = planArcherFeed({ companies: [held], today: TODAY, nightly: 48, perRun: 24 });
+  assert.equal(plan.fills.length, 0);
+  assert.equal(plan.cards.length, 0);
+  assert.equal(plan.companies[0]?.place, "");
+  assert.equal(plan.companies[0]?.apolloCountry, "");
+  assert.equal(plan.companies[0]?.review, "held");
 });
 
 test("held cards stay out of cleanup, and fed cards stay off the send lists until Archer has enriched a contact-ready card", () => {

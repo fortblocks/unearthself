@@ -45,6 +45,7 @@ export function BookingProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const addTreatment = useCallback((t: Treatment) => {
+    if (t.status !== "active") return;
     setLines((prev) => [
       ...prev,
       {

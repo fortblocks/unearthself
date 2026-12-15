@@ -8,7 +8,7 @@ import { HUNTER_DAILY_CARD_TARGET } from "../data/hunter-profile.ts";
 import { ARCHER_FACT_RETURN, handleArcherFacts } from "./archer-facts.ts";
 import { applyApolloContact } from "./apollo.ts";
 import { applyHunterApolloEmail } from "./hunter-consent.ts";
-import { leadOnDesk } from "./lead-card-view.ts";
+import { leadInPhaseOne, leadOnDesk } from "./lead-card-view.ts";
 import { canonicalUsState, consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { useConsentClockForTests } from "./lead-consent-clock.ts";
 import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
@@ -26,6 +26,7 @@ import {
 } from "./coco-predraft.ts";
 import { handleHunterRead } from "./hunter-read.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
+import { makeLineage } from "./hunter-phase.ts";
 import { HUNTER_OUTREACH_KEY, OUTREACH_SEND_ENABLED, type OutreachRecord, type WakeFetch } from "./hunter-outreach.ts";
 import {
   LEADS_KEY,
@@ -192,7 +193,18 @@ function openCountryCard(over: Partial<Company> & { id: string }): Company {
     ...(over.hook !== undefined ? { hook: over.hook } : {}),
     ...(over.signals !== undefined ? { signals: over.signals } : {}),
     ...(over.facts !== undefined ? { facts: over.facts } : {}),
+    ...(over.lineage !== undefined ? { lineage: over.lineage } : {}),
+    ...(over.holdReason !== undefined ? { holdReason: over.holdReason } : {}),
   };
+}
+
+function searchQueueLineage(queue: "us" | "canada" | "cities") {
+  return makeLineage({
+    method: "apollo-campaign",
+    query: `campaign:tech|queue:${queue}|brief:distributed`,
+    signals: [],
+    sourceUrl: "https://northwind.example/about",
+  });
 }
 
 function archerPost(cardId: string, body: Record<string, unknown>) {
@@ -1933,5 +1945,245 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(stored.signals, undefined);
     assert.equal(stored.facts, undefined);
     assert.equal(leadOnDesk(stored), true);
+  });
+
+  test("a blank US-queue card is filled as the United States and a sourced post hands it to Coco", async () => {
+    const redis = use(memoryRedis());
+    const tags = { segment: "tech", titleClass: "people", sizeBand: "51-200", country: "", fitBand: "strong" };
+    const card = openCountryCard({
+      id: "queue-us",
+      domain: "extenet.example",
+      apolloCountry: "",
+      segmentTags: tags,
+      holdReason: "country-unconfirmed",
+      lineage: searchQueueLineage("us"),
+    });
+    assert.equal(leadOnDesk(card), false);
+    assert.equal(leadInPhaseOne(card), false);
+    await seed(redis, [card]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    const calls: WakeCall[] = [];
+    let coco = "";
+    const lines = await withInfo(async () => {
+      const posted = await handleArcherFacts(
+        archerPost("queue-us", {
+          hook: { text: HOOK, sourceUrl: "https://extenet.example/about", sourceDate: "2026-11-01", kind: "offsite" },
+        }),
+        wakeFetch(calls),
+      );
+      assert.equal(posted.status, 200);
+      coco = ((await posted.json()) as { coco?: string }).coco ?? "";
+    });
+    assert.equal(coco, "woken");
+    assert.deepEqual(calls, [{ url: "https://hooks.example/coco", cardId: "queue-us" }]);
+    const fills = countryFillLogs(lines);
+    assert.equal(fills.length, 1);
+    assert.equal(fills[0]?.source, "search-queue-us");
+    assert.equal(fills[0]?.new, "United States");
+    assert.equal(fills[0]?.old, "");
+    assert.equal(fills[0]?.cardId, "queue-us");
+    assert.equal(fills[0]?.domain, "extenet.example");
+    assert.equal(fills[0]?.date, edmontonToday());
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "queue-us");
+    assert.ok(stored);
+    assert.equal(stored.place, "United States");
+    assert.equal(stored.segmentTags?.country, "United States");
+    assert.equal(stored.segmentTags?.segment, "tech");
+    assert.equal(stored.apolloCountry, "");
+    assert.equal(stored.holdReason, undefined);
+    assert.equal(stored.review, "unreviewed");
+    assert.equal(leadInPhaseOne(stored), true);
+    assert.equal(leadOnDesk(stored), true);
+    assert.equal(isSourcedFact(stored), true);
+    assert.equal(consentDesk(stored).country, "United States");
+    const gaps = consentDesk(stored).lines.filter((line) => line.missing).map((line) => line.label);
+    assert.equal(gaps.includes("country"), false);
+    const again = await withInfo(async () => {
+      const posted = await handleArcherFacts(
+        archerPost("queue-us", {
+          hook: { text: HOOK, sourceUrl: "https://extenet.example/about", sourceDate: "2026-11-01", kind: "offsite" },
+        }),
+        wakeFetch([]),
+      );
+      assert.equal(posted.status, 200);
+    });
+    assert.equal(countryFillLogs(again).length, 0);
+    const repeated = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "queue-us");
+    assert.deepEqual(repeated, stored);
+  });
+
+  test("a noFact post fills a blank US-queue card and leaves apolloCountry blank", async () => {
+    const redis = use(memoryRedis());
+    const card = openCountryCard({
+      id: "queue-us-nofact",
+      domain: "span.example",
+      apolloCountry: "",
+      lineage: searchQueueLineage("us"),
+    });
+    await seed(redis, [card]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    let letter = "";
+    const lines = await withInfo(async () => {
+      const posted = await handleArcherFacts(
+        archerPost("queue-us-nofact", {
+          noFact: true,
+          reason: "No dated fact on the about page.",
+          checkedOn: edmontonToday(),
+        }),
+      );
+      assert.equal(posted.status, 200);
+      const body = (await posted.json()) as { noFact?: boolean; letter?: string };
+      assert.equal(body.noFact, true);
+      letter = body.letter ?? "";
+    });
+    assert.equal(letter, "letter");
+    const fills = countryFillLogs(lines);
+    assert.equal(fills.length, 1);
+    assert.equal(fills[0]?.source, "search-queue-us");
+    assert.equal(fills[0]?.new, "United States");
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "queue-us-nofact");
+    assert.ok(stored);
+    assert.equal(stored.place, "United States");
+    assert.equal(stored.apolloCountry, "");
+    assert.equal(stored.hook, undefined);
+    assert.equal(leadOnDesk(stored), true);
+    const again = await withInfo(async () => {
+      const posted = await handleArcherFacts(
+        archerPost("queue-us-nofact", {
+          noFact: true,
+          reason: "No dated fact on the about page.",
+          checkedOn: edmontonToday(),
+        }),
+      );
+      assert.equal(posted.status, 200);
+    });
+    assert.equal(countryFillLogs(again).length, 0);
+    const repeated = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "queue-us-nofact");
+    assert.equal(repeated?.place, "United States");
+    assert.equal(repeated?.apolloCountry, "");
+    assert.deepEqual(repeated, stored);
+  });
+
+  test("a blank card from a Canada or Alberta queue stays blank on an Archer post", async () => {
+    const redis = use(memoryRedis());
+    const canada = openCountryCard({
+      id: "queue-ca",
+      domain: "harbour.example",
+      apolloCountry: "",
+      lineage: searchQueueLineage("canada"),
+    });
+    const cities = openCountryCard({
+      id: "queue-cities",
+      domain: "retreat.ca",
+      apolloCountry: "",
+      lineage: searchQueueLineage("cities"),
+    });
+    await seed(redis, [canada, cities]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    for (const id of ["queue-ca", "queue-cities"] as const) {
+      const calls: WakeCall[] = [];
+      let coco = "";
+      const lines = await withInfo(async () => {
+        const posted = await handleArcherFacts(
+          archerPost(id, {
+            hook: { text: HOOK, sourceUrl: `https://${id}.example/about`, sourceDate: "2026-11-01", kind: "offsite" },
+          }),
+          wakeFetch(calls),
+        );
+        assert.equal(posted.status, 200);
+        coco = ((await posted.json()) as { coco?: string }).coco ?? "";
+      });
+      assert.equal(coco, "ineligible");
+      assert.deepEqual(calls, []);
+      assert.equal(countryFillLogs(lines).length, 0);
+      const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === id);
+      assert.ok(stored);
+      assert.equal(stored.place, "");
+      assert.equal(stored.apolloCountry, "");
+      assert.equal(stored.segmentTags, undefined);
+      assert.equal(leadOnDesk(stored), false);
+      assert.equal(leadInPhaseOne(stored), false);
+    }
+  });
+
+  test("an existing country on a US-queue card is not replaced", async () => {
+    const redis = use(memoryRedis());
+    const canadaTags = { segment: "tech", titleClass: "people", sizeBand: "51-200", country: "Canada", fitBand: "strong" };
+    const usTags = { segment: "tech", titleClass: "people", sizeBand: "51-200", country: "United States", fitBand: "strong" };
+    await seed(redis, [
+      openCountryCard({
+        id: "kept-ca",
+        domain: "kept-ca.example",
+        place: "Calgary, Alberta, Canada",
+        apolloCountry: "",
+        segmentTags: canadaTags,
+        lineage: searchQueueLineage("us"),
+      }),
+      openCountryCard({
+        id: "kept-us",
+        domain: "kept-us.example",
+        place: "Austin, United States",
+        apolloCountry: "",
+        segmentTags: usTags,
+        lineage: searchQueueLineage("us"),
+      }),
+    ]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    for (const id of ["kept-ca", "kept-us"] as const) {
+      const lines = await withInfo(async () => {
+        const posted = await handleArcherFacts(
+          archerPost(id, {
+            hook: { text: HOOK, sourceUrl: `https://${id}.example/about`, sourceDate: "2026-11-01", kind: "offsite" },
+          }),
+        );
+        assert.equal(posted.status, 200);
+      });
+      assert.equal(countryFillLogs(lines).length, 0);
+    }
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const keptCanada = book?.companies.find((item) => item.id === "kept-ca");
+    const keptUs = book?.companies.find((item) => item.id === "kept-us");
+    assert.equal(keptCanada?.place, "Calgary, Alberta, Canada");
+    assert.equal(keptCanada?.apolloCountry, "");
+    assert.deepEqual(keptCanada?.segmentTags, canadaTags);
+    assert.equal(keptUs?.place, "Austin, United States");
+    assert.equal(keptUs?.apolloCountry, "");
+    assert.deepEqual(keptUs?.segmentTags, usTags);
+  });
+
+  test("a stored Apollo country wins over the US search queue", async () => {
+    const redis = use(memoryRedis());
+    const card = openCountryCard({
+      id: "apollo-wins",
+      domain: "harbour.example",
+      apolloCountry: "Canada",
+      apolloOrgId: "org-harbour",
+      lineage: searchQueueLineage("us"),
+    });
+    await seed(redis, [card]);
+    process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
+    const lines = await withInfo(async () => {
+      const posted = await handleArcherFacts(
+        archerPost("apollo-wins", {
+          hook: { text: HOOK, sourceUrl: "https://harbour.example/about", sourceDate: "2026-11-01", kind: "offsite" },
+        }),
+      );
+      assert.equal(posted.status, 200);
+    });
+    const fills = countryFillLogs(lines);
+    assert.equal(fills.length, 1);
+    assert.equal(fills[0]?.source, "apollo-row");
+    assert.equal(fills[0]?.new, "Canada");
+    const stored = (await redis.get<{ companies: Company[] }>(LEADS_KEY))?.companies.find((item) => item.id === "apollo-wins");
+    assert.ok(stored);
+    assert.equal(stored.place, "Canada");
+    assert.equal(stored.segmentTags?.country, "Canada");
+    assert.equal(stored.apolloCountry, "Canada");
   });
 });

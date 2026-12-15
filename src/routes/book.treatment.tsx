@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { FormEvent, useState } from "react";
 import { ENQUIRY_MAIL, enquiryMailto, sendEnquiryAlert } from "@/lib/enquiry";
-import { TREATMENTS } from "@/data/treatments";
+import { publicTreatments } from "@/data/treatments";
 
 export const Route = createFileRoute("/book/treatment")({
   component: TreatmentHold,
@@ -52,7 +52,7 @@ function TreatmentHold() {
             Treatment
             <select name="treatment" required className="border border-coal/15 bg-white px-3 py-2.5 outline-none focus:border-ember">
               <option value="">Choose one</option>
-              {TREATMENTS.map((t) => (
+              {publicTreatments().map((t) => (
                 <option key={t.id} value={t.name}>
                   {t.name} ({t.mins})
                 </option>
