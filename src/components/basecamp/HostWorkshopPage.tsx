@@ -1,25 +1,29 @@
+import { Fragment } from "react";
 import { Link } from "@tanstack/react-router";
 import { offeringById } from "@/data/basecampOfferings";
 import { HOST_BRIDGE, HOST_ENQUIRY, HOST_OTHER, HOST_SEPARATE } from "@/data/basecampPages";
 import { OPTIONAL_WORKSHOP_SPACES, PRIMARY_SPACES } from "@/data/basecampSpaces";
 import { FieldList } from "@/components/basecamp/Placeholder";
+import { Divider } from "@/components/site/Divider";
 import { emberLink, textLink } from "@/components/basecamp/linkStyles";
 
 const summary = offeringById("host")?.summary ?? "";
 
 export function HostWorkshopPage() {
   return (
-    <article className="px-6 pt-32 pb-20">
-      <div className="mx-auto max-w-3xl">
+    <article className="pt-32 pb-20">
+      <div className="mx-auto max-w-3xl px-6">
         <p className="mb-4 text-[0.72rem] tracking-[0.28em] text-sandstone uppercase">Coming soon</p>
         <h1 className="font-display text-[clamp(2.4rem,6vw,4.6rem)] leading-[0.9] uppercase">Host a workshop</h1>
         <p className="mt-6 text-lg text-fossil/80">{summary}</p>
         <p className="mt-4 text-lg text-fossil/80">{HOST_BRIDGE}</p>
       </div>
 
-      <div className="mx-auto mt-8 max-w-3xl">
+      <div className="mt-8">
         {PRIMARY_SPACES.map((space) => (
-          <section key={space.id} className="border-t border-fossil/10 py-12" aria-labelledby={`space-${space.id}`}>
+          <Fragment key={space.id}>
+          <Divider />
+          <section className="mx-auto max-w-3xl px-6 py-12" aria-labelledby={`space-${space.id}`}>
             <h2 id={`space-${space.id}`} className="font-display text-4xl uppercase">
               {space.name}
             </h2>
@@ -38,9 +42,11 @@ export function HostWorkshopPage() {
               ]}
             />
           </section>
+          </Fragment>
         ))}
 
-        <section className="border-t border-fossil/10 py-12" aria-labelledby="other-spaces">
+        <Divider />
+        <section className="mx-auto max-w-3xl px-6 py-12" aria-labelledby="other-spaces">
           <h2 id="other-spaces" className="font-display text-4xl uppercase">
             Other spaces
           </h2>
@@ -62,7 +68,8 @@ export function HostWorkshopPage() {
           </div>
         </section>
 
-        <section className="border-t border-fossil/10 py-12" aria-labelledby="host-enquiry">
+        <Divider />
+        <section className="mx-auto max-w-3xl px-6 py-12" aria-labelledby="host-enquiry">
           <h2 id="host-enquiry" className="font-display text-4xl uppercase">
             Enquire
           </h2>

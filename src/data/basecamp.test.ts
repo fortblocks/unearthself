@@ -52,8 +52,48 @@ test("temporary images are the building photo, captioned on every use", () => {
   const menu = readFileSync(new URL("../components/basecamp/TreatmentMenu.tsx", import.meta.url), "utf8");
   assert.equal((landing.match(/TEMP_IMAGE_CAPTION/g) ?? []).length, 3);
   assert.equal((menu.match(/TEMP_IMAGE_CAPTION/g) ?? []).length, 3);
+  assert.match(landing, /offering\.image\.src === "\/images\/basecamp\/building\.jpg"/);
+  assert.deepEqual(
+    BASECAMP_OFFERINGS.filter((offering) => offering.image.src === "/images/basecamp/building.jpg").map((offering) => offering.id),
+    ["treatments", "classes", "host", "venue"],
+  );
   assert.doesNotMatch(landing, /lounge\.jpg|reception\.jpg/);
   assert.doesNotMatch(menu, /lounge\.jpg|reception\.jpg/);
+  const renderedPages = [
+    "../components/basecamp/BasecampLanding.tsx",
+    "../components/basecamp/TreatmentMenu.tsx",
+    "../components/basecamp/ClassesPage.tsx",
+    "../components/basecamp/HostWorkshopPage.tsx",
+    "../components/basecamp/VenueRentalsPage.tsx",
+    "../routes/basecamp.treatments.tsx",
+  ];
+  for (const page of renderedPages) {
+    const source = readFileSync(new URL(page, import.meta.url), "utf8");
+    if (source.includes("building.jpg")) assert.match(source, /TEMP_IMAGE_CAPTION/);
+  }
+});
+
+test("the offerings menu uses the Bootcamp hairline", () => {
+  const landing = readFileSync(new URL("../components/basecamp/BasecampLanding.tsx", import.meta.url), "utf8");
+  const nav = landing.slice(landing.indexOf('aria-label="Basecamp offerings"'), landing.indexOf("</nav>"));
+  assert.doesNotMatch(nav, /border-b/);
+  const afterNav = landing.slice(landing.indexOf("</nav>"), landing.indexOf("{STORY_LABEL}"));
+  assert.match(afterNav, /<Divider \/>/);
+});
+
+test("host and venue section breaks are the Bootcamp hairline", () => {
+  const host = readFileSync(new URL("../components/basecamp/HostWorkshopPage.tsx", import.meta.url), "utf8");
+  const venue = readFileSync(new URL("../components/basecamp/VenueRentalsPage.tsx", import.meta.url), "utf8");
+  const classes = readFileSync(new URL("../components/basecamp/ClassesPage.tsx", import.meta.url), "utf8");
+  const menu = readFileSync(new URL("../components/basecamp/TreatmentMenu.tsx", import.meta.url), "utf8");
+  const rows = readFileSync(new URL("../components/basecamp/Placeholder.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(host, /border-t/);
+  assert.doesNotMatch(venue, /border-t/);
+  assert.match(host, /<Divider \/>/);
+  assert.match(venue, /<Divider \/>/);
+  assert.match(classes, /border-b border-fossil\/10/);
+  assert.match(menu, /border-b border-fossil\/10/);
+  assert.match(rows, /border-b border-fossil\/10/);
 });
 
 test("classes stay empty until a class is confirmed, with no placeholder sections", () => {

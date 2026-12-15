@@ -49,7 +49,7 @@ export function BasecampLanding() {
         </div>
       </section>
 
-      <nav aria-label="Basecamp offerings" className="border-b border-fossil/10 px-6 py-6">
+      <nav aria-label="Basecamp offerings" className="px-6 py-6">
         <ul className="mx-auto flex max-w-5xl flex-col gap-2 sm:flex-row sm:flex-wrap">
           {BASECAMP_OFFERINGS.map((offering) => (
             <li key={offering.id} className="sm:min-w-[10.5rem] sm:flex-1">
@@ -60,6 +60,7 @@ export function BasecampLanding() {
           ))}
         </ul>
       </nav>
+      <Divider />
 
       <section className="px-6 py-20">
         <div className="mx-auto max-w-3xl">
@@ -90,7 +91,7 @@ export function BasecampLanding() {
                 <div className="aspect-[4/3] overflow-hidden bg-shale">
                   <OfferingThumb image={offering.image} />
                 </div>
-                {offering.image.temporaryId ? (
+                {offering.image.src === "/images/basecamp/building.jpg" ? (
                   <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
                 ) : null}
               </figure>
