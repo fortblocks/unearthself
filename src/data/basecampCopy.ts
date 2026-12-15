@@ -1,21 +1,35 @@
-export const HERO_KICKER = "Right in the middle of Drumheller";
+/** Working draft, BASECAMP WEBSITE COPY, section 1. Wording is the draft. */
 
-export const HERO_SENTENCE =
-  "Our refurbished spa in downtown Drumheller, where you warm up slowly and finish the afternoon on a treatment table.";
+export const HERO_KICKER = "Wellness in the heart of the valley";
 
-export const STORY_LABEL = "The story of a visit";
+export const HERO_SENTENCE = "A place to reset, reconnect and experience something different.";
 
-export const WHAT_IT_IS = "An afternoon of heat, cold and quiet.";
+export const STORY_LABEL = "Return to center";
+
+export const WHAT_IT_IS = "A place to gather, restore and explore.";
 
 export const WHAT_IT_IS_PARAGRAPHS = [
-  "You come in from downtown Drumheller with the Badlands still on the horizon, and the first thing to do is nothing at all. You hang up your coat, take a breath, and let the day you arrived with sit a little further back.",
-  "From there, the Fire and Ice room holds a shared infrared sauna, a salt stone steam room, a cold plunge and baths. You can book one of them, or take the Fire and Ice circuit. The single infrared sauna is a private option if you want the heat to yourself.",
-  "Later you settle onto a treatment table, one person at a time in a private room. Haven guests can book Basecamp during a stay. If you live in town, or you are only in Drumheller for the day, you are just as welcome.",
+  "Basecamp is a multi-faceted space for wellness, connection and belonging.",
+  "Across three distinct spaces, you'll find room for quiet reflection, personal restoration, shared experiences and gatherings of all kinds.",
+  "Spend time in the Thermal Circuit, book a restorative treatment, explore a class or workshop, or bring people together for a retreat or private event.",
+  "Whether you're visiting the Valley or part of the local community, Basecamp offers a place to pause, reconnect and restore body, mind and spirit.",
 ];
 
-export const MENU_LABEL = "Planning your afternoon";
+export const VISIT_LABEL = "Plan your visit";
 
-export const MENU_HEADING = "Everything on the menu.";
+export const VISIT_INTRO =
+  "Located in Drumheller, Alberta, Basecamp welcomes visitors from near and far. Whether you're joining us for a treatment, class, retreat or private event, we're here to help you make the most of your time in the Valley.";
 
+export const VISIT_LOCATION = "Drumheller, Alberta, Canada. 356 4 St. W";
+
+export const VISIT_MAPS =
+  "https://www.google.com/maps/search/?api=1&query=356%204%20St.%20W%2C%20Drumheller%2C%20Alberta%2C%20Canada";
+
+export const VISIT_ACCOMMODATION =
+  "Explore stays at The Haven and our nearby accommodation partner, Canalta.";
+
+export const VISIT_INQUIRIES = "Get in touch with our team to plan your visit.";
+
+/** Existing menu note, kept for the treatments page. Not new copy. */
 export const MENU_NOTE =
   "Prices in Canadian dollars, from a single sauna or steam to a full afternoon.";
