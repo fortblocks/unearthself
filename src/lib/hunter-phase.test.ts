@@ -883,6 +883,237 @@ test("the alarm key has three forms, and only the primary request is authorized"
   }
 });
 
+const ALARM_URL = "https://rex.example/hook?token=hook-query-9f3c";
+const ALARM_CC_1 = "https://bo.example/hook?cc=hook-query-cc1";
+const ALARM_CC_2 = "https://derek.example/hook?cc=hook-query-cc2";
+const ALARM_KEY = "alarm-key-7c2e";
+const ALARM_BODY = "request-body-canary-91";
+const ALARM_RESPONSE_BODY = "response-body-canary-44aa";
+
+function captureConsole() {
+  const lines: string[] = [];
+  const previous = {
+    log: console.log,
+    info: console.info,
+    warn: console.warn,
+    error: console.error,
+  };
+  const capture = (...args: unknown[]) => {
+    lines.push(args.map((item) => String(item)).join(" "));
+  };
+  console.log = capture;
+  console.info = capture;
+  console.warn = capture;
+  console.error = capture;
+  return {
+    lines,
+    restore() {
+      console.log = previous.log;
+      console.info = previous.info;
+      console.warn = previous.warn;
+      console.error = previous.error;
+    },
+  };
+}
+
+function assertAlarmLogSafe(lines: string[]) {
+  const record = lines.join("\n");
+  const forbidden = [
+    ALARM_URL,
+    ALARM_CC_1,
+    ALARM_CC_2,
+    ALARM_KEY,
+    "hook-query-9f3c",
+    "hook-query-cc1",
+    "hook-query-cc2",
+    "rex.example",
+    "bo.example",
+    "derek.example",
+    "https://",
+    "http://",
+    ALARM_BODY,
+    ALARM_RESPONSE_BODY,
+    "Bearer",
+    "authorization",
+    "content-type",
+    "HUNTER_ALARM_WEBHOOK_KEY",
+  ];
+  for (const secret of forbidden) assert.equal(record.toLowerCase().includes(secret.toLowerCase()), false);
+  assert.equal(/\?/.test(record), false);
+}
+
+function alarmLogEntries(lines: string[]) {
+  return lines.map((line) => JSON.parse(line) as { hunter: string; target: string; outcome: string; status?: number; ms: number });
+}
+
+test("a 2xx alarm post is logged as ok with a positional label and no url or key", async () => {
+  const seen = captureConsole();
+  try {
+    const posts = await deliverAlarmWebhooks({
+      targets: alarmWebhookTargets({
+        HUNTER_ALARM_WEBHOOK_URL: ALARM_URL,
+        HUNTER_ALARM_CC_WEBHOOK_URLS: `${ALARM_CC_1}, ${ALARM_CC_2}`,
+      }),
+      authorization: ALARM_KEY,
+      body: JSON.stringify({ what: [ALARM_BODY] }),
+      fetchImpl: async () => new Response(ALARM_RESPONSE_BODY, { status: 200 }),
+    });
+    assert.deepEqual(
+      posts.map((post) => post.ok),
+      [true, true, true],
+    );
+    assert.deepEqual(
+      posts.map((post) => post.name),
+      ["Rex", "Bo", "Derek"],
+    );
+    const entries = alarmLogEntries(seen.lines);
+    assert.deepEqual(
+      entries.map((entry) => entry.target),
+      ["primary", "cc-1", "cc-2"],
+    );
+    assert.deepEqual(
+      entries.map((entry) => entry.outcome),
+      ["ok", "ok", "ok"],
+    );
+    for (const entry of entries) {
+      assert.equal(entry.hunter, "alarm-webhook");
+      assert.equal(entry.status, 200);
+      assert.equal(Number.isInteger(entry.ms) && entry.ms >= 0, true);
+      assert.deepEqual(Object.keys(entry).sort(), ["hunter", "ms", "outcome", "status", "target"]);
+    }
+    assertAlarmLogSafe(seen.lines);
+  } finally {
+    seen.restore();
+  }
+});
+
+test("a non-2xx alarm post is logged as http-error with the status and no url or key", async () => {
+  const seen = captureConsole();
+  try {
+    const posts = await deliverAlarmWebhooks({
+      targets: alarmWebhookTargets({ HUNTER_ALARM_WEBHOOK_URL: ALARM_URL }),
+      authorization: ALARM_KEY,
+      body: ALARM_BODY,
+      fetchImpl: async () => new Response(ALARM_RESPONSE_BODY, { status: 503 }),
+    });
+    assert.equal(posts[0]?.ok, false);
+    assert.equal(posts[0]?.name, "Rex");
+    const entries = alarmLogEntries(seen.lines);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.hunter, "alarm-webhook");
+    assert.equal(entries[0]?.target, "primary");
+    assert.equal(entries[0]?.outcome, "http-error");
+    assert.equal(entries[0]?.status, 503);
+    assert.equal(Number.isInteger(entries[0]?.ms) && (entries[0]?.ms ?? -1) >= 0, true);
+    assertAlarmLogSafe(seen.lines);
+  } finally {
+    seen.restore();
+  }
+});
+
+test("an alarm post that hits the timeout is logged as timeout and no url or key", async () => {
+  const seen = captureConsole();
+  try {
+    const posts = await deliverAlarmWebhooks({
+      targets: alarmWebhookTargets({ HUNTER_ALARM_WEBHOOK_URL: ALARM_URL }),
+      authorization: ALARM_KEY,
+      body: ALARM_BODY,
+      timeoutMs: 8_000,
+      fetchImpl: async () => {
+        throw new DOMException(`The operation was aborted due to timeout ${ALARM_URL} ${ALARM_KEY}`, "TimeoutError");
+      },
+    });
+    assert.equal(posts[0]?.ok, false);
+    const wrapped = await deliverAlarmWebhooks({
+      targets: alarmWebhookTargets({ HUNTER_ALARM_WEBHOOK_URL: ALARM_URL }),
+      authorization: ALARM_KEY,
+      body: ALARM_BODY,
+      fetchImpl: async () => {
+        throw new TypeError(`fetch failed ${ALARM_URL}`, { cause: new DOMException(`timeout ${ALARM_KEY}`, "TimeoutError") });
+      },
+    });
+    assert.equal(wrapped[0]?.ok, false);
+    const entries = alarmLogEntries(seen.lines);
+    assert.equal(entries.length, 2);
+    assert.deepEqual(
+      entries.map((entry) => entry.outcome),
+      ["timeout", "timeout"],
+    );
+    for (const entry of entries) {
+      assert.equal(entry.target, "primary");
+      assert.equal(entry.status, undefined);
+      assert.equal(Number.isInteger(entry.ms) && entry.ms >= 0, true);
+      assert.deepEqual(Object.keys(entry).sort(), ["hunter", "ms", "outcome", "target"]);
+    }
+    assertAlarmLogSafe(seen.lines);
+  } finally {
+    seen.restore();
+  }
+});
+
+test("a thrown alarm post error is logged as network-error and no url or key", async () => {
+  const seen = captureConsole();
+  try {
+    const posts = await deliverAlarmWebhooks({
+      targets: alarmWebhookTargets({ HUNTER_ALARM_CC_WEBHOOK_URLS: ALARM_CC_1 }),
+      authorization: ALARM_KEY,
+      body: ALARM_BODY,
+      fetchImpl: async (url, init) => {
+        throw new TypeError(`fetch failed ${url} ${init.headers.Authorization ?? ""} ${ALARM_KEY} ${ALARM_RESPONSE_BODY}`);
+      },
+    });
+    assert.equal(posts[0]?.ok, false);
+    assert.equal(posts[0]?.name, "Bo");
+    const entries = alarmLogEntries(seen.lines);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.target, "cc-1");
+    assert.equal(entries[0]?.outcome, "network-error");
+    assert.equal(entries[0]?.status, undefined);
+    assert.equal(Number.isInteger(entries[0]?.ms) && (entries[0]?.ms ?? -1) >= 0, true);
+    assert.deepEqual(Object.keys(entries[0] ?? {}).sort(), ["hunter", "ms", "outcome", "target"]);
+    assertAlarmLogSafe(seen.lines);
+  } finally {
+    seen.restore();
+  }
+});
+
+test("an alarm post skipped for time is logged as skipped-time and does not call the webhook", async () => {
+  const seen = captureConsole();
+  try {
+    const posts = await deliverAlarmWebhooks({
+      targets: alarmWebhookTargets({
+        HUNTER_ALARM_WEBHOOK_URL: ALARM_URL,
+        HUNTER_ALARM_CC_WEBHOOK_URLS: ALARM_CC_2,
+      }),
+      authorization: ALARM_KEY,
+      body: ALARM_BODY,
+      timeoutFor: () => 499,
+      fetchImpl: async (url) => {
+        throw new Error(`should not post ${url} ${ALARM_KEY}`);
+      },
+    });
+    assert.deepEqual(
+      posts.map((post) => [post.name, post.ok]),
+      [
+        ["Rex", false],
+        ["Bo", false],
+      ],
+    );
+    const entries = alarmLogEntries(seen.lines);
+    assert.deepEqual(
+      entries.map((entry) => [entry.target, entry.outcome, entry.status]),
+      [
+        ["primary", "skipped-time", undefined],
+        ["cc-1", "skipped-time", undefined],
+      ],
+    );
+    for (const entry of entries) assert.equal(Number.isInteger(entry.ms) && entry.ms >= 0, true);
+    assertAlarmLogSafe(seen.lines);
+  } finally {
+    seen.restore();
+  }
+});
+
 test("a permanent do-not-contact replaces a temporary entry for the same domain or email", () => {
   const skip = makeDncEntry({ domain: "acme.example", reason: "skipped", today: "2026-11-01" });
   const dont = makeDncEntry({ domain: "acme.example", reason: "dont-contact", today: "2026-11-19" });
