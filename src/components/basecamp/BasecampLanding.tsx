@@ -27,7 +27,7 @@ export function BasecampLanding() {
   return (
     <>
       <section className="relative flex min-h-[70vh] items-end overflow-hidden">
-        {/* TEMP IMAGE: stand-in from building.jpg until a real Thermal Circuit photograph arrives. */}
+        {/* TEMP IMAGE: stand-in from lounge.jpg. Adapted thermal-circuit file was missing. Replace with a real photo. */}
         <img src={thermal.src} alt={thermal.alt} className="absolute inset-0 h-full w-full object-cover" />
         <div className="absolute inset-0 bg-gradient-to-t from-coal via-coal/55 to-coal/20" />
         <div className="relative z-10 mx-auto w-full max-w-5xl px-6 pb-16 pt-28">
@@ -91,7 +91,7 @@ export function BasecampLanding() {
                 <div className="aspect-[4/3] overflow-hidden bg-shale">
                   <OfferingThumb image={offering.image} />
                 </div>
-                {offering.image.src === "/images/basecamp/building.jpg" ? (
+                {offering.image.temporaryId || offering.image.src === "/images/basecamp/building.jpg" ? (
                   <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
                 ) : null}
               </figure>
@@ -161,7 +161,7 @@ function OfferingThumb({ image }: { image: OfferingImage }) {
   if (image.temporaryId === "thermal-circuit") {
     return (
       <>
-        {/* TEMP IMAGE: stand-in from building.jpg until a real Thermal Circuit photograph arrives. */}
+        {/* TEMP IMAGE: stand-in from lounge.jpg. Adapted thermal-circuit file was missing. Replace with a real photo. */}
         <img src={image.src} alt={image.alt} className="h-full w-full object-cover" />
       </>
     );
@@ -169,7 +169,7 @@ function OfferingThumb({ image }: { image: OfferingImage }) {
   if (image.temporaryId === "treatment-space") {
     return (
       <>
-        {/* TEMP IMAGE: stand-in from building.jpg until a real treatment-space photograph arrives. */}
+        {/* TEMP IMAGE: stand-in from reception.jpg. Adapted treatment-space file was missing. Replace with a real photo. */}
         <img src={image.src} alt={image.alt} className="h-full w-full object-cover" />
       </>
     );
