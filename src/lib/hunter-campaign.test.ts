@@ -30,6 +30,7 @@ import {
   needsAnotherPage,
   nextWeights,
   pageDropNote,
+  campaignPageLog,
   phaseOneCountry,
   rankOrganizations,
   regionForDraw,
@@ -41,9 +42,9 @@ import {
   suggestSegment,
   withMondaySuggestion,
 } from "./hunter-campaign.ts";
-import { companySearchParams, peopleSearchBody, readApolloOrganization } from "./apollo.ts";
+import { companySearchParams, peopleSearchBody, readApolloOrganization, searchApolloPeople } from "./apollo.ts";
 import { normalizeDomain } from "./lead-score.ts";
-import { HUNTER_REGION_WEIGHTS, regionWeightForPlace } from "../data/hunter-profile.ts";
+import { HUNTER_DAILY_CARD_TARGET, HUNTER_REGION_WEIGHTS, regionWeightForPlace } from "../data/hunter-profile.ts";
 import { fileHunterCards, verifyHunterDrafts, type HunterDraft } from "./leads-hunter.ts";
 
 function org(over: Partial<ApolloOrganization> = {}): ApolloOrganization {
@@ -687,4 +688,307 @@ test("a domain dropped for id-collision is not requeued and the next draw is a d
   );
   const again = takeQueued(next.state, new Set(), 8);
   assert.equal(again.taken.length, 0);
+});
+
+const PEOPLE_KEY = "test-key-should-not-leak";
+const PEOPLE_WEEK = "2026-12-15";
+
+function personRow(id: string, name?: string) {
+  const row: Record<string, unknown> = {
+    id,
+    title: "Head of People",
+    email: "ada@secret.example",
+    organization: {
+      id: `org-${id}`,
+      name: `Northwind ${id}`,
+      primary_domain: `${id}.example`,
+      city: "Calgary",
+      state: "Alberta",
+      country: "Canada",
+    },
+  };
+  if (name) row.name = name;
+  return row;
+}
+
+async function searchPeople(input: {
+  page: number;
+  perPage: number;
+  people: unknown[];
+  pagination?: Record<string, unknown>;
+  totalEntries?: number;
+}) {
+  const body: Record<string, unknown> = { people: input.people };
+  if (input.pagination) body.pagination = input.pagination;
+  if (input.totalEntries != null) body.total_entries = input.totalEntries;
+  const result = await searchApolloPeople({
+    locations: ["Alberta, Canada"],
+    page: input.page,
+    perPage: input.perPage,
+    apiKey: PEOPLE_KEY,
+    sleep: async () => {},
+    fetchImpl: async () => new Response(JSON.stringify(body), { status: 200 }),
+  });
+  if ("failure" in result) throw new Error(result.failure);
+  return result;
+}
+
+function acceptPeople(
+  state: ReturnType<typeof freshCampaign>,
+  searched: Awaited<ReturnType<typeof searchPeople>>,
+  page = state.nextPage.cities,
+) {
+  return acceptPage(
+    { ...state, nextPage: { ...state.nextPage, cities: page } },
+    "cities",
+    searched.people.map((hit) => hit.organization),
+    PEOPLE_WEEK,
+    searched.totalPages,
+    searched.rawRows,
+  );
+}
+
+test("a people search with no total_pages and total_entries spanning several pages pulls more than one page in the week", async () => {
+  let state = freshCampaign(PEOPLE_WEEK);
+  const fetched: number[] = [];
+  const logs: string[] = [];
+  const perPage = 2;
+  for (let guard = 0; guard < 6; guard += 1) {
+    state = {
+      ...state,
+      queued: state.queued.map((row) => (row.status === "queued" ? { ...row, status: "worked" as const } : row)),
+    };
+    if (!needsAnotherPage(state, "cities")) break;
+    const page = state.nextPage.cities;
+    const searched = await searchApolloPeople({
+      locations: ["Alberta, Canada"],
+      page,
+      perPage,
+      apiKey: PEOPLE_KEY,
+      sleep: async () => {},
+      fetchImpl: async (_url, init) => {
+        const sent = JSON.parse(String(init?.body ?? "{}")) as { page?: number; per_page?: number };
+        fetched.push(sent.page ?? 0);
+        const people = Array.from({ length: perPage }, (_, index) => personRow(`p${sent.page}-${index}`, "Ada North"));
+        return new Response(
+          JSON.stringify({
+            people,
+            pagination: { total_entries: 5, per_page: sent.per_page ?? perPage, page: sent.page },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    assert.equal("failure" in searched, false);
+    if ("failure" in searched) return;
+    const accepted = acceptPeople(state, searched);
+    if (page === 1) {
+      assert.equal(searched.totalPages, 3);
+      assert.equal(searched.rawRows, perPage);
+      assert.equal(searched.keptRows, perPage);
+      assert.equal(accepted.exhausted, false);
+    }
+    state = accepted.state;
+    logs.push(
+      JSON.stringify(
+        campaignPageLog({
+          region: "canada",
+          queue: "cities",
+          tier: "three-city",
+          returned: accepted.returned,
+          seen: accepted.seen,
+          outOfRegion: accepted.outOfRegion,
+          rerouted: accepted.rerouted,
+          added: accepted.added,
+          pagesPulled: state.pagesPulled,
+          rawRows: searched.rawRows,
+          keptRows: searched.keptRows,
+        }),
+      ),
+    );
+  }
+  assert.deepEqual(fetched, [1, 2, 3]);
+  assert.equal(state.exhausted.cities, true);
+  assert.equal(state.pagesPulled.cities, 3);
+  assert.equal(state.pagesPulled.canada, 0);
+  assert.equal(state.pagesPulled.us, 0);
+  assert.equal(state.weekStart, freshCampaign(PEOPLE_WEEK).weekStart);
+  const spoken = logs.join("\n");
+  assert.equal(spoken.includes("ada@secret.example"), false);
+  assert.equal(spoken.includes(PEOPLE_KEY), false);
+  assert.equal(spoken.includes("Northwind"), false);
+  const pageLogs = logs.map((line) => JSON.parse(line) as { hunter: string; rawRows: number; keptRows: number; pagesPulled: { cities: number; canada: number; us: number } });
+  assert.equal(pageLogs.length, 3);
+  assert.equal(pageLogs[0]?.rawRows, 2);
+  assert.equal(pageLogs[0]?.keptRows, 2);
+  assert.deepEqual(pageLogs[2]?.pagesPulled, { cities: 3, canada: 0, us: 0 });
+});
+
+test("with neither total field, a full raw page is not last, and a short or empty raw page exhausts the queue", async () => {
+  const full = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("kept", "Ada North"), personRow("nameless")],
+  });
+  assert.equal(full.rawRows, 2);
+  assert.equal(full.keptRows, 1);
+  assert.equal(full.totalPages > 1, true);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), full).exhausted, false);
+
+  const filtered = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("nameless-a"), personRow("nameless-b")],
+  });
+  assert.equal(filtered.rawRows, 2);
+  assert.equal(filtered.keptRows, 0);
+  assert.equal(filtered.people.length, 0);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), filtered).exhausted, false);
+
+  const short = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("only", "Ada North")],
+  });
+  assert.equal(short.rawRows, 1);
+  assert.equal(short.keptRows, 1);
+  assert.equal(short.totalPages, 1);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), short).exhausted, true);
+
+  const empty = await searchPeople({ page: 1, perPage: 2, people: [] });
+  assert.equal(empty.rawRows, 0);
+  assert.equal(empty.keptRows, 0);
+  assert.equal(empty.totalPages, 1);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), empty).exhausted, true);
+
+  const nulled = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("null-a", "Ada North"), personRow("null-b", "Bea North")],
+    pagination: { total_pages: null, total_entries: null, per_page: null },
+  });
+  assert.equal(nulled.rawRows, 2);
+  assert.equal(nulled.totalPages > 1, true);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), nulled).exhausted, false);
+});
+
+test("the real last people-search page still exhausts the queue", async () => {
+  const early = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("a", "Ada North"), personRow("b", "Bea North")],
+    pagination: { total_pages: 2, total_entries: 2, per_page: 2 },
+  });
+  assert.equal(early.totalPages, 2);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), early).exhausted, false);
+
+  const shortButMore = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("short", "Ada North")],
+    pagination: { total_pages: 3 },
+  });
+  assert.equal(shortButMore.rawRows, 1);
+  assert.equal(shortButMore.totalPages, 3);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), shortButMore).exhausted, false);
+
+  const reported = await searchPeople({
+    page: 2,
+    perPage: 2,
+    people: [personRow("c", "Ada North"), personRow("d", "Bea North")],
+    pagination: { total_pages: 2 },
+  });
+  assert.equal(reported.rawRows, 2);
+  assert.equal(reported.totalPages, 2);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), reported, 2).state.exhausted.cities, true);
+
+  const derived = await searchPeople({
+    page: 2,
+    perPage: 2,
+    people: [personRow("e", "Ada North"), personRow("f", "Bea North")],
+    pagination: { total_entries: 4, per_page: 2 },
+  });
+  assert.equal(derived.totalPages, 2);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), derived, 2).exhausted, true);
+
+  const topLevel = await searchPeople({
+    page: 1,
+    perPage: 2,
+    people: [personRow("g", "Ada North"), personRow("h", "Bea North")],
+    totalEntries: 6,
+  });
+  assert.equal(topLevel.totalPages, 3);
+  assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), topLevel).exhausted, false);
+});
+
+test("a stored version-3 campaign with every queue exhausted pulls again on the next load", () => {
+  const today = PEOPLE_WEEK;
+  const base = freshCampaign(today);
+  const stored = {
+    ...base,
+    version: 3,
+    exhausted: { cities: true, canada: true, us: true },
+    pagesPulled: { cities: 1, canada: 1, us: 1 },
+    nextPage: { cities: 2, canada: 2, us: 2 },
+    seenIds: ["seen-1"],
+    queued: [
+      {
+        id: "queued-1",
+        domain: "queued.example",
+        name: "Queued Co",
+        region: "canada" as const,
+        queue: "cities" as const,
+        score: 10,
+        inputs: ["Headcount 6 to 24"],
+        page: 1,
+        status: "queued" as const,
+        organization: org({ id: "queued-1", domain: "queued.example", name: "Queued Co" }),
+      },
+    ],
+    drawCursor: 17,
+    split: { canada: 38, us: 10 },
+    splitReason: CAMPAIGN_MIX_REASON,
+    weights: { ...STARTING_WEIGHTS },
+    employeeRange: { min: 11, max: 500 },
+    segmentId: "energy",
+    segmentSource: "hunter" as const,
+    switches: [
+      {
+        at: "2026-12-01T15:00:00.000Z",
+        on: "2026-12-01",
+        from: "tech",
+        to: "energy",
+        reason: "Hunter switched for the week.",
+        source: "hunter" as const,
+      },
+    ],
+  };
+  const loaded = loadCampaignState(stored, today);
+  assert.equal(CAMPAIGN_STATE_VERSION, 4);
+  assert.equal(loaded.version, 4);
+  assert.deepEqual(loaded.exhausted, { cities: false, canada: false, us: false });
+  assert.deepEqual(loaded.pagesPulled, { cities: 0, canada: 0, us: 0 });
+  assert.deepEqual(loaded.nextPage, { cities: 1, canada: 1, us: 1 });
+  assert.deepEqual(loaded.seenIds, []);
+  assert.deepEqual(loaded.queued, []);
+  assert.equal(needsAnotherPage(loaded, "cities"), true);
+  assert.equal(needsAnotherPage(loaded, "canada"), true);
+  assert.equal(needsAnotherPage(loaded, "us"), true);
+  assert.deepEqual(loaded.split, { canada: 38, us: 10 });
+  assert.equal(loaded.splitReason, CAMPAIGN_MIX_REASON);
+  assert.deepEqual(CAMPAIGN_MIX, { alberta: 16, restOfCanada: 22, us: 10 });
+  assert.deepEqual(loaded.weights, STARTING_WEIGHTS);
+  assert.equal(loaded.drawCursor, 17);
+  assert.deepEqual(loaded.employeeRange, { min: 11, max: 500 });
+  assert.equal(loaded.segmentId, "energy");
+  assert.equal(loaded.segmentSource, "hunter");
+  assert.equal(loaded.switches.length, 1);
+  assert.equal(loaded.switches[0]?.to, "energy");
+  assert.equal(HUNTER_DAILY_CARD_TARGET, 48);
+  assert.match(loaded.planNote, /Retired the queue on 2026-12-15/);
+  const again = loadCampaignState(loaded, today);
+  assert.equal(again.planNote, loaded.planNote);
+  assert.deepEqual(again.exhausted, loaded.exhausted);
+  assert.deepEqual(again.queued, []);
+  assert.equal(again.drawCursor, 17);
 });

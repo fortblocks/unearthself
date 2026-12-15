@@ -19,8 +19,11 @@ export const HUNTER_COMPANY_SOURCE_DEFAULT = "campaign";
 /** Published Basic cycle allowance. The live cap is HUNTER_CYCLE_ALLOWANCE_DEFAULT. An alarm is not the hard stop. */
 export const APOLLO_BASIC_MONTHLY_CREDITS = 2500;
 export const CAMPAIGN_PAGES_PER_REGION = 10;
-/** Bump when a stored queue must be retired so the next runs pull fresh pages. */
-export const CAMPAIGN_STATE_VERSION = 3;
+/**
+ * Bump when a stored queue must be retired so the next runs pull fresh pages.
+ * Version 4 retires queues that stopped after one page when Apollo omitted total_pages.
+ */
+export const CAMPAIGN_STATE_VERSION = 4;
 /**
  * Alberta queue. The stored queue id stays "cities" so nextPage, exhausted, pagesPulled, and filed queue tags keep their shape.
  * The Apollo string uses the same "Region, Canada" form as the older city lines.
@@ -853,7 +856,7 @@ export type PageAccept = {
   /** Phase-one companies whose own country is the other draw. They are queued there, not on this search. */
   rerouted: number;
   exhausted: boolean;
-  /** True only when Apollo returned no rows, the last page, or the weekly cap. A page of already-seen companies is not exhausted. */
+  /** True only when Apollo returned no raw rows, the last page, or the weekly cap. A page of already-seen companies is not exhausted. */
   stopPulls: boolean;
 };
 
@@ -863,6 +866,8 @@ export function acceptPage(
   organizations: ApolloOrganization[],
   today: string,
   totalPages?: number,
+  /** People-array length from Apollo, before local filtering or dedupe. Omitted keeps the organization-list check. */
+  rawRows?: number,
 ): PageAccept {
   const seenIds = new Set(state.seenIds);
   let seen = 0;
@@ -898,7 +903,7 @@ export function acceptPage(
   );
   const pagesPulled = state.pagesPulled[queue] + 1;
   const atEnd = typeof totalPages === "number" && totalPages > 0 && state.nextPage[queue] >= totalPages;
-  const empty = organizations.length === 0;
+  const empty = rawRows != null ? rawRows === 0 : organizations.length === 0;
   const cap = pagesPulled >= CAMPAIGN_PAGES_PER_REGION;
   const exhausted = empty || atEnd || cap;
   return {
@@ -924,6 +929,52 @@ export function acceptPage(
 export function pageDropNote(result: Pick<PageAccept, "returned" | "seen" | "outOfRegion" | "added" | "rerouted">) {
   const moved = result.rerouted ? ` Moved to the matching country queue ${result.rerouted}.` : "";
   return `Returned ${result.returned}. Already seen ${result.seen}. Outside Canada and the United States ${result.outOfRegion}. New ${result.added}.${moved}`;
+}
+
+/** Counts for one pulled page. Names, domains, and keys stay out of the line. */
+export function campaignPageLog(input: {
+  region: "canada" | "us";
+  queue: CampaignQueue;
+  tier: string;
+  returned: number;
+  seen: number;
+  outOfRegion: number;
+  rerouted: number;
+  added: number;
+  pagesPulled: QueueCounts;
+  rawRows?: number;
+  keptRows?: number;
+}) {
+  const line: {
+    hunter: "campaign-page";
+    region: "canada" | "us";
+    queue: CampaignQueue;
+    tier: string;
+    returned: number;
+    seen: number;
+    outOfRegion: number;
+    rerouted: number;
+    added: number;
+    pagesPulled: QueueCounts;
+    rawRows?: number;
+    keptRows?: number;
+  } = {
+    hunter: "campaign-page",
+    region: input.region,
+    queue: input.queue,
+    tier: input.tier,
+    returned: input.returned,
+    seen: input.seen,
+    outOfRegion: input.outOfRegion,
+    rerouted: input.rerouted,
+    added: input.added,
+    pagesPulled: input.pagesPulled,
+  };
+  if (typeof input.rawRows === "number" && typeof input.keptRows === "number") {
+    line.rawRows = input.rawRows;
+    line.keptRows = input.keptRows;
+  }
+  return line;
 }
 
 export function needsAnotherPage(state: CampaignState, queue: CampaignQueue) {
