@@ -1336,3 +1336,93 @@ test("enrichUnderApolloCap stamps a Canadian Apollo email and does not stamp a U
     await restore(previousFetch, env);
   }
 });
+
+test("a run stores review expiry, the next run expires none of those cards, and a desk edit or a Coco draft wins", async () => {
+  const redis = memoryRedis();
+  const previousFetch = globalThis.fetch;
+  const env = { XAI_API_KEY: process.env.XAI_API_KEY, HUNTER_KILL_SWITCH: process.env.HUNTER_KILL_SWITCH };
+  delete process.env.HUNTER_KILL_SWITCH;
+  process.env.XAI_API_KEY = "xai-test-key";
+  install(redis);
+  const aged = (id: string, over: Partial<Company> = {}): Company => ({
+    ...oldCompany(),
+    id,
+    org: id,
+    domain: `${id}.example`,
+    filedOn: "2026-11-01",
+    review: "unreviewed",
+    ...over,
+  });
+  const cards = [
+    aged("expire-me"),
+    aged("approve-me"),
+    aged("skip-me"),
+    aged("coco-pending", { cocoDraft: "pending" }),
+    aged("coco-drafted", { cocoDraft: "drafted" }),
+    aged("coco-checked", { cocoDraft: "checked" }),
+  ];
+  await redis.set(HUNTER_KEY, { reviewEpoch: "2026-11-01" });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: cards });
+  let edited = false;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("api.x.ai")) {
+      if (!edited) {
+        edited = true;
+        const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+        const companies = (book?.companies ?? []).map((company) => {
+          if (company.id === "approve-me") return { ...company, review: "approved" as const };
+          if (company.id === "skip-me") return { ...company, review: "skipped" as const };
+          return company;
+        });
+        await redis.set(LEADS_KEY, { ...(book ?? emptyBook()), companies });
+      }
+      return Response.json(xaiBody([]));
+    }
+    return new Response("missing", { status: 404 });
+  };
+  const clock = () => {
+    const start = HUNT_AT.getTime();
+    let ticks = 0;
+    return () => {
+      ticks += 1;
+      return ticks === 1 ? start : start + 210_000;
+    };
+  };
+  const alarmsOf = async () => {
+    const stored = await redis.lrange(HUNTER_RUNS_KEY, 0, 0);
+    const entry = stored[0] as { alarms?: string[] } | undefined;
+    return entry?.alarms ?? [];
+  };
+  const reviewOf = async (id: string) => {
+    const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    return book?.companies.find((company) => company.id === id);
+  };
+  try {
+    const first = await runHunterBatch(HUNT_AT, { clock: clock() });
+    assert.equal(first.ok, true);
+    assert.equal("skipped" in first, false);
+    assert.equal(edited, true);
+    assert.equal((await alarmsOf()).includes("3 cards expired unreviewed."), true);
+    assert.equal((await reviewOf("expire-me"))?.review, "expired-unreviewed");
+    assert.equal((await reviewOf("approve-me"))?.review, "approved");
+    assert.equal((await reviewOf("skip-me"))?.review, "skipped");
+    for (const id of ["coco-pending", "coco-drafted", "coco-checked"]) {
+      const card = await reviewOf(id);
+      assert.equal(card?.review, "unreviewed", id);
+      assert.equal(card?.cocoDraft, id.slice("coco-".length), id);
+    }
+
+    const second = await runHunterBatch(HUNT_AT, { clock: clock() });
+    assert.equal(second.ok, true);
+    assert.equal((await alarmsOf()).some((alarm) => alarm.includes("expired unreviewed")), false);
+    assert.equal((await reviewOf("expire-me"))?.review, "expired-unreviewed");
+    assert.equal((await reviewOf("approve-me"))?.review, "approved");
+    assert.equal((await reviewOf("skip-me"))?.review, "skipped");
+    assert.equal((await reviewOf("coco-pending"))?.review, "unreviewed");
+    assert.equal((await reviewOf("coco-drafted"))?.review, "unreviewed");
+    assert.equal((await reviewOf("coco-checked"))?.review, "unreviewed");
+  } finally {
+    await restore(previousFetch, env);
+  }
+});

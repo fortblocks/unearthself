@@ -1624,13 +1624,27 @@ function withoutNewHunterConsent(company: Company): Company {
   return next;
 }
 
-export async function persistCompanies(start: Company[], hunter: Company[]) {
+/** Cards this run moved from unreviewed to expired-unreviewed. applyReviewExpiry leaves a Coco draft unreviewed, so those cards stay off the list. */
+function reviewExpiryIds(before: readonly { id: string; review?: string }[], after: readonly { id: string; review?: string }[]) {
+  const ids: string[] = [];
+  for (let index = 0; index < after.length; index += 1) {
+    const company = after[index];
+    const prior = before[index];
+    if (!company || !prior || prior.id !== company.id) continue;
+    if (company.review !== "expired-unreviewed") continue;
+    if ((prior.review ?? "unreviewed") !== "unreviewed") continue;
+    ids.push(company.id);
+  }
+  return ids;
+}
+
+export async function persistCompanies(start: Company[], hunter: Company[], expiredIds: readonly string[] = []) {
   const fresh = await loadBook();
   const prior = new Map(start.map((company) => [company.id, company]));
   const touched = hunter.filter((company) => consentTouch(company) !== consentTouch(prior.get(company.id))).map((company) => company.id);
   const known = new Set(prior.keys());
   const prepared = hunter.map((company) => (known.has(company.id) ? company : withoutNewHunterConsent(company)));
-  const merged = mergeHunterCompanies(start, prepared, fresh.book.companies);
+  const merged = mergeHunterCompanies(start, prepared, fresh.book.companies, expiredIds);
   if (fresh.storage !== "redis") return Object.assign([...merged], { consentStampsSkipped: 0 });
   const before = new Set(fresh.book.companies.map((company) => company.id));
   const filed = merged
@@ -2542,7 +2556,9 @@ export async function runHunterBatch(
     }
 
     if (!state.reviewEpoch) state = { ...state, reviewEpoch: today };
-    const expired = applyReviewExpiry(loaded.book.companies, today, hunterReviewDays(), state.reviewEpoch);
+    const loadedCompanies = loaded.book.companies;
+    const expired = applyReviewExpiry(loadedCompanies, today, hunterReviewDays(), state.reviewEpoch);
+    const expiredIds = reviewExpiryIds(loadedCompanies, expired.companies);
     let companies = expired.companies;
     let consentStampsSkipped = 0;
     const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
@@ -2840,7 +2856,7 @@ export async function runHunterBatch(
       state = { ...state, cursor, filedOn: today, filedToday: counts.filedToday + gain, lockedUntil: 0 };
       const inMemoryDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
       const rejectedDomains = rejectedDomainsForFiling(pendingFile, inMemoryDomains, new Set(filed.collisionDomains));
-      const filedPersisted = await persistCompanies(loaded.book.companies, companies);
+      const filedPersisted = await persistCompanies(loaded.book.companies, companies, expiredIds);
       consentStampsSkipped += filedPersisted.consentStampsSkipped ?? 0;
       companies = filedPersisted;
       const storedDomains = new Set(companies.map((company) => normalizeDomain(company.domain)));
@@ -2884,7 +2900,7 @@ export async function runHunterBatch(
     }
     actualDollars += apollo.buyerDollars;
     const contactReady = countContactReadyGain(loaded.book.companies, companies);
-    const settledPersisted = await persistCompanies(loaded.book.companies, companies);
+    const settledPersisted = await persistCompanies(loaded.book.companies, companies, expiredIds);
     consentStampsSkipped += settledPersisted.consentStampsSkipped ?? 0;
     companies = settledPersisted;
     const cards = companies
