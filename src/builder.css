@@ -676,15 +676,23 @@
   background: #1f1f1f;
 }
 
+.badlander-fab[hidden] {
+  display: none;
+}
+
 .badlander-panel {
   position: fixed;
   right: 1rem;
   bottom: 1rem;
-  z-index: 50;
+  z-index: 40;
   width: min(400px, calc(100vw - 1.5rem));
-  height: min(620px, calc(100vh - 2rem));
+  height: min(620px, calc(100vh - var(--site-header-height, 5rem) - 2rem));
+  height: min(620px, calc(100dvh - var(--site-header-height, 5rem) - 2rem));
+  max-height: calc(100vh - var(--site-header-height, 5rem) - 2rem);
+  max-height: calc(100dvh - var(--site-header-height, 5rem) - 2rem);
   display: grid;
-  grid-template-rows: auto 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   border-radius: 16px;
   overflow: hidden;
   background: #241f1c;
@@ -698,8 +706,14 @@
   display: flex;
   justify-content: space-between;
   align-items: start;
+  gap: 0.75rem;
+  min-width: 0;
   padding: 1rem 1rem 0.75rem;
   background: linear-gradient(180deg, rgba(217, 119, 6, 0.2), transparent);
+}
+
+.badlander-head > div:first-child {
+  min-width: 0;
 }
 
 .badlander-label {
@@ -716,6 +730,7 @@
 
 .badlander-head-actions {
   display: flex;
+  flex-shrink: 0;
   gap: 0.25rem;
 }
 
@@ -727,7 +742,15 @@
   padding: 0.4rem;
 }
 
+.badlander-fab:focus-visible,
+.badlander-head-actions button:focus,
+.badlander-head-actions button:focus-visible {
+  outline: 2px solid var(--ochre);
+  outline-offset: 2px;
+}
+
 .badlander-messages {
+  min-height: 0;
   overflow: auto;
   padding: 0.75rem 1rem;
   display: grid;
@@ -771,6 +794,7 @@
 .badlander-starters {
   display: flex;
   gap: 0.4rem;
+  min-width: 0;
   overflow-x: auto;
   padding: 0 1rem 0.55rem;
 }
@@ -788,13 +812,15 @@
 
 .badlander-form {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.45rem;
+  min-width: 0;
   padding: 0.75rem 1rem 1rem;
   border-top: 1px solid rgba(245, 240, 230, 0.08);
 }
 
 .badlander-form input {
+  min-width: 0;
   background: rgba(0, 0, 0, 0.28);
   border-color: rgba(245, 240, 230, 0.15);
   color: var(--bone);
@@ -949,6 +975,12 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .badlander-panel {
+    animation: none;
   }
 }
 
