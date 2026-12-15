@@ -17,6 +17,9 @@ import { handleHunterRead } from "@/lib/hunter-read";
  * Any of these adds `total`, `limit`, `offset`, `nextCursor`, and `date` (`null` when no date).
  * A bad value is 400 `{ "error": "invalid", "field": "<param>" }`. Over 200 for `limit` is rejected.
  * `view=weekly` ignores these params. Card views keep their own `limit` and `cursor`.
+ * `view=outcomes` uses the same bearer token. `month` is `YYYY-MM` (Edmonton). Omit it for the current month.
+ * The body is `{ month, outcomes }`. Each line is card id, domain, outcome, timestamp, and yardstick context.
+ * A bad month is 400 `{ "error": "invalid", "field": "month" }`. This view writes nothing.
  */
 export const Route = createFileRoute("/api/hunter/read")({
   server: {

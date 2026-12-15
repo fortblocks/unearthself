@@ -33,6 +33,7 @@
  */
 
 import { bearerConfigured } from "./hunter-read.ts";
+import { recordLeadOutcome } from "./lead-outcomes.ts";
 import {
   HUNTER_OUTREACH_KEY,
   readOutreachRecord,
@@ -522,6 +523,7 @@ export async function handleReplyWatcher(request: Request) {
     if (capped.length === selected.length) return finish(409, { error: "event-cap" });
     const pending = new Map<string, Company>();
     const records = new Map<string, OutreachRecord>();
+    const noted: Company[] = [];
     let wrote = 0;
     for (const card of [...selected].sort((left, right) => left.id.localeCompare(right.id))) {
       const outcome = await withOutreachLock(redis, card.id, async () => {
@@ -537,6 +539,7 @@ export async function handleReplyWatcher(request: Request) {
         return {
           skip: false as const,
           writeBook: !bookDup,
+          note: !outDup,
           company: bookDup ? company : applied.company,
           record: outDup ? existing : applied.record,
         };
@@ -544,6 +547,7 @@ export async function handleReplyWatcher(request: Request) {
       if (!outcome) return finish(503, { error: "Unavailable", retryable: true });
       if (outcome.skip || !outcome.record) continue;
       if (outcome.writeBook && outcome.company) pending.set(card.id, outcome.company);
+      if (outcome.note && outcome.company) noted.push(outcome.company);
       records.set(card.id, outcome.record);
       wrote += 1;
     }
@@ -564,6 +568,12 @@ export async function handleReplyWatcher(request: Request) {
     }
     const cardIds = [...pending.keys()].sort();
     cardId = cardIds[0] ?? selected[0]?.id ?? "";
+    const outcomeName = event.type === "reply" ? "replied" : event.type === "opt-out" ? "opted-out" : "bounced";
+    try {
+      for (const company of noted) await recordLeadOutcome(company, outcomeName, event.at);
+    } catch (error) {
+      console.error("[leads] outcome was not recorded", error instanceof Error ? error.name : "error");
+    }
     return finish(200, { ok: true, cardId, cardIds, type: event.type, duplicate: false });
   } catch {
     return finish(503, { error: "Unavailable", retryable: true });

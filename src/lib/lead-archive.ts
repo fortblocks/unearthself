@@ -10,6 +10,7 @@ import { leadIsArchived } from "./lead-list.ts";
 import { COCO_PREDRAFT_BY, readOutreachMap, type OutreachRecord } from "./hunter-outreach.ts";
 import type { Company } from "./lead-score.ts";
 import { edmontonToday } from "./lead-score.ts";
+import { recordReviewExpiry } from "./lead-outcomes.ts";
 import { getRedisClient, loadBook, saveBook, type LeadsBook } from "./leads-book.ts";
 
 export const ARCHIVE_BACKUP_PREFIX = "unearth:leads:archive-backup:";
@@ -267,6 +268,14 @@ export async function archiveUnreviewedBeforeToday(options?: { today?: string; n
     if (missed.length === 0) break;
   }
   console.info(JSON.stringify({ leads: "archive", before, after, archived, fromUnreviewed, stampedExpired, backupKey }));
+  const finalBook = await loadBook();
+  if (finalBook.storage === "redis") {
+    try {
+      await recordReviewExpiry(first.book.companies, finalBook.book.companies, at);
+    } catch (error) {
+      console.error("[leads] outcome was not recorded", error instanceof Error ? error.name : "error");
+    }
+  }
   return { before, after, archived, fromUnreviewed, stampedExpired, backupKey, backup };
 }
 

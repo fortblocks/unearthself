@@ -34,7 +34,7 @@ export const setHunterPaused = createServerFn({ method: "POST" })
 const DNC_REASONS = new Set<DncReason>(["unsubscribe", "dont-contact", "lost", "skipped"]);
 
 export const addDoNotContact = createServerFn({ method: "POST" })
-  .validator((data: { domain: string; email?: string; reason: DncReason; today: string }) => data)
+  .validator((data: { domain: string; email?: string; reason: DncReason; today: string; cardId?: string }) => data)
   .handler(async ({ data }) => {
     const { requireStaffSession } = await import("@/lib/staff-session");
     const { appendDoNotContact } = await import("@/lib/leads-hunter");
@@ -46,6 +46,14 @@ export const addDoNotContact = createServerFn({ method: "POST" })
       reason: data.reason,
       today: data.today,
     });
+    if ((data.reason === "unsubscribe" || data.reason === "dont-contact") && data.cardId?.trim()) {
+      try {
+        const { recordCardOptOut } = await import("@/lib/lead-outcomes");
+        await recordCardOptOut(data.cardId, data.domain);
+      } catch (error) {
+        console.error("[leads] outcome was not recorded", error instanceof Error ? error.name : "error");
+      }
+    }
     return { ok: true as const };
   });
 

@@ -1450,6 +1450,7 @@ function CompanyPanel({
               email: scope === "person" ? company.email : "",
               reason: scope === "person" ? "dont-contact" : "unsubscribe",
               today,
+              cardId: company.id,
             },
           }).then(
             () => {
