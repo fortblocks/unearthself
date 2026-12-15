@@ -48,10 +48,28 @@ export function SiteChrome({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const showSiteHeader = !(onD14 || onDesk || onFound || onQuest);
 
   useEffect(() => {
     setMenuOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!showSiteHeader || !el) return;
+    const root = document.documentElement;
+    const apply = () => {
+      root.style.setProperty("--site-header-height", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    };
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--site-header-height");
+    };
+  }, [showSiteHeader]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -65,13 +83,13 @@ export function SiteChrome({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
 
-  if (onD14 || onDesk || onFound || onQuest) {
+  if (!showSiteHeader) {
     return <>{children}</>;
   }
 
   return (
     <div className="min-h-screen bg-fossil text-coal">
-      <header className="fixed top-0 right-0 left-0 z-50 bg-coal px-4 py-[1.1rem]">
+      <header ref={headerRef} className="fixed top-0 right-0 left-0 z-50 bg-coal px-4 py-[1.1rem]">
         <div className="flex items-center justify-between">
           <Mark />
           <nav className="hidden items-center gap-7 md:flex" aria-label="Primary">
