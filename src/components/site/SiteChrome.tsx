@@ -1,6 +1,13 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { BookPanel } from "@/components/booking/BookPanel";
 import { BookButton } from "@/components/site/BookButton";
 import { RuneTape } from "@/components/site/RuneTape";
@@ -34,6 +41,162 @@ function navClass(active: boolean) {
   return `text-[0.8rem] font-semibold uppercase tracking-wide focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sandstone ${
     active ? "text-ember" : "text-fossil hover:text-ember"
   }`;
+}
+
+const CLOSE_DELAY_MS = 200;
+const PANEL_GUTTER = 16;
+
+function pointerCanHover() {
+  return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+}
+
+function BasecampNav({ active, pathname }: { active: boolean; pathname: string }) {
+  const [open, setOpen] = useState(false);
+  const [pathWhenOpen, setPathWhenOpen] = useState(pathname);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLAnchorElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<number | null>(null);
+  const suppressFocus = useRef(false);
+
+  if (pathname !== pathWhenOpen) {
+    setPathWhenOpen(pathname);
+    setOpen(false);
+  }
+
+  const clearClose = () => {
+    if (closeTimer.current != null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+
+  const show = () => {
+    clearClose();
+    setOpen(true);
+  };
+
+  const showFromPointer = () => {
+    if (!pointerCanHover()) return;
+    show();
+  };
+
+  const scheduleClose = () => {
+    if (!pointerCanHover()) return;
+    clearClose();
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      const current = document.activeElement;
+      if (current instanceof Node && rootRef.current?.contains(current)) return;
+      setOpen(false);
+    }, CLOSE_DELAY_MS);
+  };
+
+  useEffect(() => clearClose, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const current = panelRef.current;
+      const anchor = rootRef.current;
+      if (!current || !anchor) return;
+      const headerBottom =
+        anchor.closest("header")?.getBoundingClientRect().bottom ?? anchor.getBoundingClientRect().bottom;
+      const gap = Math.max(0, headerBottom - anchor.getBoundingClientRect().bottom);
+      const pad = `${Math.ceil(gap)}px`;
+      if (current.style.paddingTop !== pad) current.style.paddingTop = pad;
+      current.style.left = "0px";
+      const rect = current.getBoundingClientRect();
+      let next = 0;
+      const overflowRight = rect.right - (window.innerWidth - PANEL_GUTTER);
+      if (overflowRight > 0) next -= overflowRight;
+      const overflowLeft = PANEL_GUTTER - (rect.left + next);
+      if (overflowLeft > 0) next += overflowLeft;
+      current.style.left = `${next}px`;
+    };
+    fit();
+    const panel = panelRef.current;
+    const observer = panel ? new ResizeObserver(fit) : null;
+    if (panel) observer?.observe(panel);
+    window.addEventListener("resize", fit);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+  }, [open]);
+
+  const onTriggerFocus = () => {
+    if (suppressFocus.current) {
+      suppressFocus.current = false;
+      return;
+    }
+    show();
+  };
+
+  const onBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (next instanceof Node && rootRef.current?.contains(next)) return;
+    clearClose();
+    setOpen(false);
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearClose();
+    const trigger = triggerRef.current;
+    if (trigger && document.activeElement !== trigger) {
+      suppressFocus.current = true;
+      trigger.focus();
+    }
+    setOpen(false);
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      className="relative flex items-center self-stretch"
+      onMouseEnter={showFromPointer}
+      onMouseLeave={scheduleClose}
+      onBlur={onBlur}
+      onKeyDown={onKeyDown}
+    >
+      <Link
+        ref={triggerRef}
+        id="basecamp-nav"
+        to="/basecamp"
+        className={navClass(active)}
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-controls="basecamp-offerings"
+        onFocus={onTriggerFocus}
+      >
+        Basecamp
+      </Link>
+      {open ? (
+        <div ref={panelRef} className="absolute top-full left-0 z-[70] pt-[1.1rem]">
+          <ul
+            id="basecamp-offerings"
+            aria-labelledby="basecamp-nav"
+            className="basecamp-nav-menu min-w-72 border border-fossil/15 bg-coal p-1.5 shadow-xl"
+          >
+            {BASECAMP_OFFERINGS.map((offering) => (
+              <li key={offering.id}>
+                <Link
+                  to={offering.to}
+                  className="block rounded-[2px] px-3 py-2.5 text-[0.78rem] font-semibold tracking-wide text-fossil uppercase hover:bg-fossil/10 hover:text-ember focus-visible:bg-fossil/10 focus-visible:text-ember focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sandstone"
+                  aria-current={pathname === offering.to ? "page" : undefined}
+                >
+                  {offering.title}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function SiteChrome({ children }: { children: ReactNode }) {
@@ -95,40 +258,7 @@ export function SiteChrome({ children }: { children: ReactNode }) {
           <nav className="hidden items-center gap-7 md:flex" aria-label="Primary">
             {links.map((l) =>
               l.to === "/basecamp" ? (
-                <div key={l.to} className="flex items-center">
-                  <Link to="/basecamp" className={navClass(onBasecamp)}>
-                    Basecamp
-                  </Link>
-                  <DropdownMenu.Root>
-                    <DropdownMenu.Trigger
-                      aria-label="Show Basecamp offerings"
-                      className="ml-1 inline-flex h-7 w-7 items-center justify-center text-fossil/80 hover:text-ember focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sandstone data-[state=open]:text-ember"
-                    >
-                      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                        <path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                      </svg>
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content
-                        align="start"
-                        sideOffset={12}
-                        className="z-[70] min-w-72 border border-fossil/15 bg-coal p-1.5 shadow-xl"
-                      >
-                        {BASECAMP_OFFERINGS.map((offering) => (
-                          <DropdownMenu.Item key={offering.id} asChild>
-                            <Link
-                              to={offering.to}
-                              className="block rounded-[2px] px-3 py-2.5 text-[0.78rem] font-semibold tracking-wide text-fossil uppercase outline-none data-[highlighted]:bg-fossil/10 data-[highlighted]:text-ember"
-                              aria-current={pathname === offering.to ? "page" : undefined}
-                            >
-                              {offering.title}
-                            </Link>
-                          </DropdownMenu.Item>
-                        ))}
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu.Root>
-                </div>
+                <BasecampNav key={l.to} active={onBasecamp} pathname={pathname} />
               ) : (
                 <Link
                   key={l.to}
