@@ -747,6 +747,49 @@ export function alarmAuthorizationHeader(raw: string | null | undefined): string
 
 export type AlarmPost = { name: string; ok: boolean };
 
+type AlarmAttemptOutcome = "ok" | "skipped-time" | "http-error" | "timeout" | "network-error";
+
+/** Positional label. Never the URL. The primary target is "primary". Each copy is cc-1, cc-2, and so on. */
+function alarmAttemptLabel(primary: boolean, copyOrdinal: number) {
+  return primary ? "primary" : `cc-${copyOrdinal}`;
+}
+
+function alarmResponseStatus(response: unknown): number | undefined {
+  if (response == null || typeof response !== "object" || !("status" in response)) return undefined;
+  const status = (response as { status: unknown }).status;
+  if (typeof status !== "number" || !Number.isInteger(status)) return undefined;
+  return status;
+}
+
+/** AbortSignal.timeout rejects with TimeoutError. Undici may put that DOMException on `cause`. */
+function alarmTimeoutError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 3) return false;
+  const record = error as { name?: unknown; cause?: unknown };
+  if (record.name === "TimeoutError") return true;
+  if (error instanceof DOMException && error.code === 23) return true;
+  return alarmTimeoutError(record.cause, depth + 1);
+}
+
+/**
+ * One line per attempt. The line is the label, the outcome, the status when a response has one, and elapsed ms.
+ * It never includes the URL, the query, headers, the key, or a body.
+ */
+function logAlarmAttempt(entry: { target: string; outcome: AlarmAttemptOutcome; status?: number; ms: number }) {
+  try {
+    const line = JSON.stringify({
+      hunter: "alarm-webhook",
+      target: entry.target,
+      outcome: entry.outcome,
+      ...(typeof entry.status === "number" ? { status: entry.status } : {}),
+      ms: entry.ms,
+    });
+    if (entry.outcome === "ok") console.info(line);
+    else console.error(line);
+  } catch {
+    // A broken log must not change delivery or stop the copies after this one.
+  }
+}
+
 /** Posts to Rex first, then each copy. The auth header goes only to the primary. A failed post does not stop the rest. */
 export async function deliverAlarmWebhooks(input: {
   targets: AlarmTarget[];
@@ -759,12 +802,18 @@ export async function deliverAlarmWebhooks(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const authorization = alarmAuthorizationHeader(input.authorization);
   const posts: AlarmPost[] = [];
+  let copies = 0;
   for (const target of input.targets) {
+    copies += target.primary ? 0 : 1;
+    const label = alarmAttemptLabel(target.primary, copies);
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (target.primary && authorization) headers.Authorization = authorization;
+    const started = Date.now();
     const timeoutMs = input.timeoutFor?.() ?? input.timeoutMs ?? HUNTER_ALARM_TIMEOUT_MS;
+    const elapsed = () => Math.max(0, Date.now() - started);
     if (timeoutMs < 500) {
       posts.push({ name: target.name, ok: false });
+      logAlarmAttempt({ target: label, outcome: "skipped-time", ms: elapsed() });
       continue;
     }
     try {
@@ -776,9 +825,20 @@ export async function deliverAlarmWebhooks(input: {
       });
       const ok = response != null && typeof response === "object" && "ok" in response ? Boolean((response as { ok: boolean }).ok) : false;
       posts.push({ name: target.name, ok });
-    } catch {
+      logAlarmAttempt({
+        target: label,
+        outcome: ok ? "ok" : "http-error",
+        status: alarmResponseStatus(response),
+        ms: elapsed(),
+      });
+    } catch (error) {
       // A missed webhook must not stop the hunt or the copies after it. Do not log the URL or the key.
       posts.push({ name: target.name, ok: false });
+      logAlarmAttempt({
+        target: label,
+        outcome: alarmTimeoutError(error) ? "timeout" : "network-error",
+        ms: elapsed(),
+      });
     }
   }
   return posts;
