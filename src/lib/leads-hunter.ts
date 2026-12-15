@@ -2306,6 +2306,9 @@ async function prepareCampaignDrafts(
             pagesPulled: accepted.state.pagesPulled,
             rawRows: peoplePage?.rawRows,
             keptRows: peoplePage?.keptRows,
+            dropReasons: peoplePage?.dropReasons,
+            firstRowKeys: peoplePage?.firstRowKeys,
+            firstOrgKeys: peoplePage?.firstOrgKeys,
           }),
         ),
       );

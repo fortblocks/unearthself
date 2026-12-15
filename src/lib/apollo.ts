@@ -910,13 +910,24 @@ function stringList(value: unknown) {
   return value.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
 }
 
-export function readApolloOrganization(raw: unknown, searchedCountry?: "Canada" | "United States"): ApolloOrganization | null {
+/** Name, domain, and id, using the same fields readApolloOrganization keeps a row on. */
+function organizationIdentity(raw: unknown): { row: Record<string, unknown> | null; name: string; domain: string; id: string } {
   const row = asRecord(raw);
-  if (!row) return null;
+  if (!row) return { row: null, name: "", domain: "", id: "" };
   const nested = asRecord(row.organization);
-  const name = text(row.name) || text(nested?.name);
-  const domain = normalizeDomain(text(row.primary_domain) || text(row.domain) || text(nested?.primary_domain) || text(nested?.domain));
-  const id = text(row.id) || text(row.organization_id) || text(nested?.id);
+  return {
+    row,
+    name: text(row.name) || text(nested?.name),
+    domain: normalizeDomain(text(row.primary_domain) || text(row.domain) || text(nested?.primary_domain) || text(nested?.domain)),
+    id: text(row.id) || text(row.organization_id) || text(nested?.id),
+  };
+}
+
+export function readApolloOrganization(raw: unknown, searchedCountry?: "Canada" | "United States"): ApolloOrganization | null {
+  const identity = organizationIdentity(raw);
+  if (!identity.row) return null;
+  const row = identity.row;
+  const { name, domain, id } = identity;
   if (!name || !domain || !id) return null;
   const detail = organizationDetail(row);
   // Consent state and country come only from the organization fields. The person's own state and country are not used.
@@ -1096,22 +1107,88 @@ export function peopleSearchBody(input: {
   };
 }
 
-/** Names and titles only. An email on the payload is not copied. */
-export function readPeopleSearch(body: unknown): ApolloPersonHit[] {
+/** Why a people-search row was not kept. Counts only. No row values. */
+export type PeopleSearchDropReasons = {
+  notObject: number;
+  missingPersonId: number;
+  missingName: number;
+  missingOrganization: number;
+  missingOrgName: number;
+  missingOrgDomain: number;
+  missingOrgId: number;
+};
+
+function blankPeopleSearchDrops(): PeopleSearchDropReasons {
+  return {
+    notObject: 0,
+    missingPersonId: 0,
+    missingName: 0,
+    missingOrganization: 0,
+    missingOrgName: 0,
+    missingOrgDomain: 0,
+    missingOrgId: 0,
+  };
+}
+
+/** Sorted field names of a plain object. Arrays and other values contribute none. */
+function sortedFieldNames(value: unknown): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  return Object.keys(value).sort();
+}
+
+/**
+ * Names and titles only. An email on the payload is not copied.
+ * The drop counts do not change which rows are kept.
+ *
+ * Counting rule: a raw row is counted under every reason that applies.
+ * notObject is the exception. asRecord rejects that row, so it has no fields
+ * and no other reason is counted for it.
+ * missingOrganization is counted when organization is missing or not an object,
+ * the same asRecord check organizationIdentity uses. missingOrgName,
+ * missingOrgDomain, and missingOrgId are not counted for that row.
+ * When an organization object is present, those three reasons are counted
+ * separately, from the name, domain, and id organizationIdentity reads.
+ * One organization can increment more than one of them.
+ * firstRowKeys and firstOrgKeys are sorted field names of the first raw row
+ * and of that row's organization object when it has one. Values are not copied.
+ */
+export function readPeopleSearch(body: unknown): {
+  people: ApolloPersonHit[];
+  dropReasons: PeopleSearchDropReasons;
+  firstRowKeys: string[];
+  firstOrgKeys: string[];
+} {
   const record = asRecord(body);
   const people = Array.isArray(record?.people) ? record.people : [];
   const hits: ApolloPersonHit[] = [];
+  const dropReasons = blankPeopleSearchDrops();
+  const firstRow = asRecord(people[0]);
+  const firstRowKeys = sortedFieldNames(people[0]);
+  const firstOrgKeys = firstRow ? sortedFieldNames(firstRow.organization) : [];
   for (const item of people) {
     const row = asRecord(item);
-    if (!row) continue;
+    if (!row) {
+      dropReasons.notObject += 1;
+      continue;
+    }
     const id = text(row.id);
     const name = text(row.name) || [text(row.first_name), text(row.last_name)].filter(Boolean).join(" ");
     const title = text(row.title);
     const organization = readApolloOrganization(row.organization);
+    if (!id) dropReasons.missingPersonId += 1;
+    if (!name) dropReasons.missingName += 1;
+    const identity = organizationIdentity(row.organization);
+    if (!identity.row) {
+      dropReasons.missingOrganization += 1;
+    } else {
+      if (!identity.name) dropReasons.missingOrgName += 1;
+      if (!identity.domain) dropReasons.missingOrgDomain += 1;
+      if (!identity.id) dropReasons.missingOrgId += 1;
+    }
     if (!id || !name || !organization) continue;
     hits.push({ id, name, title, organization });
   }
-  return hits;
+  return { people: hits, dropReasons, firstRowKeys, firstOrgKeys };
 }
 
 /**
@@ -1163,7 +1240,19 @@ export async function searchApolloPeople(input: {
   maxRetries?: number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
-}): Promise<{ failure: string } | { people: ApolloPersonHit[]; totalPages: number; rawRows: number; keptRows: number; credits: 0 }> {
+}): Promise<
+  | { failure: string }
+  | {
+      people: ApolloPersonHit[];
+      totalPages: number;
+      rawRows: number;
+      keptRows: number;
+      credits: 0;
+      dropReasons: PeopleSearchDropReasons;
+      firstRowKeys: string[];
+      firstOrgKeys: string[];
+    }
+> {
   const requestBody = peopleSearchBody(input);
   console.info(JSON.stringify({ hunter: "apollo-people-search", credits: 0, page: input.page }));
   const called = await apolloCall(
@@ -1184,7 +1273,16 @@ export async function searchApolloPeople(input: {
   const record = body as Record<string, unknown>;
   if (!Array.isArray(record.people)) return { failure: "Apollo returned an unexpected shape" };
   const rawRows = record.people.length;
-  const people = readPeopleSearch(body);
+  const read = readPeopleSearch(body);
   const pages = peopleSearchPages({ page: input.page, perPage: input.perPage, rawRows, body: record });
-  return { people, totalPages: pages.totalPages, rawRows, keptRows: people.length, credits: 0 };
+  return {
+    people: read.people,
+    totalPages: pages.totalPages,
+    rawRows,
+    keptRows: read.people.length,
+    credits: 0,
+    dropReasons: read.dropReasons,
+    firstRowKeys: read.firstRowKeys,
+    firstOrgKeys: read.firstOrgKeys,
+  };
 }
