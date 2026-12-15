@@ -110,6 +110,8 @@ test("classes stay empty until a class is confirmed, with no placeholder section
   const page = readFileSync(new URL("../components/basecamp/ClassesPage.tsx", import.meta.url), "utf8");
   assert.match(page, /Coming soon/);
   assert.match(page, /CLASSES_BRIDGE/);
+  assert.equal(basecampPages.CLASSES_BRIDGE, "Nothing on this page can be booked yet.");
+  assert.doesNotMatch(basecampPages.CLASSES_BRIDGE, /prices below are the template/);
   assert.match(page, /CLASS_OFFERINGS\.length > 0/);
   assert.doesNotMatch(page, /\[PLACEHOLDER/);
   assert.doesNotMatch(page, /sendEnquiryAlert/);
@@ -165,9 +167,34 @@ test("rendered Basecamp page data contains no placeholder marker", () => {
   assert.doesNotMatch(rendered, /\[PLACEHOLDER/);
 });
 
+test("basecamp header menu opens from the label", () => {
+  const chrome = readFileSync(new URL("../components/site/SiteChrome.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const delay = chrome.match(/const CLOSE_DELAY_MS = (\d+)/);
+  assert.ok(delay);
+  const ms = Number(delay[1]);
+  assert.ok(ms >= 150 && ms <= 250);
+  assert.match(chrome, /aria-haspopup="true"/);
+  assert.match(chrome, /aria-expanded=\{open\}/);
+  assert.match(chrome, /aria-controls="basecamp-offerings"/);
+  assert.match(chrome, /onMouseEnter=\{showFromPointer\}/);
+  assert.match(chrome, /onMouseLeave=\{scheduleClose\}/);
+  assert.match(chrome, /\(hover: hover\) and \(pointer: fine\)/);
+  assert.match(chrome, /trigger\.focus\(\)/);
+  assert.match(chrome, /left-0/);
+  assert.match(chrome, /PANEL_GUTTER = 16/);
+  assert.match(chrome, /to="\/basecamp"/);
+  assert.doesNotMatch(chrome, /Show Basecamp offerings/);
+  assert.doesNotMatch(chrome, /DropdownMenu/);
+  assert.doesNotMatch(chrome, /viewBox="0 0 10 10"/);
+  assert.match(chrome, /aria-expanded=\{menuOpen\}/);
+  assert.match(chrome, /aria-controls="site-menu"/);
+  assert.match(chrome, /id="site-menu"/);
+  assert.match(css, /@media \(prefers-reduced-motion: no-preference\) \{\s*\.basecamp-nav-menu \{/);
+});
+
 test("nav and homepage banner point at the new Basecamp pages", () => {
   const chrome = readFileSync(new URL("../components/site/SiteChrome.tsx", import.meta.url), "utf8");
-  assert.match(chrome, /aria-label="Show Basecamp offerings"/);
   assert.match(chrome, /aria-expanded=\{menuOpen\}/);
   assert.match(chrome, /aria-controls="site-menu"/);
   assert.match(chrome, /event\.key !== "Escape"/);

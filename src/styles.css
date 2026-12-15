@@ -796,3 +796,19 @@
   transform-origin: 50% 55%;
 }
 
+/* Basecamp nav opens with a short fade. Reduced motion shows it immediately. */
+@media (prefers-reduced-motion: no-preference) {
+  .basecamp-nav-menu {
+    animation: basecamp-nav-menu-in 160ms var(--ease-brand);
+  }
+}
+
+@keyframes basecamp-nav-menu-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
