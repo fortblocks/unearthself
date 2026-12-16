@@ -921,6 +921,172 @@ test("the real last people-search page still exhausts the queue", async () => {
   assert.equal(acceptPeople(freshCampaign(PEOPLE_WEEK), topLevel).exhausted, false);
 });
 
+const NO_PEOPLE_DROPS = {
+  notObject: 0,
+  missingPersonId: 0,
+  missingName: 0,
+  missingOrganization: 0,
+  missingOrgName: 0,
+  missingOrgDomain: 0,
+  missingOrgId: 0,
+};
+
+/** Apollo's documented api_search person: id, first_name, title, and an organization with name plus has_* flags only. */
+function documentedApiSearchPerson(index: number) {
+  const tag = `qv7f3c9a-${index}`;
+  return {
+    id: `person-${tag}`,
+    first_name: `First-${tag}`,
+    last_name_obfuscated: `Last-${tag}`,
+    title: `Title-${tag}`,
+    last_refreshed_at: `refreshed-${tag}`,
+    has_email: true,
+    has_city: true,
+    has_state: true,
+    has_country: true,
+    has_direct_phone: `phoneflag-${tag}`,
+    organization: {
+      name: `Org-${tag}`,
+      has_industry: true,
+      has_phone: true,
+      has_city: true,
+      has_state: true,
+      has_country: true,
+      has_zip_code: true,
+      has_revenue: false,
+      has_employee_count: true,
+    },
+  };
+}
+
+function fixtureValues(value: unknown): string[] {
+  const found: string[] = [];
+  const walk = (item: unknown) => {
+    if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+      found.push(String(item));
+      return;
+    }
+    if (Array.isArray(item)) {
+      for (const entry of item) walk(entry);
+      return;
+    }
+    if (item && typeof item === "object") {
+      for (const entry of Object.values(item)) walk(entry);
+    }
+  };
+  walk(value);
+  return found;
+}
+
+function peoplePageLine(searched: Awaited<ReturnType<typeof searchPeople>>) {
+  return JSON.stringify(
+    campaignPageLog({
+      region: "canada",
+      queue: "cities",
+      tier: "three-city",
+      returned: searched.keptRows,
+      seen: 0,
+      outOfRegion: 0,
+      rerouted: 0,
+      added: searched.keptRows,
+      pagesPulled: { cities: 1, canada: 0, us: 0 },
+      rawRows: searched.rawRows,
+      keptRows: searched.keptRows,
+      dropReasons: searched.dropReasons,
+      firstRowKeys: searched.firstRowKeys,
+      firstOrgKeys: searched.firstOrgKeys,
+    }),
+  );
+}
+
+test("a documented api_search organization with only a name and has_* flags drops every row", async () => {
+  const people = [documentedApiSearchPerson(0), documentedApiSearchPerson(1)];
+  const searched = await searchPeople({ page: 1, perPage: 100, people, pagination: { total_entries: 2 } });
+  assert.equal(searched.rawRows, 2);
+  assert.equal(searched.keptRows, 0);
+  assert.equal(searched.people.length, 0);
+  assert.equal(searched.credits, 0);
+  assert.equal(searched.dropReasons.missingOrgDomain, searched.rawRows);
+  assert.equal(searched.dropReasons.missingOrgId, searched.rawRows);
+  assert.deepEqual(searched.dropReasons, {
+    ...NO_PEOPLE_DROPS,
+    missingOrgDomain: searched.rawRows,
+    missingOrgId: searched.rawRows,
+  });
+  assert.deepEqual(searched.firstRowKeys, Object.keys(people[0]!).sort());
+  assert.deepEqual(searched.firstOrgKeys, Object.keys(people[0]!.organization).sort());
+});
+
+test("a full organization with id, name, and primary_domain is kept as before", async () => {
+  const people = [personRow("kept-a", "Ada North"), personRow("kept-b", "Bea North")];
+  const searched = await searchPeople({ page: 1, perPage: 100, people });
+  assert.equal(searched.rawRows, 2);
+  assert.equal(searched.keptRows, 2);
+  assert.equal(searched.people.length, 2);
+  assert.deepEqual(searched.dropReasons, NO_PEOPLE_DROPS);
+  assert.deepEqual(
+    searched.people.map((hit) => ({
+      id: hit.id,
+      name: hit.name,
+      title: hit.title,
+      orgId: hit.organization.id,
+      orgName: hit.organization.name,
+      domain: hit.organization.domain,
+    })),
+    [
+      {
+        id: "kept-a",
+        name: "Ada North",
+        title: "Head of People",
+        orgId: "org-kept-a",
+        orgName: "Northwind kept-a",
+        domain: "kept-a.example",
+      },
+      {
+        id: "kept-b",
+        name: "Bea North",
+        title: "Head of People",
+        orgId: "org-kept-b",
+        orgName: "Northwind kept-b",
+        domain: "kept-b.example",
+      },
+    ],
+  );
+  assert.equal("email" in searched.people[0]!, false);
+  const logged = peoplePageLine(searched);
+  for (const value of ["ada@secret.example", "Ada North", "Bea North", "Northwind kept-a", "kept-a.example", "kept-b.example"]) {
+    assert.equal(logged.includes(value), false, value);
+  }
+});
+
+test("people-search page log lists field names and none of the fixture values", async () => {
+  const people = [documentedApiSearchPerson(0), documentedApiSearchPerson(1)];
+  const searched = await searchPeople({ page: 1, perPage: 100, people });
+  const logged = peoplePageLine(searched);
+  const parsed = JSON.parse(logged) as {
+    hunter: string;
+    rawRows: number;
+    keptRows: number;
+    dropReasons: { missingOrgDomain: number; missingOrgId: number };
+    firstRowKeys: string[];
+    firstOrgKeys: string[];
+  };
+  assert.equal(parsed.hunter, "campaign-page");
+  assert.equal(parsed.rawRows, 2);
+  assert.equal(parsed.keptRows, 0);
+  assert.equal(parsed.dropReasons.missingOrgDomain, 2);
+  assert.equal(parsed.dropReasons.missingOrgId, 2);
+  assert.deepEqual(parsed.firstRowKeys, Object.keys(people[0]!).sort());
+  assert.deepEqual(parsed.firstOrgKeys, Object.keys(people[0]!.organization).sort());
+  const values = fixtureValues(people);
+  assert.ok(values.length > 0);
+  for (const value of values) {
+    assert.equal(logged.includes(value), false, value);
+    assert.equal(parsed.firstRowKeys.includes(value), false, value);
+    assert.equal(parsed.firstOrgKeys.includes(value), false, value);
+  }
+});
+
 test("a stored version-3 campaign with every queue exhausted pulls again on the next load", () => {
   const today = PEOPLE_WEEK;
   const base = freshCampaign(today);
