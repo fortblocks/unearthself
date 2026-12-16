@@ -141,8 +141,9 @@ test("config defaults: reveal cap 80, ceiling 190, cycle day 19, allowance 2500,
   assert.equal(hunterCycleAllowance(""), 2500);
   assert.equal(hunterCyclePushEnd(""), "2026-12-19");
   assert.equal(hunterPeoplePerPass(""), 40);
-  assert.equal(hunterPeopleSearchEnabled(""), true);
+  assert.equal(hunterPeopleSearchEnabled(""), false);
   assert.equal(hunterPeopleSearchEnabled("company"), false);
+  assert.equal(hunterPeopleSearchEnabled("people"), true);
   assert.equal(CAMPAIGN_COMPANIES_PER_PASS, 4);
   assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
 });

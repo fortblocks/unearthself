@@ -31,7 +31,7 @@ import {
   pageDropNote,
   campaignPageLog,
   profileSignalsOnPage,
-  campaignEmployeeRanges,
+  campaignCompanySearchInput,
   searchDraw,
   signOffSuggestion,
   segmentById,
@@ -2217,11 +2217,14 @@ async function prepareCampaignDrafts(
       const sizeKey = regionName === "canada" ? "canadaSize" : "usSize";
       if (state[sizeKey] != null) continue;
       const sized = await searchCompanies({
-        country: regionName === "us" ? "United States" : "Canada",
-        industries: segment.industries,
-        employeeRanges: campaignEmployeeRanges(state.employeeRange),
-        page: 1,
-        perPage: 1,
+        ...campaignCompanySearchInput({
+          queue: regionName,
+          industries: segment.industries,
+          employeeRange: state.employeeRange,
+          page: 1,
+          perPage: 1,
+          countryOnly: true,
+        }),
         apiKey: key,
         sleep: async () => {},
         timeoutMs: Math.min(12_000, input.timeLeft()),
@@ -2260,12 +2263,13 @@ async function prepareCampaignDrafts(
             timeoutMs: Math.min(20_000, input.timeLeft()),
           })
         : await searchCompanies({
-            country: queue === "us" ? "United States" : "Canada",
-            locations: target.locations,
-            industries: segment.industries,
-            employeeRanges: campaignEmployeeRanges(state.employeeRange),
-            page: state.nextPage[queue],
-            perPage: 100,
+            ...campaignCompanySearchInput({
+              queue,
+              industries: segment.industries,
+              employeeRange: state.employeeRange,
+              page: state.nextPage[queue],
+              perPage: 100,
+            }),
             apiKey: key,
             sleep: async () => {},
             timeoutMs: Math.min(20_000, input.timeLeft()),
@@ -2276,10 +2280,11 @@ async function prepareCampaignDrafts(
       }
       await noteBillableSearch(searched.credits, peopleFirst ? "people" : "company");
       const peoplePage = "people" in searched ? searched : null;
+      const companyPage = peoplePage || !("organizations" in searched) ? null : searched;
       const organizations = peoplePage
         ? organizationsFromPeople(peoplePage.people, peopleByDomain)
-        : "organizations" in searched
-          ? searched.organizations
+        : companyPage
+          ? companyPage.organizations
           : [];
       const accepted = acceptPage(
         state,
@@ -2304,11 +2309,11 @@ async function prepareCampaignDrafts(
             rerouted: accepted.rerouted,
             added: accepted.added,
             pagesPulled: accepted.state.pagesPulled,
-            rawRows: peoplePage?.rawRows,
-            keptRows: peoplePage?.keptRows,
-            dropReasons: peoplePage?.dropReasons,
-            firstRowKeys: peoplePage?.firstRowKeys,
-            firstOrgKeys: peoplePage?.firstOrgKeys,
+            rawRows: peoplePage?.rawRows ?? companyPage?.rawRows,
+            keptRows: peoplePage?.keptRows ?? companyPage?.keptRows,
+            dropReasons: peoplePage?.dropReasons ?? companyPage?.dropReasons,
+            firstRowKeys: peoplePage?.firstRowKeys ?? companyPage?.firstRowKeys,
+            firstOrgKeys: peoplePage?.firstOrgKeys ?? companyPage?.firstOrgKeys,
           }),
         ),
       );

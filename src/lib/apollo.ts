@@ -839,7 +839,11 @@ export type CompanySearchInput = {
 
 const DEFAULT_SEARCH_KEYWORDS = ["offsite", "culture", "learning and development", "b corp", "outdoor", "purpose"];
 
-/** The JSON body Apollo is sent. It has no API key. Headcount is absent unless this campaign set a range. */
+/**
+ * The JSON body Apollo is sent. It has no API key.
+ * Industry names go in organization_industries. Apollo matches those names exactly.
+ * Keyword tags are a separate filter. Headcount is absent unless the caller passes ranges.
+ */
 export function companySearchBody(input: CompanySearchInput): Record<string, string | number | string[]> {
   const locations = input.locations?.length ? input.locations : input.country ? [input.country] : [];
   const keywords = input.keywords ?? DEFAULT_SEARCH_KEYWORDS;
@@ -1051,13 +1055,77 @@ export function searchedCountryFor(input: { country?: "Canada" | "United States"
   return unitedStates ? "United States" : "Canada";
 }
 
+/** Why a company-search row was not kept. Counts only. No row values. */
+export type OrganizationSearchDropReasons = {
+  notObject: number;
+  missingName: number;
+  missingOrgDomain: number;
+  missingOrgId: number;
+};
+
+/**
+ * Field names and drop counts for one organization-search page.
+ * The counts do not change which rows are kept.
+ * A raw row is counted under every reason that applies.
+ * notObject is the exception: that row has no fields, so no other reason is counted.
+ * When the row is an object, missingName, missingOrgDomain, and missingOrgId are counted
+ * from the name, domain, and id organizationIdentity reads. One row can increment more than one.
+ * firstRowKeys are the first raw row's field names. firstOrgKeys are that row's nested
+ * organization when it has one, otherwise the same names, because the row is the organization.
+ */
+export function readOrganizationSearch(body: unknown): {
+  dropReasons: OrganizationSearchDropReasons;
+  firstRowKeys: string[];
+  firstOrgKeys: string[];
+  rawRows: number;
+} {
+  const record = asRecord(body);
+  const organizations = Array.isArray(record?.organizations) ? record.organizations : [];
+  const accounts = Array.isArray(record?.accounts) ? record.accounts : [];
+  const list = [...organizations, ...accounts];
+  const dropReasons: OrganizationSearchDropReasons = {
+    notObject: 0,
+    missingName: 0,
+    missingOrgDomain: 0,
+    missingOrgId: 0,
+  };
+  const firstRow = asRecord(list[0]);
+  const nested = firstRow ? asRecord(firstRow.organization) : null;
+  const firstRowKeys = sortedFieldNames(list[0]);
+  const firstOrgKeys = nested ? sortedFieldNames(firstRow?.organization) : firstRowKeys;
+  for (const item of list) {
+    const identity = organizationIdentity(item);
+    if (!identity.row) {
+      dropReasons.notObject += 1;
+      continue;
+    }
+    if (!identity.name) dropReasons.missingName += 1;
+    if (!identity.domain) dropReasons.missingOrgDomain += 1;
+    if (!identity.id) dropReasons.missingOrgId += 1;
+  }
+  return { dropReasons, firstRowKeys, firstOrgKeys, rawRows: list.length };
+}
+
 export async function searchApolloCompanies(input: CompanySearchInput & {
   apiKey: string;
   fetchImpl?: ApolloFetch;
   maxRetries?: number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
-}): Promise<{ failure: string } | { organizations: ApolloOrganization[]; totalEntries: number; totalPages: number; credits: 1 }> {
+}): Promise<
+  | { failure: string }
+  | {
+      organizations: ApolloOrganization[];
+      totalEntries: number;
+      totalPages: number;
+      credits: 1;
+      rawRows?: number;
+      keptRows?: number;
+      dropReasons?: OrganizationSearchDropReasons;
+      firstRowKeys?: string[];
+      firstOrgKeys?: string[];
+    }
+> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const requestBody = companySearchBody(input);
   console.info(JSON.stringify({ hunter: "apollo-company-search", body: requestBody }));
@@ -1077,7 +1145,16 @@ export async function searchApolloCompanies(input: CompanySearchInput & {
   if (!called.response.ok) return { failure: `Apollo HTTP ${called.response.status}` };
   const parsed = parseOrganizationSearch(body, searchedCountryFor(input));
   if ("failure" in parsed) return parsed;
-  return { ...parsed, credits: 1 };
+  const read = readOrganizationSearch(body);
+  return {
+    ...parsed,
+    credits: 1,
+    rawRows: read.rawRows,
+    keptRows: parsed.organizations.length,
+    dropReasons: read.dropReasons,
+    firstRowKeys: read.firstRowKeys,
+    firstOrgKeys: read.firstOrgKeys,
+  };
 }
 
 export type ApolloPersonHit = {

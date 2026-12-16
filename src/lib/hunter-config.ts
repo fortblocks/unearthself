@@ -365,10 +365,10 @@ export function explicitDailyRevealLowers(): number[] {
   return lowers;
 }
 
-/** Unset is people search. company, off, false, or 0 keeps the company search. */
+/** Unset is company search. company, off, false, or 0 stays on company search. Any other value uses people search. */
 export function hunterPeopleSearchEnabled(raw?: string | null) {
   const text = (raw ?? process.env.HUNTER_PEOPLE_SEARCH ?? "").trim().toLowerCase();
-  if (!text) return true;
+  if (!text) return false;
   return text !== "0" && text !== "false" && text !== "off" && text !== "company";
 }
 
