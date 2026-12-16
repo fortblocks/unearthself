@@ -2,12 +2,12 @@
  * Weekly Apollo campaigns. Apollo finds the companies. xAI only reads pages we already fetched.
  * Phase two, an xAI web search on strong-rated companies only, is not built.
  * Headcount ranks a company. It is not a drop rule, and there is no size cap.
- * A campaign may set its own employee range. Unset means Apollo is not sent one.
+ * A campaign may set its own employee range. When it does not, the hunter company search sends the 11-500 buckets.
  */
 
 import { companyCountry, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
-import type { ApolloOrganization, PeopleSearchDropReasons } from "./apollo.ts";
-import { HUNTER_SAMPLE_FLOOR } from "./hunter-config.ts";
+import type { ApolloOrganization, CompanySearchInput, OrganizationSearchDropReasons, PeopleSearchDropReasons } from "./apollo.ts";
+import { HUNTER_PEOPLE_EMPLOYEE_RANGES, HUNTER_SAMPLE_FLOOR } from "./hunter-config.ts";
 import { addDays } from "./hunter-phase.ts";
 import { normalizeDomain } from "./lead-score.ts";
 
@@ -291,6 +291,32 @@ export function campaignEmployeeRanges(range: { min: number; max: number } | nul
   const clean = sanitizeEmployeeRange(range);
   if (!clean) return null;
   return [`${clean.min},${clean.max}`];
+}
+
+/** Bands the company search sends. A campaign range replaces the 11-500 buckets. */
+export function hunterCompanyEmployeeRanges(range: { min: number; max: number } | null | undefined): string[] {
+  return campaignEmployeeRanges(range) ?? [...HUNTER_PEOPLE_EMPLOYEE_RANGES];
+}
+
+/** Organization-search input for one queue. Locations stay the queue list. Industries are the active segment's. */
+export function campaignCompanySearchInput(input: {
+  queue: CampaignQueue;
+  industries: readonly string[];
+  employeeRange: { min: number; max: number } | null | undefined;
+  page: number;
+  perPage: number;
+  /** Size lookup. Sends the country and no narrower location list. */
+  countryOnly?: boolean;
+}): CompanySearchInput {
+  const target = campaignQueueTarget(input.queue);
+  return {
+    country: input.queue === "us" ? "United States" : "Canada",
+    locations: input.countryOnly ? undefined : target.locations,
+    industries: [...input.industries],
+    employeeRanges: hunterCompanyEmployeeRanges(input.employeeRange),
+    page: input.page,
+    perPage: input.perPage,
+  };
 }
 
 /** The industry filter is known even when Apollo leaves the company industry blank. Headcount is not invented. */
@@ -711,7 +737,7 @@ export function companyBuyerBlock(input: {
   return null;
 }
 
-/** Fit signals from the leads strategy. Seeded on the company search. Headcount is not sent unless the campaign sets a range. */
+/** Fit signals from the leads strategy. Seeded on the company search as keyword tags, separate from the industry filter. */
 export const FIT_SEARCH_KEYWORDS = [
   "offsite",
   "culture",
@@ -934,7 +960,7 @@ export function pageDropNote(result: Pick<PageAccept, "returned" | "seen" | "out
 /**
  * Counts for one pulled page.
  * Names, domains, ids, emails, and other row values stay out of the line.
- * dropReasons, firstRowKeys, and firstOrgKeys are counts and field names from a people-search page.
+ * dropReasons, firstRowKeys, and firstOrgKeys are counts and field names from a people-search or company-search page.
  */
 export function campaignPageLog(input: {
   region: "canada" | "us";
@@ -948,7 +974,7 @@ export function campaignPageLog(input: {
   pagesPulled: QueueCounts;
   rawRows?: number;
   keptRows?: number;
-  dropReasons?: PeopleSearchDropReasons;
+  dropReasons?: PeopleSearchDropReasons | OrganizationSearchDropReasons;
   firstRowKeys?: readonly string[];
   firstOrgKeys?: readonly string[];
 }) {
@@ -965,7 +991,7 @@ export function campaignPageLog(input: {
     pagesPulled: QueueCounts;
     rawRows?: number;
     keptRows?: number;
-    dropReasons?: PeopleSearchDropReasons;
+    dropReasons?: PeopleSearchDropReasons | OrganizationSearchDropReasons;
     firstRowKeys?: string[];
     firstOrgKeys?: string[];
   } = {
