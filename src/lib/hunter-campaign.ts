@@ -6,7 +6,7 @@
  */
 
 import { companyCountry, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
-import type { ApolloOrganization } from "./apollo.ts";
+import type { ApolloOrganization, PeopleSearchDropReasons } from "./apollo.ts";
 import { HUNTER_SAMPLE_FLOOR } from "./hunter-config.ts";
 import { addDays } from "./hunter-phase.ts";
 import { normalizeDomain } from "./lead-score.ts";
@@ -931,7 +931,11 @@ export function pageDropNote(result: Pick<PageAccept, "returned" | "seen" | "out
   return `Returned ${result.returned}. Already seen ${result.seen}. Outside Canada and the United States ${result.outOfRegion}. New ${result.added}.${moved}`;
 }
 
-/** Counts for one pulled page. Names, domains, and keys stay out of the line. */
+/**
+ * Counts for one pulled page.
+ * Names, domains, ids, emails, and other row values stay out of the line.
+ * dropReasons, firstRowKeys, and firstOrgKeys are counts and field names from a people-search page.
+ */
 export function campaignPageLog(input: {
   region: "canada" | "us";
   queue: CampaignQueue;
@@ -944,6 +948,9 @@ export function campaignPageLog(input: {
   pagesPulled: QueueCounts;
   rawRows?: number;
   keptRows?: number;
+  dropReasons?: PeopleSearchDropReasons;
+  firstRowKeys?: readonly string[];
+  firstOrgKeys?: readonly string[];
 }) {
   const line: {
     hunter: "campaign-page";
@@ -958,6 +965,9 @@ export function campaignPageLog(input: {
     pagesPulled: QueueCounts;
     rawRows?: number;
     keptRows?: number;
+    dropReasons?: PeopleSearchDropReasons;
+    firstRowKeys?: string[];
+    firstOrgKeys?: string[];
   } = {
     hunter: "campaign-page",
     region: input.region,
@@ -974,6 +984,9 @@ export function campaignPageLog(input: {
     line.rawRows = input.rawRows;
     line.keptRows = input.keptRows;
   }
+  if (input.dropReasons) line.dropReasons = { ...input.dropReasons };
+  if (input.firstRowKeys !== undefined) line.firstRowKeys = [...input.firstRowKeys];
+  if (input.firstOrgKeys !== undefined) line.firstOrgKeys = [...input.firstOrgKeys];
   return line;
 }
 
