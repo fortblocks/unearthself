@@ -53,7 +53,9 @@ import { Route as D14BasecampRouteImport } from './routes/d14.basecamp'
 import { Route as D14SeamRouteImport } from './routes/d14.seam'
 import { Route as D14SpecimenRouteImport } from './routes/d14.specimen'
 import { Route as ForCrewsRouteImport } from './routes/for.crews'
+import { Route as ForFamiliesRouteImport } from './routes/for.families'
 import { Route as ForFriendsRouteImport } from './routes/for.friends'
+import { Route as ForPrivateGroupsRouteImport } from './routes/for.private-groups'
 import { Route as ForTeamsRouteImport } from './routes/for.teams'
 import { Route as HavenIndexRouteImport } from './routes/haven.index'
 import { Route as HavenSlugRouteImport } from './routes/haven.$slug'
@@ -321,9 +323,19 @@ const ForCrewsRoute = ForCrewsRouteImport.update({
   path: '/for/crews',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ForFamiliesRoute = ForFamiliesRouteImport.update({
+  id: '/for/families',
+  path: '/for/families',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ForFriendsRoute = ForFriendsRouteImport.update({
   id: '/for/friends',
   path: '/for/friends',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ForPrivateGroupsRoute = ForPrivateGroupsRouteImport.update({
+  id: '/for/private-groups',
+  path: '/for/private-groups',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ForTeamsRoute = ForTeamsRouteImport.update({
@@ -601,7 +613,9 @@ export interface FileRoutesByFullPath {
   '/d14/seam': typeof D14SeamRoute
   '/d14/specimen': typeof D14SpecimenRoute
   '/for/crews': typeof ForCrewsRoute
+  '/for/families': typeof ForFamiliesRoute
   '/for/friends': typeof ForFriendsRoute
+  '/for/private-groups': typeof ForPrivateGroupsRoute
   '/for/teams': typeof ForTeamsRoute
   '/haven/$slug': typeof HavenSlugRoute
   '/journal/$slug': typeof JournalSlugRoute
@@ -687,7 +701,9 @@ export interface FileRoutesByTo {
   '/d14/seam': typeof D14SeamRoute
   '/d14/specimen': typeof D14SpecimenRoute
   '/for/crews': typeof ForCrewsRoute
+  '/for/families': typeof ForFamiliesRoute
   '/for/friends': typeof ForFriendsRoute
+  '/for/private-groups': typeof ForPrivateGroupsRoute
   '/for/teams': typeof ForTeamsRoute
   '/haven/$slug': typeof HavenSlugRoute
   '/journal/$slug': typeof JournalSlugRoute
@@ -780,7 +796,9 @@ export interface FileRoutesById {
   '/d14/seam': typeof D14SeamRoute
   '/d14/specimen': typeof D14SpecimenRoute
   '/for/crews': typeof ForCrewsRoute
+  '/for/families': typeof ForFamiliesRoute
   '/for/friends': typeof ForFriendsRoute
+  '/for/private-groups': typeof ForPrivateGroupsRoute
   '/for/teams': typeof ForTeamsRoute
   '/haven/$slug': typeof HavenSlugRoute
   '/journal/$slug': typeof JournalSlugRoute
@@ -875,7 +893,9 @@ export interface FileRouteTypes {
     | '/d14/seam'
     | '/d14/specimen'
     | '/for/crews'
+    | '/for/families'
     | '/for/friends'
+    | '/for/private-groups'
     | '/for/teams'
     | '/haven/$slug'
     | '/journal/$slug'
@@ -961,7 +981,9 @@ export interface FileRouteTypes {
     | '/d14/seam'
     | '/d14/specimen'
     | '/for/crews'
+    | '/for/families'
     | '/for/friends'
+    | '/for/private-groups'
     | '/for/teams'
     | '/haven/$slug'
     | '/journal/$slug'
@@ -1053,7 +1075,9 @@ export interface FileRouteTypes {
     | '/d14/seam'
     | '/d14/specimen'
     | '/for/crews'
+    | '/for/families'
     | '/for/friends'
+    | '/for/private-groups'
     | '/for/teams'
     | '/haven/$slug'
     | '/journal/$slug'
@@ -1131,7 +1155,9 @@ export interface RootRouteChildren {
   BookRetreatRoute: typeof BookRetreatRoute
   BookTreatmentRoute: typeof BookTreatmentRoute
   ForCrewsRoute: typeof ForCrewsRoute
+  ForFamiliesRoute: typeof ForFamiliesRoute
   ForFriendsRoute: typeof ForFriendsRoute
+  ForPrivateGroupsRoute: typeof ForPrivateGroupsRoute
   ForTeamsRoute: typeof ForTeamsRoute
   PackagesSlugRoute: typeof PackagesSlugRoute
   PackagesWomensWellnessRoute: typeof PackagesWomensWellnessRoute
@@ -1463,11 +1489,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ForCrewsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/for/families': {
+      id: '/for/families'
+      path: '/for/families'
+      fullPath: '/for/families'
+      preLoaderRoute: typeof ForFamiliesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/for/friends': {
       id: '/for/friends'
       path: '/for/friends'
       fullPath: '/for/friends'
       preLoaderRoute: typeof ForFriendsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/for/private-groups': {
+      id: '/for/private-groups'
+      path: '/for/private-groups'
+      fullPath: '/for/private-groups'
+      preLoaderRoute: typeof ForPrivateGroupsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/for/teams': {
@@ -1984,7 +2024,9 @@ const rootRouteChildren: RootRouteChildren = {
   BookRetreatRoute: BookRetreatRoute,
   BookTreatmentRoute: BookTreatmentRoute,
   ForCrewsRoute: ForCrewsRoute,
+  ForFamiliesRoute: ForFamiliesRoute,
   ForFriendsRoute: ForFriendsRoute,
+  ForPrivateGroupsRoute: ForPrivateGroupsRoute,
   ForTeamsRoute: ForTeamsRoute,
   PackagesSlugRoute: PackagesSlugRoute,
   PackagesWomensWellnessRoute: PackagesWomensWellnessRoute,

@@ -2,39 +2,32 @@ import { useEffect, useRef, useState } from "react";
 
 type Rune = { name: string; slug: string; line: string };
 
-const DETAIL: Record<string, { paras: string[]; layer: string }> = {
-  play: {
-    paras: [
-      "Play gets lost in everyday life. Somewhere between the calendar and the commute, most of us stop trying things just to see what happens.",
-      "Out on the land, the usual rules loosen. There is no right answer to protect yet, so you can start before you are ready.",
-      "That is where ideas come from. Not from forcing them, but from freeing yourself from the everyday mindset long enough to notice what turns up.",
-    ],
-    layer: "Play opens the door. Everything else walks through it.",
-  },
-  adaptability: {
-    paras: [
-      "In the modern world, the ability to change and adapt matters, at work and at home. Plans shift. People shift. The ground shifts.",
-      "The badlands make this plain. The route you pictured rarely survives the first coulee, and that is information, not failure.",
-      "Adaptability is noticing what has changed and choosing again, without needing the plan to have been perfect.",
-    ],
-    layer: "Adaptability builds on Play. The freedom to try becomes the steadiness to adjust.",
-  },
-  connection: {
-    paras: [
-      "Connection starts with yourself. Noticing how you respond, what you reach for, what you avoid. Not digging for answers, just seeing a little more clearly.",
-      "Then it widens to the people beside you. You find out who you are with when the map and the weather disagree.",
-      "And it reaches the place itself. The land, the light, the quiet. Connecting to your environment is part of knowing where you stand.",
-    ],
-    layer: "Connection builds on Play and Adaptability. Open and steady, you can meet yourself and others as you are.",
-  },
-  experience: {
-    paras: [
-      "Experience is presence. Being there, in the moment, rather than in the story you brought from the car.",
-      "Most days we are half somewhere else. Out here there is room to arrive: to feel the ground, hear the wind, and let the day be the day.",
-      "Nothing to fix. Nothing to achieve. Just noticing what is actually happening, while it happens.",
-    ],
-    layer: "Experience holds all three. Play, Adaptability and Connection, lived in the present.",
-  },
+const DETAIL: Record<string, string[]> = {
+  play: [
+    "Play gets lost in everyday life. Somewhere between the calendar and the commute, most of us stop trying things just to see what happens.",
+    "Out on the land, the usual rules loosen. There is no right answer to protect yet, so you can start before you are ready.",
+    "That is where ideas come from. Not from forcing them, but from freeing yourself from the everyday mindset long enough to notice what turns up.",
+  ],
+  adaptability: [
+    "In the modern world, the ability to change and adapt matters, at work and at home. Plans shift. People shift. The ground shifts.",
+    "The Badlands make this plain. The route you pictured rarely survives the first coulee, and that is information, not failure.",
+    "Adaptability is noticing what has changed and choosing again, without needing the plan to have been perfect.",
+    "Adaptability builds on Play. The freedom to try becomes the steadiness to adjust.",
+  ],
+  connection: [
+    "Connection reveals parts of ourselves we cannot unearth alone. Through people, places and shared stories, we discover who we are, how we belong and how we show up in the world.",
+    "In Drumheller, connection takes us beyond the landscape and into the community that gives the Valley its character. Through local businesses, personal stories, history and shared discoveries, we encounter perspectives and experiences that could never be found by following the trail alone.",
+    "But connection doesn't end with the people and places around us. Back at Basecamp, the experience turns inward. Through a Thermal Circuit of deep heat and cold immersive therapy and restorative body treatments, we reconnect with our bodies, make space to receive and allow ourselves to relax and restore.",
+    "Connection builds on Play and Adaptability. The openness to explore and the flexibility to respond create space for deeper relationships with ourselves, one another and the world around us.",
+  ],
+  experience: [
+    "Experience is an embodied presence. The capacity to inhabit the life that is happening now, with body, attention and perspective.",
+    "The Badlands offer a remarkable perspective. Standing among landscapes shaped by millions of years of evolution and survival, the scale of human life can feel almost insignificant. Yet there is something deeply empowering in that realization. Our time here is brief, and that makes participation precious.",
+    "The landscape invites us to loosen our grip on ourselves, play more freely, adapt more readily and connect more deeply. It reminds us that life isn't something to observe from a distance or endlessly prepare for. It is something to inhabit.",
+    "Out here, there is room to arrive. To feel the ground, hear the wind, notice the light and become aware of the life unfolding around you.",
+    "Nothing to fix. Nothing to achieve. Just being fully present in the experience as it happens.",
+    "Experience brings Play, Adaptability and Connection together, carrying all three into the life happening now.",
+  ],
 };
 
 export function RuneCards({ runes }: { runes: Rune[] }) {
@@ -67,11 +60,11 @@ export function RuneCards({ runes }: { runes: Rune[] }) {
               triggerRef.current = e.currentTarget;
               setOpen(r);
             }}
-            className="flex flex-col rounded-[4px] border border-fossil/10 bg-fossil/[0.03] p-6 text-left transition duration-300 hover:border-ember/60 hover:shadow-[0_0_32px_rgba(242,104,76,0.35)] focus-visible:border-ember/60 focus-visible:shadow-[0_0_32px_rgba(242,104,76,0.35)] focus-visible:outline-none"
+            className="flex min-w-0 flex-col rounded-[4px] border border-fossil/10 bg-fossil/[0.03] p-6 text-left transition duration-300 hover:border-ember/60 hover:shadow-[0_0_32px_rgba(242,104,76,0.35)] focus-visible:border-ember/60 focus-visible:shadow-[0_0_32px_rgba(242,104,76,0.35)] focus-visible:outline-none motion-reduce:transition-none"
           >
             <span className="mb-3 flex flex-col items-start gap-4">
               <img src={`/runes/${r.slug}.svg`} alt="" className="size-12 shrink-0 brightness-0 invert" />
-              <span className="font-display text-3xl uppercase">{r.name}</span>
+              <span className="font-display text-xl uppercase sm:text-3xl">{r.name}</span>
             </span>
             <span className="block max-w-[40ch] text-fossil/70">{r.line}</span>
           </button>
@@ -108,13 +101,12 @@ export function RuneCards({ runes }: { runes: Rune[] }) {
               </h3>
             </div>
             <div className="max-w-prose space-y-5 text-lg leading-relaxed text-fossil/85 md:text-xl">
-              {DETAIL[open.slug].paras.map((p) => (
+              {DETAIL[open.slug].map((p) => (
                 <p key={p}>{p}</p>
               ))}
             </div>
-            <p className="mt-8 max-w-prose text-lg leading-relaxed text-fossil md:text-xl">{DETAIL[open.slug].layer}</p>
             <p className="mt-8 text-[0.7rem] tracking-[0.18em] text-sandstone uppercase">
-              Four elements. Each stands alone. Each layers on the last.
+              Four principles. Each stands on its own. Each layers on the last.
             </p>
           </div>
         </div>

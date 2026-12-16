@@ -17,10 +17,19 @@ const field =
   "w-full border border-coal/15 bg-white px-3 py-2.5 text-[0.95rem] text-coal outline-none focus:border-ember";
 const label = "mb-1.5 block text-[0.68rem] font-semibold tracking-[0.14em] text-shale uppercase";
 
-const FACES: { id: BookFace; title: string; line: string }[] = [
+const FACES: { id: BookFace; title: string; line: string; note?: string }[] = [
   { id: "bootcamp", title: "Bootcamp", line: "Hold a date for a group of 6 to 24." },
-  { id: "basecamp", title: "Basecamp", line: "Book a treatment, or time in the heat and the cold." },
-  { id: "haven", title: "Haven", line: "Ask about one of the four suites." },
+  {
+    id: "basecamp",
+    title: "Basecamp",
+    line: "Book an appointment or add a body treatment, or Thermal Therapy session to your stay.",
+  },
+  {
+    id: "haven",
+    title: "Haven",
+    line: "Ask about one of our four on-site apartment suites",
+    note: "Additional nearby accommodation available through our hotel partner, Canalta.",
+  },
 ];
 
 export function BookPanel() {
@@ -98,6 +107,7 @@ export function BookPanel() {
                         ? `${lines.length} treatment${lines.length === 1 ? "" : "s"} in the panel`
                         : f.line}
                     </span>
+                    {f.note ? <span className="mt-1 block text-xs text-coal/45">{f.note}</span> : null}
                   </span>
                   <span className="text-xl leading-none text-coal/35">{openBar ? "–" : "+"}</span>
                 </button>
@@ -213,9 +223,11 @@ function BootcampFace() {
             </p>
           )}
       <button type="submit" disabled={status === "sending"} className="mt-1 w-full rounded-[2px] bg-ember py-3.5 font-semibold text-white disabled:opacity-60">
-        {status === "sending" ? "Sending…" : "Hold a date"}
+        {status === "sending" ? "Sending…" : "Submit Inquiry"}
       </button>
-      <p className="text-xs text-coal/45">6–24 people. Two to five days. Nothing charged until we confirm.</p>
+      <p className="text-xs text-coal/45">
+        6–24 people · 3-day, 2-night expedition · Extend your Badlands adventure with optional extra days · No payment until confirmed.
+      </p>
     </form>
   );
 }

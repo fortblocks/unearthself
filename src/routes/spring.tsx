@@ -33,7 +33,7 @@ export const Route = createFileRoute("/spring")({
 
 const facts = [
   { k: "Group", v: "6–24 people" },
-  { k: "Length", v: "2–5 days" },
+  { k: "Length", v: "3 days / 2 nights" },
   { k: "From Calgary", v: "90 minutes" },
   { k: "Season", v: "Spring 2027" },
 ];
@@ -58,7 +58,7 @@ function SpringPage() {
             corporate expedition.
           </h1>
           <p className="mb-8 max-w-[42ch] text-lg text-pretty text-fossil/85">
-            Badlands Bootcamp is a 2 to 5 day expedition in Drumheller, and we are taking enquiries
+            Badlands Bootcamp is a three-day, two-night expedition in Drumheller, and we are taking enquiries
             for the first teams onto the land this spring.
           </p>
           <a
