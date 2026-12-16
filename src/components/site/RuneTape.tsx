@@ -33,9 +33,6 @@ function Track({ copies }: { copies: number }) {
 export function RuneTape() {
   return (
     <div className="rune-tape-mask overflow-hidden border-t border-fossil/10 bg-coal py-3.5 md:py-4">
-      <a href="/found" className="sr-only">
-        A door, if you are looking
-      </a>
       <div className="rune-tape" aria-hidden="true">
         <Track copies={6} />
         <Track copies={6} />

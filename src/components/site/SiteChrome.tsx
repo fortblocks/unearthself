@@ -379,6 +379,15 @@ export function SiteChrome({ children }: { children: ReactNode }) {
               <li><Link to="/about" className="hover:text-fossil">About</Link></li>
               <li><Link to="/book/retreat" className="hover:text-fossil">Inquiries</Link></li>
               <li><Link to="/find-us" className="hover:text-fossil">Find Us</Link></li>
+              <li className="whitespace-normal leading-snug">
+                356 4 St. W,<br />
+                Drumheller, AB, T0J 0Y3
+              </li>
+              <li className="whitespace-normal">
+                <a href="tel:+14038234567" className="hover:text-fossil focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sandstone">
+                  +1 (403) 823-4567
+                </a>
+              </li>
               <li>
                 <a href="mailto:hello@unearthself.xyz" className="hover:text-fossil">
                   hello@unearthself.xyz
