@@ -796,6 +796,11 @@
   transform-origin: 50% 55%;
 }
 
+/* Left inset matches the right side: 0.375rem on the panel plus 0.75rem on each item. The menu is shifted left so the labels stay under BASECAMP. */
+.basecamp-nav-menu {
+  padding-left: 1.125rem;
+}
+
 /* Basecamp nav opens with a short fade. Reduced motion shows it immediately. */
 @media (prefers-reduced-motion: no-preference) {
   .basecamp-nav-menu {
