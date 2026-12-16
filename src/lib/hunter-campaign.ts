@@ -7,7 +7,7 @@
 
 import { companyCountry, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import type { ApolloOrganization, CompanySearchInput, OrganizationSearchDropReasons, PeopleSearchDropReasons } from "./apollo.ts";
-import { HUNTER_PEOPLE_EMPLOYEE_RANGES, HUNTER_SAMPLE_FLOOR } from "./hunter-config.ts";
+import { HUNTER_PEOPLE_EMPLOYEE_RANGES, HUNTER_SAMPLE_FLOOR, hunterPeopleSearchEnabled } from "./hunter-config.ts";
 import { addDays } from "./hunter-phase.ts";
 import { normalizeDomain } from "./lead-score.ts";
 
@@ -22,8 +22,10 @@ export const CAMPAIGN_PAGES_PER_REGION = 10;
 /**
  * Bump when a stored queue must be retired so the next runs pull fresh pages.
  * Version 4 retires queues that stopped after one page when Apollo omitted total_pages.
+ * Version 5 retires them again after the people-search page walk, and when searchMode is missing or is not the live mode.
+ * Retirement sets nextPage to 1, pagesPulled to 0, and exhausted to false on all three queues.
  */
-export const CAMPAIGN_STATE_VERSION = 4;
+export const CAMPAIGN_STATE_VERSION = 5;
 /**
  * Alberta queue. The stored queue id stays "cities" so nextPage, exhausted, pagesPulled, and filed queue tags keep their shape.
  * The Apollo string uses the same "Region, Canada" form as the older city lines.
@@ -63,6 +65,8 @@ export const CAMPAIGN_MIX_REASON = "16 Alberta, 22 rest of Canada, and 10 United
 export const CANADA_TILT_REASON = "Canada tilt approved by Christopher 24 Nov";
 
 export type CampaignQueue = "cities" | "canada" | "us";
+/** The Apollo search that owns the stored page counters. */
+export type CampaignSearchMode = "company" | "people";
 export type QueueCounts = { cities: number; canada: number; us: number };
 export type QueueFlags = { cities: boolean; canada: boolean; us: boolean };
 
@@ -148,6 +152,11 @@ export type CampaignState = {
   drawCursor: number;
   creditsMonth: string;
   version: number;
+  /**
+   * Search that last owned these page counters.
+   * Missing, or different from the live mode, retires the queues on load.
+   */
+  searchMode?: CampaignSearchMode;
   /** Optional Apollo headcount band for this campaign only. Null means the search does not filter by size. */
   employeeRange: { min: number; max: number } | null;
   /** Who set the active segment. The build set the first one. Later changes are Hunter's. */
@@ -246,6 +255,7 @@ export function freshCampaign(today: string, segment = FIRST_SEGMENT): CampaignS
     drawCursor: 0,
     creditsMonth: today.slice(0, 7),
     version: CAMPAIGN_STATE_VERSION,
+    searchMode: campaignSearchMode(),
     employeeRange: null,
     segmentSource: "build",
     switches: [],
@@ -273,7 +283,18 @@ function campaignFromRaw(raw: unknown): CampaignState | null {
     segmentSource: row.segmentSource === "hunter" ? "hunter" : "build",
     switches: sanitizeSwitches(row.switches),
     employeeRange: sanitizeEmployeeRange(row.employeeRange),
+    searchMode: storedSearchMode(row.searchMode),
   };
+}
+
+/** company or people. Anything else, including a missing field, is not a stored mode. */
+function storedSearchMode(value: unknown): CampaignSearchMode | undefined {
+  return value === "company" || value === "people" ? value : undefined;
+}
+
+/** Unset, company, off, false, and 0 are company search. Any other value is people search. */
+export function campaignSearchMode(raw?: string | null): CampaignSearchMode {
+  return hunterPeopleSearchEnabled(raw) ? "people" : "company";
 }
 
 function sanitizeEmployeeRange(value: unknown): { min: number; max: number } | null {
@@ -371,10 +392,11 @@ function safeCampaignJson(raw: string) {
  * Drops a queue saved before the current search rules.
  * Already filed companies stay on file. The next run pulls a fresh page.
  */
-export function retireStaleQueue(state: CampaignState, today: string): CampaignState {
+export function retireStaleQueue(state: CampaignState, today: string, mode: CampaignSearchMode = campaignSearchMode()): CampaignState {
   return {
     ...state,
     version: CAMPAIGN_STATE_VERSION,
+    searchMode: mode,
     queued: [],
     seenIds: [],
     nextPage: { cities: 1, canada: 1, us: 1 },
@@ -403,10 +425,12 @@ export function resetCampaignWeek(state: CampaignState, today: string): Campaign
   };
 }
 
-export function loadCampaignState(raw: unknown, today: string): CampaignState {
+export function loadCampaignState(raw: unknown, today: string, peopleSearchRaw?: string | null): CampaignState {
+  const mode = campaignSearchMode(peopleSearchRaw);
   const parsed = campaignFromRaw(raw);
-  if (!parsed) return freshCampaign(today);
-  const current = parsed.version === CAMPAIGN_STATE_VERSION ? parsed : retireStaleQueue(parsed, today);
+  if (!parsed) return { ...freshCampaign(today), searchMode: mode };
+  const sameRules = parsed.version === CAMPAIGN_STATE_VERSION && parsed.searchMode === mode;
+  const current = sameRules ? parsed : retireStaleQueue(parsed, today, mode);
   return applyCanadaTilt(resetCampaignWeek(current, today));
 }
 

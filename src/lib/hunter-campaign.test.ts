@@ -477,6 +477,9 @@ test("an empty Apollo page exhausts the region, and the weekly cap resets on Mon
   assert.equal(monday.exhausted.cities, false);
   assert.equal(monday.pagesPulled.canada, 0);
   assert.equal(monday.pagesPulled.cities, 0);
+  assert.equal(monday.nextPage.canada, CAMPAIGN_PAGES_PER_REGION + 1);
+  assert.equal(monday.nextPage.cities, 1);
+  assert.equal(monday.searchMode, state.searchMode);
   assert.equal(monday.version, CAMPAIGN_STATE_VERSION);
 });
 
@@ -1130,8 +1133,9 @@ test("a stored version-3 campaign with every queue exhausted pulls again on the 
     ],
   };
   const loaded = loadCampaignState(stored, today);
-  assert.equal(CAMPAIGN_STATE_VERSION, 4);
-  assert.equal(loaded.version, 4);
+  assert.equal(CAMPAIGN_STATE_VERSION, 5);
+  assert.equal(loaded.version, 5);
+  assert.ok(loaded.searchMode === "company" || loaded.searchMode === "people");
   assert.deepEqual(loaded.exhausted, { cities: false, canada: false, us: false });
   assert.deepEqual(loaded.pagesPulled, { cities: 0, canada: 0, us: 0 });
   assert.deepEqual(loaded.nextPage, { cities: 1, canada: 1, us: 1 });
@@ -1157,4 +1161,199 @@ test("a stored version-3 campaign with every queue exhausted pulls again on the 
   assert.deepEqual(again.exhausted, loaded.exhausted);
   assert.deepEqual(again.queued, []);
   assert.equal(again.drawCursor, 17);
+  assert.equal(again.searchMode, loaded.searchMode);
+  assert.equal(again.version, loaded.version);
+});
+
+const RESET_DAY = "2026-12-16";
+
+function canadianCapState(input: {
+  version: number;
+  nextPage: { cities: number; canada: number; us: number };
+  searchMode?: "company" | "people";
+}) {
+  const state = {
+    ...freshCampaign(RESET_DAY),
+    version: input.version,
+    segmentId: "energy",
+    segmentSource: "hunter" as const,
+    split: { canada: 38, us: 10 },
+    splitReason: CAMPAIGN_MIX_REASON,
+    weights: { ...STARTING_WEIGHTS, funding: 20 },
+    weightNote: "Funding weight raised by 5.",
+    drawCursor: 17,
+    weekStart: "2026-12-14",
+    canadaSize: 120,
+    usSize: 400,
+    exhausted: { cities: true, canada: true, us: false },
+    pagesPulled: { cities: CAMPAIGN_PAGES_PER_REGION, canada: CAMPAIGN_PAGES_PER_REGION, us: 3 },
+    nextPage: input.nextPage,
+    seenIds: ["seen-ca"],
+    queued: [
+      {
+        id: "queued-1",
+        domain: "queued.example",
+        name: "Queued Co",
+        region: "us" as const,
+        queue: "us" as const,
+        score: 12,
+        inputs: ["Headcount 6 to 24"],
+        page: 3,
+        status: "queued" as const,
+        organization: org({
+          id: "queued-1",
+          domain: "queued.example",
+          name: "Queued Co",
+          place: "Denver, Colorado, United States",
+          country: "United States",
+        }),
+      },
+    ],
+    employeeRange: { min: 11, max: 500 },
+    switches: [
+      {
+        at: "2026-12-15T18:00:00.000Z",
+        on: "2026-12-15",
+        from: "tech",
+        to: "energy",
+        reason: "Energy replies converted more often than technology.",
+        source: "hunter" as const,
+      },
+    ],
+    planNote: "Active segment: Energy companies. Split 38/10.",
+    searchMode: input.searchMode,
+  };
+  if (!input.searchMode) delete state.searchMode;
+  return state;
+}
+
+function assertKeptCampaign(loaded: ReturnType<typeof loadCampaignState>) {
+  assert.equal(loaded.segmentId, "energy");
+  assert.equal(loaded.segmentSource, "hunter");
+  assert.deepEqual(loaded.split, { canada: 38, us: 10 });
+  assert.equal(loaded.splitReason, CAMPAIGN_MIX_REASON);
+  assert.equal(loaded.weights.funding, 20);
+  assert.equal(loaded.weights.headcount, STARTING_WEIGHTS.headcount);
+  assert.equal(loaded.drawCursor, 17);
+  assert.equal(loaded.switches.length, 1);
+  assert.equal(loaded.switches[0]?.from, "tech");
+  assert.equal(loaded.switches[0]?.to, "energy");
+  assert.deepEqual(loaded.employeeRange, { min: 11, max: 500 });
+  assert.equal(loaded.weekStart, "2026-12-14");
+  assert.equal(loaded.canadaSize, 120);
+  assert.equal(loaded.usSize, 400);
+}
+
+function assertRetiredOnce(loaded: ReturnType<typeof loadCampaignState>, mode: "company" | "people", raw: "company" | "people") {
+  assert.equal(CAMPAIGN_STATE_VERSION, 5);
+  assert.equal(loaded.version, 5);
+  assert.equal(loaded.searchMode, mode);
+  assert.deepEqual(loaded.nextPage, { cities: 1, canada: 1, us: 1 });
+  assert.deepEqual(loaded.pagesPulled, { cities: 0, canada: 0, us: 0 });
+  assert.deepEqual(loaded.exhausted, { cities: false, canada: false, us: false });
+  assert.deepEqual(loaded.seenIds, []);
+  assert.deepEqual(loaded.queued, []);
+  assert.equal(loaded.planNote.split("Retired the queue on").length - 1, 1);
+  assert.match(loaded.planNote, /Retired the queue on 2026-12-16/);
+  assert.equal(needsAnotherPage(loaded, "cities"), true);
+  assert.equal(needsAnotherPage(loaded, "canada"), true);
+  assert.equal(needsAnotherPage(loaded, "us"), true);
+  assertKeptCampaign(loaded);
+  const again = loadCampaignState(loaded, RESET_DAY, raw);
+  assert.equal(again.planNote, loaded.planNote);
+  assert.deepEqual(again.nextPage, loaded.nextPage);
+  assert.deepEqual(again.pagesPulled, loaded.pagesPulled);
+  assert.deepEqual(again.exhausted, loaded.exhausted);
+  assert.equal(again.searchMode, loaded.searchMode);
+  assert.equal(again.drawCursor, loaded.drawCursor);
+  assert.deepEqual(again.switches, loaded.switches);
+  assert.deepEqual(again.weights, loaded.weights);
+  assert.deepEqual(again.split, loaded.split);
+  assert.equal(again.segmentId, loaded.segmentId);
+  const saved = loadCampaignState(JSON.stringify(loaded), RESET_DAY, raw);
+  assert.equal(saved.planNote, loaded.planNote);
+  assert.deepEqual(saved.nextPage, loaded.nextPage);
+  assert.deepEqual(saved.pagesPulled, loaded.pagesPulled);
+  assert.deepEqual(saved.exhausted, loaded.exhausted);
+  assert.equal(saved.searchMode, loaded.searchMode);
+  assert.equal(saved.drawCursor, 17);
+}
+
+test("a version-4 campaign with Canadian queues at the weekly cap loads every queue at page 1", () => {
+  const pages = [
+    { cities: 11, canada: 11, us: 4 },
+    { cities: 10, canada: 10, us: 4 },
+    { cities: 11, canada: 10, us: 4 },
+  ];
+  for (const nextPage of pages) {
+    const missing = canadianCapState({ version: 4, nextPage });
+    assert.equal("searchMode" in missing, false);
+    assert.equal(missing.pagesPulled.cities, 10);
+    assert.equal(missing.pagesPulled.canada, 10);
+    assertRetiredOnce(loadCampaignState(missing, RESET_DAY, "company"), "company", "company");
+    const sameMode = canadianCapState({ version: 4, nextPage, searchMode: "company" });
+    assertRetiredOnce(loadCampaignState(sameMode, RESET_DAY, "company"), "company", "company");
+  }
+});
+
+test("a version-5 campaign with the same search mode keeps its page counters", () => {
+  const nextPage = { cities: 11, canada: 10, us: 4 };
+  for (const mode of ["company", "people"] as const) {
+    const stored = canadianCapState({ version: 5, nextPage, searchMode: mode });
+    const loaded = loadCampaignState(stored, RESET_DAY, mode);
+    assert.equal(loaded.version, 5);
+    assert.equal(loaded.searchMode, mode);
+    assert.deepEqual(loaded.nextPage, nextPage);
+    assert.deepEqual(loaded.pagesPulled, stored.pagesPulled);
+    assert.deepEqual(loaded.exhausted, { cities: true, canada: true, us: false });
+    assert.deepEqual(loaded.seenIds, ["seen-ca"]);
+    assert.equal(loaded.queued.length, 1);
+    assert.equal(loaded.queued[0]?.domain, "queued.example");
+    assert.equal(loaded.queued[0]?.queue, "us");
+    assert.equal(loaded.planNote, stored.planNote);
+    assert.equal(loaded.planNote.includes("Retired the queue"), false);
+    assertKeptCampaign(loaded);
+    const again = loadCampaignState(JSON.stringify(loaded), RESET_DAY, mode);
+    assert.equal(again.planNote, loaded.planNote);
+    assert.deepEqual(again.nextPage, loaded.nextPage);
+    assert.deepEqual(again.pagesPulled, loaded.pagesPulled);
+    assert.deepEqual(again.exhausted, loaded.exhausted);
+    assert.deepEqual(again.seenIds, loaded.seenIds);
+    assert.equal(again.queued.length, 1);
+    assert.equal(again.searchMode, mode);
+    assert.equal(again.drawCursor, 17);
+    assert.deepEqual(again.switches, loaded.switches);
+    assert.deepEqual(again.weights, loaded.weights);
+    assert.deepEqual(again.split, loaded.split);
+  }
+});
+
+test("a version-5 campaign retires when the stored search mode differs", () => {
+  const nextPage = { cities: 11, canada: 10, us: 4 };
+  const pairs = [
+    ["people", "company"],
+    ["company", "people"],
+  ] as const;
+  for (const [storedMode, live] of pairs) {
+    const stored = canadianCapState({ version: 5, nextPage, searchMode: storedMode });
+    assertRetiredOnce(loadCampaignState(stored, RESET_DAY, live), live, live);
+  }
+});
+
+test("a version-5 campaign with no stored search mode retires once", () => {
+  const stored = canadianCapState({ version: 5, nextPage: { cities: 11, canada: 10, us: 4 } });
+  assert.equal("searchMode" in stored, false);
+  const loaded = loadCampaignState(JSON.stringify(stored), RESET_DAY, "company");
+  assertRetiredOnce(loaded, "company", "company");
+  const following = loadCampaignState(JSON.stringify(loaded), RESET_DAY, "company");
+  assert.equal(following.planNote, loaded.planNote);
+  assert.deepEqual(following.nextPage, loaded.nextPage);
+  assert.deepEqual(following.pagesPulled, loaded.pagesPulled);
+  assert.deepEqual(following.exhausted, loaded.exhausted);
+  assert.equal(following.searchMode, "company");
+  assert.equal(following.drawCursor, 17);
+  assert.deepEqual(following.switches, loaded.switches);
+  assert.equal(following.segmentId, "energy");
+  assert.deepEqual(following.split, { canada: 38, us: 10 });
+  assert.equal(following.weights.funding, 20);
 });
