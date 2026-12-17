@@ -5,6 +5,7 @@
  * A missing setting makes no call. This file does not set those values.
  */
 
+import { alarmAuthorizationHeader } from "./hunter-phase.ts";
 import type { WakeFetch } from "./hunter-outreach.ts";
 import { loadBook } from "./leads-book.ts";
 import { isTestCard } from "./test-card.ts";
@@ -30,6 +31,24 @@ export function archerWebhookConfigured() {
   return archerWebhookReady() !== null;
 }
 
+/**
+ * The research wake sends the key as Authorization: Bearer.
+ * A custom header name still carries the raw key, and Bearer is sent as well,
+ * because the receiver that returned 401 checks Authorization, not the custom name.
+ * The key is not logged.
+ */
+export function researchWakeHeaders(header: string, key: string): Record<string, string> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const authorization = alarmAuthorizationHeader(key);
+  if (/^authorization$/i.test(header)) {
+    if (authorization) headers.Authorization = authorization;
+    return headers;
+  }
+  headers[header] = key;
+  if (authorization) headers.Authorization = authorization;
+  return headers;
+}
+
 async function staffTestCard(cardId: string) {
   try {
     const loaded = await loadBook();
@@ -49,7 +68,7 @@ export async function wakeArcherResearch(cardId: string, fetchImpl?: WakeFetch) 
   try {
     const response = await call(ready.url, {
       method: "POST",
-      headers: { "content-type": "application/json", [ready.header]: ready.key },
+      headers: researchWakeHeaders(ready.header, ready.key),
       body: JSON.stringify({ cardId }),
       signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     });

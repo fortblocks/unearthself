@@ -417,6 +417,12 @@ test("facts, CASL, and MX stay on the card without probing a mailbox", async () 
   assert.deepEqual(held.cardFlags, ["No unsolicited email"]);
   assert.equal(clearEmailWhenUnsolicited(company, page).email, "ada@northwind.example");
   assert.match(quoteSnippet(page, "Ada North"), /Ada North/);
+  const markedUp = `<style>.hero{color:#fff;}</style><div class="hero">Northwind Example. Ada North, Head of People.</div>`;
+  const cleaned = quoteSnippet(markedUp, "Ada North");
+  assert.match(cleaned, /Ada North/);
+  assert.equal(cleaned.includes("<"), false);
+  assert.equal(cleaned.includes("color"), false);
+  assert.equal(quoteSnippet(`<div class="x">{ color: #fff; }</div>`, "color"), "");
   let looked = 0;
   const fixture = await emailDomainHasMx("ada@northwind.example", async () => {
     looked += 1;

@@ -798,6 +798,31 @@ test("a paid reveal stores the organization or person country and does not infer
   assert.equal(kept.apolloCountryVia, undefined);
 });
 
+test("Apollo headcount fills from a comma number or an employee range", () => {
+  const commas = readApolloOrganization({
+    id: "org-commas",
+    name: "Comma Co",
+    primary_domain: "comma.example",
+    estimated_num_employees: "1,200",
+  });
+  assert.equal(commas?.employees, 1200);
+  const range = readApolloOrganization({
+    id: "org-range",
+    name: "Range Band",
+    primary_domain: "range-band.example",
+    organization_num_employees_ranges: ["11,50"],
+  });
+  assert.equal(range?.employees, 50);
+  const exact = readApolloOrganization({
+    id: "org-exact",
+    name: "Exact Co",
+    primary_domain: "exact.example",
+    estimated_num_employees: 18,
+    organization_num_employees_ranges: ["51,200"],
+  });
+  assert.equal(exact?.employees, 18);
+});
+
 test("a full company page with missing or 1 total_pages is not last, and a short page is", async () => {
   assert.equal(companySearchTotalPages({ page: 1, perPage: 100, rawRows: 100, reportedPages: null }), 2);
   assert.equal(companySearchTotalPages({ page: 1, perPage: 100, rawRows: 100, reportedPages: 1 }), 2);

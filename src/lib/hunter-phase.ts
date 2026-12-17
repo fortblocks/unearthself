@@ -5,6 +5,7 @@
  */
 
 import { domainToASCII } from "node:url";
+import { isCodeLikeFact } from "./coco-letter.ts";
 import { daysBetween, normalizeDomain, type CardHook, type LeadConsent } from "./lead-score.ts";
 import { isTestCard } from "./test-card.ts";
 import { readXaiUsage, XAI_USD_TICKS } from "./xai-search.ts";
@@ -903,15 +904,45 @@ export function applyReviewExpiry<T extends { review?: ReviewState; filedOn?: st
 
 const UNSOLICITED = ["no unsolicited", "do not email", "no solicitation", "do not contact"];
 
+/** Drops tags, style, and script so a web snippet is text. Entities become characters. */
+export function stripWebMarkup(value: string) {
+  return value
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_match, digits: string) => {
+      const code = Number(digits);
+      return code > 31 && code < 65536 ? String.fromCharCode(code) : " ";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Readable prose only. Markup, CSS, and a snippet with too little text come back empty. */
+export function readableWebSnippet(value: string) {
+  const text = stripWebMarkup(value);
+  if (!text || isCodeLikeFact(text)) return "";
+  const letters = text.match(/[A-Za-z]/g)?.length ?? 0;
+  if (letters < 8) return "";
+  return text.slice(0, 240);
+}
+
 export function quoteSnippet(page: string, needle: string, radius = 70) {
-  const hay = page.replace(/\s+/g, " ").trim();
+  const hay = stripWebMarkup(page);
   const text = needle.trim();
   if (!hay || text.length < 2) return "";
   const at = hay.toLowerCase().indexOf(text.toLowerCase());
   if (at < 0) return "";
   const start = Math.max(0, at - radius);
   const end = Math.min(hay.length, at + text.length + radius);
-  return hay.slice(start, end).trim();
+  return readableWebSnippet(hay.slice(start, end).trim());
 }
 
 /**

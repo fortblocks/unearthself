@@ -273,10 +273,35 @@ function firstText(...values: unknown[]) {
   return "";
 }
 
-function positiveNumber(...values: unknown[]) {
+/** A comma number, a plain count, or the high end of an Apollo employee range. */
+function employeeCountFromText(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d{1,3}(,\d{3})+$/.test(trimmed)) {
+    const n = Number(trimmed.replace(/,/g, ""));
+    return n > 0 ? Math.floor(n) : null;
+  }
+  const range = trimmed.match(/^(\d+)\s*[,–-]\s*(\d+)$/);
+  if (range) {
+    const high = Number(range[2]);
+    return high > 0 ? Math.floor(high) : null;
+  }
+  const n = Number(trimmed.replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+function employeeCount(...values: unknown[]): number | null {
   for (const value of values) {
-    const n = numberOrNull(value);
-    if (n != null && n > 0) return n;
+    if (Array.isArray(value)) {
+      const fromList = employeeCount(...value);
+      if (fromList != null) return fromList;
+      continue;
+    }
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.floor(value);
+    if (typeof value === "string") {
+      const parsed = employeeCountFromText(value);
+      if (parsed != null) return parsed;
+    }
   }
   return null;
 }
@@ -295,7 +320,7 @@ export function organizationDetail(row: Record<string, unknown> | null) {
     || namedValues(row?.industry_tag_hash)[0]
     || namedValues(nested?.industry_tag_hash)[0]
     || "";
-  const employees = positiveNumber(
+  const employees = employeeCount(
     row?.estimated_num_employees,
     row?.num_employees,
     row?.employee_count,
@@ -303,6 +328,9 @@ export function organizationDetail(row: Record<string, unknown> | null) {
     nested?.estimated_num_employees,
     nested?.num_employees,
     nested?.employee_count,
+    nested?.organization_estimated_num_employees,
+    row?.organization_num_employees_ranges,
+    nested?.organization_num_employees_ranges,
   );
   const keywords = [...new Set([
     ...namedValues(row?.keywords),
