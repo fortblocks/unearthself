@@ -100,6 +100,7 @@ import { Route as QuestAdminSafetyRouteImport } from './routes/quest.admin.safet
 import { Route as ApiHunterStaffEmailMxRecheckRouteImport } from './routes/api.hunter.staff.email-mx-recheck'
 import { Route as ApiHunterStaffFooterScanRouteImport } from './routes/api.hunter.staff.footer-scan'
 import { Route as ApiHunterStaffTestCardRouteImport } from './routes/api.hunter.staff.test-card'
+import { Route as ApiHunterStaffApolloHarvestRouteImport } from './routes/api.hunter.staff.apollo-harvest'
 import { Route as ApiOauthGoogleCallbackRouteImport } from './routes/api.oauth.google.callback'
 import { Route as ApiOauthGoogleStartRouteImport } from './routes/api.oauth.google.start'
 
@@ -560,6 +561,12 @@ const ApiHunterStaffTestCardRoute = ApiHunterStaffTestCardRouteImport.update({
   path: '/api/hunter/staff/test-card',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHunterStaffApolloHarvestRoute =
+  ApiHunterStaffApolloHarvestRouteImport.update({
+    id: '/api/hunter/staff/apollo-harvest',
+    path: '/api/hunter/staff/apollo-harvest',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiOauthGoogleCallbackRoute = ApiOauthGoogleCallbackRouteImport.update({
   id: '/api/oauth/google/callback',
   path: '/api/oauth/google/callback',
@@ -663,6 +670,7 @@ export interface FileRoutesByFullPath {
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
   '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
+  '/api/hunter/staff/apollo-harvest': typeof ApiHunterStaffApolloHarvestRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
   '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
 }
@@ -750,6 +758,7 @@ export interface FileRoutesByTo {
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
   '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
+  '/api/hunter/staff/apollo-harvest': typeof ApiHunterStaffApolloHarvestRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
   '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
 }
@@ -846,6 +855,7 @@ export interface FileRoutesById {
   '/api/hunter/staff/email-mx-recheck': typeof ApiHunterStaffEmailMxRecheckRoute
   '/api/hunter/staff/footer-scan': typeof ApiHunterStaffFooterScanRoute
   '/api/hunter/staff/test-card': typeof ApiHunterStaffTestCardRoute
+  '/api/hunter/staff/apollo-harvest': typeof ApiHunterStaffApolloHarvestRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
   '/api/oauth/google/start': typeof ApiOauthGoogleStartRoute
 }
@@ -943,6 +953,7 @@ export interface FileRouteTypes {
     | '/api/hunter/staff/email-mx-recheck'
     | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
+    | '/api/hunter/staff/apollo-harvest'
     | '/api/oauth/google/callback'
     | '/api/oauth/google/start'
   fileRoutesByTo: FileRoutesByTo
@@ -1030,6 +1041,7 @@ export interface FileRouteTypes {
     | '/api/hunter/staff/email-mx-recheck'
     | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
+    | '/api/hunter/staff/apollo-harvest'
     | '/api/oauth/google/callback'
     | '/api/oauth/google/start'
   id:
@@ -1125,6 +1137,7 @@ export interface FileRouteTypes {
     | '/api/hunter/staff/email-mx-recheck'
     | '/api/hunter/staff/footer-scan'
     | '/api/hunter/staff/test-card'
+    | '/api/hunter/staff/apollo-harvest'
     | '/api/oauth/google/callback'
     | '/api/oauth/google/start'
   fileRoutesById: FileRoutesById
@@ -1175,6 +1188,7 @@ export interface RootRouteChildren {
   ApiHunterStaffEmailMxRecheckRoute: typeof ApiHunterStaffEmailMxRecheckRoute
   ApiHunterStaffFooterScanRoute: typeof ApiHunterStaffFooterScanRoute
   ApiHunterStaffTestCardRoute: typeof ApiHunterStaffTestCardRoute
+  ApiHunterStaffApolloHarvestRoute: typeof ApiHunterStaffApolloHarvestRoute
   ApiOauthGoogleCallbackRoute: typeof ApiOauthGoogleCallbackRoute
   ApiOauthGoogleStartRoute: typeof ApiOauthGoogleStartRoute
 }
@@ -1818,6 +1832,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHunterStaffTestCardRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/hunter/staff/apollo-harvest': {
+      id: '/api/hunter/staff/apollo-harvest'
+      path: '/api/hunter/staff/apollo-harvest'
+      fullPath: '/api/hunter/staff/apollo-harvest'
+      preLoaderRoute: typeof ApiHunterStaffApolloHarvestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/oauth/google/callback': {
       id: '/api/oauth/google/callback'
       path: '/api/oauth/google/callback'
@@ -2044,6 +2065,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHunterStaffEmailMxRecheckRoute: ApiHunterStaffEmailMxRecheckRoute,
   ApiHunterStaffFooterScanRoute: ApiHunterStaffFooterScanRoute,
   ApiHunterStaffTestCardRoute: ApiHunterStaffTestCardRoute,
+  ApiHunterStaffApolloHarvestRoute: ApiHunterStaffApolloHarvestRoute,
   ApiOauthGoogleCallbackRoute: ApiOauthGoogleCallbackRoute,
   ApiOauthGoogleStartRoute: ApiOauthGoogleStartRoute,
 }
