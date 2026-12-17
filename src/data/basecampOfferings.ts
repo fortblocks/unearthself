@@ -26,7 +26,6 @@ export type BasecampOffering = {
   image: OfferingImage;
 };
 
-const thermal = temporaryImage("thermal-circuit");
 const treatmentSpace = temporaryImage("treatment-space");
 
 /** Five Basecamp offerings, in the locked order. Retreat Builder is a second link on packages, not a sixth button. */
@@ -38,7 +37,10 @@ export const BASECAMP_OFFERINGS: BasecampOffering[] = [
     summary:
       "Move between deep heat, cold immersion and red light in our Thermal Circuit, including infrared sauna, Himalayan salt sauna and cold plunge. Add bodywork, massage or another treatment to your visit.",
     linkLabel: "Explore wellness",
-    image: { src: thermal.src, alt: thermal.alt, temporaryId: "thermal-circuit" },
+    image: {
+      src: "/images/basecamp/spa-room.jpg",
+      alt: "Basecamp spa room with a freestanding white bath, wooden sauna, shower, fireplace, and wave mural",
+    },
   },
   {
     id: "classes",
@@ -48,8 +50,8 @@ export const BASECAMP_OFFERINGS: BasecampOffering[] = [
       "From movement and meditation to creative workshops and shared learning, discover opportunities to explore new interests, develop skills and connect with others. Our programme of classes and workshops is coming soon.",
     linkLabel: "Explore classes",
     image: {
-      src: "/images/basecamp/building.jpg",
-      alt: "The Basecamp building in Drumheller",
+      src: "/images/basecamp/lounge.jpg",
+      alt: "Basecamp lounge used for classes and workshops",
     },
   },
   {
