@@ -5,7 +5,7 @@
  * Apollo may add one licensed contact when APOLLO_API_KEY is set. The key is never logged.
  */
 
-import { applyCountryHold, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
+import { applyCountryHold, companyCountry, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
 import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies, searchApolloPeople, type ApolloOrganization, type ApolloPersonHit } from "./apollo.ts";
 import { applyHunterApolloEmail, applyHunterOrgState, clearHunterEmailConsent, commitHunterConsent } from "./hunter-consent.ts";
@@ -125,6 +125,7 @@ import { acquireHunterLock, releaseHunterLock } from "./hunter-lock.ts";
 import {
   addDays,
   addDrop,
+  alarmWebhookBody,
   alarmWebhookTargets,
   alarmsWithin,
   apolloCaslBasis,
@@ -177,6 +178,7 @@ import {
   ticksToDollars,
   passesQualityFloor,
   quoteSnippet,
+  readableWebSnippet,
   reserveCounter,
   slotUsage,
   slotWeights,
@@ -671,12 +673,14 @@ function verifiedHits(draft: HunterDraft, pages: Record<string, string>, today: 
     if (!page) continue;
     const term = signal.terms.find((item) => pageHas(page, item));
     if (!term) continue;
+    const snippet = quoteSnippet(page, term);
+    if (!snippet) continue;
     seen.add(signal.id);
     hits.push({
       id: signal.id,
       label: signal.label,
       sourceUrl: claimed.sourceUrl,
-      snippet: quoteSnippet(page, term),
+      snippet,
       fetchedOn: today,
     });
   }
@@ -687,6 +691,16 @@ function sizeFromPage(raw: string, page: string): SizeBand {
   const digits = raw.replace(/[^\d]/g, "");
   if (!digits || !page.includes(digits)) return "unknown";
   return coerceSize(raw, "unknown");
+}
+
+/** Apollo's count, a comma number, or the high end of an employee range. */
+function sizeFromApolloHeadcount(raw: string | undefined): SizeBand {
+  const text = (raw ?? "").trim();
+  if (!text) return "unknown";
+  if (/^\d{1,3}(,\d{3})+$/.test(text)) return coerceSize(text.replace(/,/g, ""), "unknown");
+  const range = text.match(/^(\d+)\s*[,–-]\s*(\d+)$/);
+  if (range?.[2]) return coerceSize(range[2], "unknown");
+  return coerceSize(text, "unknown");
 }
 
 function industryFromPage(raw: string, page: string): Industry {
@@ -740,7 +754,11 @@ export function verifyHunterDrafts(
     const pageIndustry = industryFromPage(draft.industry, page);
     const pageSize = sizeFromPage(draft.sizeBand, page);
     const industry = pageIndustry !== "other" ? pageIndustry : draft.apolloBacked ? coerceIndustry(draft.industry, "other") : "other";
-    const sizeBand = pageSize !== "unknown" ? pageSize : draft.apolloBacked ? coerceSize(draft.sizeBand, "unknown") : "unknown";
+    const sizeBand = pageSize !== "unknown"
+      ? pageSize
+      : draft.apolloBacked
+        ? sizeFromApolloHeadcount(draft.apolloHeadcount || draft.sizeBand)
+        : "unknown";
     const apolloFields: ("place" | "industry" | "sizeBand")[] = [];
     if (draft.apolloBacked && !placeOnPage && place) apolloFields.push("place");
     if (draft.apolloBacked && pageIndustry === "other" && industry !== "other") apolloFields.push("industry");
@@ -1682,7 +1700,7 @@ async function publishAlarms(redis: HunterRedis, alarms: string[], at: string, r
     targets,
     authorization: process.env.HUNTER_ALARM_WEBHOOK_KEY,
     timeoutFor,
-    body: JSON.stringify({
+    body: alarmWebhookBody({
       what: alarms,
       when: edmontonWhen(new Date(at)),
       run,
@@ -3167,10 +3185,20 @@ export async function runHunterBatch(
   }
 }
 
-function judgmentInput(card: HunterCard): BuyerJudgmentInput {
+function judgmentCountry(card: HunterCard) {
+  const fromPlace = companyCountry({ place: card.place, city: card.city });
+  if (fromPlace === "Canada" || fromPlace === "United States") return fromPlace;
+  const apollo = (card.apolloCountry ?? "").trim();
+  if (/^canada$/i.test(apollo)) return "Canada";
+  if (/^(united states|usa|us)$/i.test(apollo)) return "United States";
+  if (apollo) return apollo;
+  return "";
+}
+
+export function judgmentInput(card: HunterCard): BuyerJudgmentInput {
   const pageText = card.profileHits
-    .map((hit) => hit.snippet)
-    .filter((snippet) => snippet && snippet !== "Apollo")
+    .map((hit) => (hit.snippet === "Apollo" ? "" : readableWebSnippet(hit.snippet ?? "")))
+    .filter(Boolean)
     .join(" ")
     .slice(0, 500);
   return buyerCheckInput({
@@ -3178,6 +3206,7 @@ function judgmentInput(card: HunterCard): BuyerJudgmentInput {
     domain: card.domain,
     place: card.place,
     city: card.city,
+    country: judgmentCountry(card),
     industry: card.industry,
     apolloIndustry: card.apolloIndustry,
     apolloHeadcount: card.apolloHeadcount,
@@ -3231,7 +3260,7 @@ export function stampCard(company: Company, ready: HunterCard[], pages: Record<s
   const page = pages[card.emailSource] || pages[card.sourceUrl] || "";
   const basis = caslBasis(page, card.email, card.buyerTitle, card.emailSource || card.sourceUrl);
   const held = clearEmailWhenUnsolicited(company, page);
-  const snippet = quoteSnippet(page, card.org) || company.facts?.[0]?.snippet || "";
+  const snippet = quoteSnippet(page, card.org) || readableWebSnippet(company.facts?.[0]?.snippet ?? "");
   return {
     ...held,
     emailMx: company.emailMx,

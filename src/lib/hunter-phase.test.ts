@@ -23,6 +23,7 @@ import {
   addDays,
   addDrop,
   alarmAuthorizationHeader,
+  alarmWebhookBody,
   alarmWebhookTargets,
   applyReviewExpiry,
   belowMedianAlarm,
@@ -416,6 +417,12 @@ test("facts, CASL, and MX stay on the card without probing a mailbox", async () 
   assert.deepEqual(held.cardFlags, ["No unsolicited email"]);
   assert.equal(clearEmailWhenUnsolicited(company, page).email, "ada@northwind.example");
   assert.match(quoteSnippet(page, "Ada North"), /Ada North/);
+  const markedUp = `<style>.hero{color:#fff;}</style><div class="hero">Northwind Example. Ada North, Head of People.</div>`;
+  const cleaned = quoteSnippet(markedUp, "Ada North");
+  assert.match(cleaned, /Ada North/);
+  assert.equal(cleaned.includes("<"), false);
+  assert.equal(cleaned.includes("color"), false);
+  assert.equal(quoteSnippet(`<div class="x">{ color: #fff; }</div>`, "color"), "");
   let looked = 0;
   const fixture = await emailDomainHasMx("ada@northwind.example", async () => {
     looked += 1;
@@ -825,6 +832,22 @@ test("a non-200 alarm post is recorded as failed, and a short timeout is used", 
     },
   });
   assert.equal(skipped[0]?.ok, false);
+});
+
+test("an alarm post carries text and prompt as well as the existing fields", () => {
+  const body = alarmWebhookBody({
+    what: ["Zero candidates this run."],
+    when: "2026-11-19 16:14 America/Edmonton",
+    run: "always-on",
+    state: { paused: false, killed: false, callsToday: 1, contactReadyToday: 0, lastResult: "" },
+  });
+  const parsed = JSON.parse(body) as { text: string; prompt: string; what: string[]; when: string; run: string };
+  assert.equal(parsed.text, "Zero candidates this run.");
+  assert.equal(parsed.prompt, parsed.text);
+  assert.deepEqual(parsed.what, ["Zero candidates this run."]);
+  assert.equal(parsed.when, "2026-11-19 16:14 America/Edmonton");
+  assert.equal(parsed.run, "always-on");
+  assert.equal(body.includes("HUNTER_ALARM_WEBHOOK"), false);
 });
 
 test("the alarm key has three forms, and only the primary request is authorized", async () => {
