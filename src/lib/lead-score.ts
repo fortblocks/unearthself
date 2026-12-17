@@ -392,6 +392,16 @@ export type Company = {
   replyWatch?: {
     events: ReplyWatchEvent[];
   };
+  /**
+   * Suppression check stamps. Each value is a date and a result.
+   * It has no name, email, domain, or letter.
+   * reserved is written when the card is filed. drafted and pre_send are written at those checks.
+   */
+  complianceStamps?: {
+    suppression_check_reserved: string;
+    suppression_check_drafted: string;
+    suppression_check_pre_send: string;
+  };
 };
 
 /** One inbox event on a card. recordedAt is set by the server when the event is first stored. */

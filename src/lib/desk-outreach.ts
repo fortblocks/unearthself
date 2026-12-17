@@ -118,7 +118,7 @@ export async function runSendDeskOutreach(input: {
 }
 
 const BULK_LIMIT = 200;
-const BULK_STOP = new Set(["halt", "cap", "reconnect"]);
+const BULK_STOP = new Set(["halt", "cap", "reconnect", "failed", "unknown"]);
 
 export type DeskBulkItem = {
   cardId: string;
@@ -199,8 +199,8 @@ function bulkItem(
 
 /**
  * Sends the selected cards one at a time through sendOutreachCurrent, which calls sendOutreachNow.
- * Halt, the daily cap, and a revoked or expired Google grant stop the rest.
- * Any other refusal is recorded on that card and the batch continues.
+ * Halt, the daily cap, a failed or unknown send, and a revoked or expired Google grant stop the rest.
+ * A compliance refusal is a skip. Any other refusal is recorded on that card and the batch continues.
  */
 export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfToken: string }): Promise<DeskBulkResult> {
   const ids = uniqueCardIds(input.cardIds);
@@ -274,7 +274,8 @@ export async function runSendDeskOutreachAll(input: { cardIds: string[]; csrfTok
       const record = redis ? await readOutreachRecord(redis, cardId) : null;
       sentAt = record?.lastSentAt ?? "";
     }
-    if (sent.reason === "halt" || sent.reason === "cap") stopReason = sent.reason;
+    if (sent.result === "failed" || sent.result === "unknown") stopReason = sent.result;
+    else if (sent.reason === "halt" || sent.reason === "cap") stopReason = sent.reason;
     results.push(
       bulkItem(cardId, sent.result, sent.reason, {
         id: sent.id,

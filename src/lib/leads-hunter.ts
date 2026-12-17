@@ -55,6 +55,7 @@ import {
 } from "./hunter-cap.ts";
 import { apolloLogNote, appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
+import { logCompliance, routeCompliance } from "./compliance-route.ts";
 import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import { hunterPullKnownDomains } from "./leads-purge.ts";
 import {
@@ -1002,6 +1003,23 @@ function logFiling(entry: { id: string; domain: string; reason: string; matchedI
  * Existing nightly fields (why, buyer, batch, source) stay as they were.
  * A card that is not newly filed records a named drop.
  */
+function reserveStamp(
+  company: Company,
+  companies: Company[],
+  opts: { today: string; dnc?: { domain: string; email?: string }[] },
+): Company {
+  const decision = routeCompliance({
+    company,
+    companies,
+    dnc: opts.dnc ?? [],
+    point: "reserved",
+    on: opts.today,
+    prior: company.complianceStamps,
+  });
+  logCompliance("reserved", decision);
+  return { ...company, complianceStamps: decision.stamps };
+}
+
 export function fileHunterCards(
   companies: Company[],
   cards: HunterCard[],
@@ -1077,6 +1095,7 @@ export function fileHunterCards(
         applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today, opts.segmentMap), opts.today)),
       );
       next.unshift(filedCard);
+      next[0] = reserveStamp(next[0] ?? filedCard, next, opts);
       if (collision) {
         noteDrop("id-collision");
         collisionDomains.push(domain);
@@ -1133,6 +1152,7 @@ export function fileHunterCards(
         })
       : mergedCard;
     const changed = JSON.stringify(existing) !== JSON.stringify(next[index]);
+    if (next[index]) next[index] = reserveStamp(next[index], next, opts);
     noteDrop("merged-existing");
     logFiling({ id: existing.id, domain, reason: "merged-existing", matchedId: existing.id, changed });
     updated += 1;

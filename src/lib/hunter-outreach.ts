@@ -35,7 +35,7 @@ import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
 import { approvedVariantCheck, isApprovedVariantId, isNoHookVariantId } from "./coco-variants.ts";
 import { draftTrackingFields, type PerformanceTags } from "./campaign-tracking.ts";
-import { logCompliance, routeCompliance } from "./compliance-route.ts";
+import { logCompliance, routeCompliance, storeComplianceStamps } from "./compliance-route.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
@@ -1482,18 +1482,33 @@ async function applyCocoEvent(
       logCompliance("draft", { draft: false, reason: "compliance check failed", dedupe: "held" });
       return { ok: false, status: 409, error: "compliance", reasons: ["compliance check failed"] };
     }
+    let records: Map<string, OutreachRecord>;
+    try {
+      if (!redis.hgetall) throw new Error("outreach unread");
+      records = await readOutreachMap(redis);
+    } catch {
+      logCompliance("draft", { draft: false, reason: "compliance check failed", dedupe: "held" });
+      return { ok: false, status: 409, error: "compliance", reasons: ["compliance check failed"] };
+    }
     const decision = routeCompliance({
       company,
       companies: loadedBook.book.companies,
       dnc,
+      records,
       optOuts: record.optedOutAt
         ? [{ domain: company.domain, email: record.optOutScope === "company" ? "" : company.email }]
         : [],
       point: "drafted",
       on: today,
+      prior: company.complianceStamps,
     });
     logCompliance("draft", decision);
+    const stamped = await storeComplianceStamps(company.id, decision.stamps);
     if (!decision.draft) return { ok: false, status: 409, error: "compliance", reasons: [decision.reason] };
+    if (stamped !== "stored") {
+      logCompliance("draft", { draft: false, reason: "compliance check failed", dedupe: "held" });
+      return { ok: false, status: 409, error: "compliance", reasons: ["compliance check failed"] };
+    }
     const link = unsubscribeUrl(company.id);
     if (!link) return reject("no-unsubscribe");
     const body = event.body ?? "";
@@ -2428,6 +2443,36 @@ export async function storeBackgroundDraft(input: {
 }): Promise<"ready" | "flagged" | "skipped" | "unavailable"> {
   const redis = await getRedisClient();
   if (!redis) return "unavailable";
+  const loadedBook = await loadBook();
+  if (loadedBook.storage !== "redis" || !redis.hgetall) {
+    logCompliance("draft", { draft: false, reason: "compliance check failed", dedupe: "held" });
+    return "skipped";
+  }
+  let records: Map<string, OutreachRecord>;
+  try {
+    records = await readOutreachMap(redis);
+  } catch {
+    logCompliance("draft", { draft: false, reason: "compliance check failed", dedupe: "held" });
+    return "skipped";
+  }
+  const dnc = await loadDoNotContact(redis);
+  const listed = loadedBook.book.companies.find((item) => item.id === input.company.id) ?? input.company;
+  const freshRecord = records.get(input.company.id);
+  const decision = routeCompliance({
+    company: listed,
+    companies: loadedBook.book.companies,
+    dnc,
+    records,
+    optOuts: freshRecord?.optedOutAt
+      ? [{ domain: listed.domain, email: freshRecord.optOutScope === "company" ? "" : listed.email }]
+      : [],
+    point: "drafted",
+    on: edmontonToday(),
+    prior: listed.complianceStamps,
+  });
+  logCompliance("draft", decision);
+  const stamped = await storeComplianceStamps(listed.id, decision.stamps);
+  if (!decision.draft || stamped === "failed") return "skipped";
   const link = unsubscribeUrl(input.company.id);
   const body = input.body;
   const check = draftRejectionCheck(input.subject, body, input.company.org);

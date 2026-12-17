@@ -1181,6 +1181,8 @@ describe("coco approve and draft", { concurrency: 1 }, () => {
         id,
         filedOn: today,
         org: `Org ${id}`,
+        domain: `${id}.example`,
+        email: `ada@${id}.example`,
         why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
       }),
     );
@@ -1968,6 +1970,8 @@ Chris`,
         id,
         filedOn: today,
         org: `Org ${id}`,
+        domain: `${id}.example`,
+        email: `ada@${id}.example`,
         why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
       }),
     );
@@ -2096,6 +2100,8 @@ Chris`,
         profileHits: [],
         industry: "tech",
         place: "Calgary, Alberta",
+        domain: `${id}.example`,
+        email: `ada@${id}.example`,
         ...extra,
       });
     const descriptionOnly = shaped("desc-only", {
@@ -3104,6 +3110,8 @@ Chris`;
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const unsourced = company({
       id: "unflagged",
+      domain: "unflagged.example",
+      email: "ada@unflagged.example",
       hook: undefined,
       signals: [],
       facts: [],
@@ -3113,6 +3121,8 @@ Chris`;
     });
     const quiet = company({
       id: "replaced",
+      domain: "replaced.example",
+      email: "ada@replaced.example",
       hook: undefined,
       signals: [],
       facts: [],
@@ -3122,6 +3132,8 @@ Chris`;
     });
     const sourced = company({
       id: "hook-missing",
+      domain: "hook-missing.example",
+      email: "ada@hook-missing.example",
       buyerName: "Ada North",
       why: "Research card from Hunter. Public pages show: Distributed or high-performing team.",
       hook: {

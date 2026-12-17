@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { companySearchBody } from "./apollo.ts";
-import { logCompliance, routeCompliance } from "./compliance-route.ts";
+import { logCompliance, preservedSentPlaceholders, routeCompliance } from "./compliance-route.ts";
 import { handleOutreach, HUNTER_OUTREACH_KEY } from "./hunter-outreach.ts";
 import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
@@ -265,7 +265,7 @@ test("a lead that passes the gate can be drafted and sent, and a suite lead is n
     assert.equal(passed.ok, true, passed.reason);
     assert.equal(sent.length, 1);
     const sendClear = complianceLogs(info.lines).filter((row) => row.compliance === "pre-send" && row.result === "clear");
-    assert.equal(sendClear.length, 1);
+    assert.equal(sendClear.length, 2);
 
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [suite] });
     await redis.hset(HUNTER_OUTREACH_KEY, {
@@ -331,7 +331,7 @@ test("the leads cron stages company search through the planner", () => {
 
   const decision = routeCompliance({
     company: card({ id: "log-only", domain: "clear.example", email: "ada@clear.example" }),
-    companies: [],
+    companies: preservedSentPlaceholders(),
     dnc: [],
     point: "drafted",
     on: "2026-12-17",

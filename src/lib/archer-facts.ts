@@ -402,7 +402,8 @@ export async function handleArcherFacts(request: Request, fetchImpl?: WakeFetch)
         noHook: true,
       });
       if (outcome === "unavailable") return finish(503, { error: "Unavailable", retryable: true });
-      if (outcome !== "ready" && outcome !== "skipped") {
+      if (outcome === "skipped") return finish(200, { ok: true, cardId, noFact: true, letter: "held" });
+      if (outcome !== "ready") {
         await markNeedsResearch(cardId);
         return finish(200, { ok: true, cardId, noFact: true, letter: "needs-research" });
       }
