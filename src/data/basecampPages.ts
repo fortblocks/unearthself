@@ -19,8 +19,6 @@ export const TREATMENTS_BODY_LINE =
 
 export const TREATMENTS_HAVEN_LINE = "Staying the night? Explore The Haven.";
 
-export const TEMP_IMAGE_CAPTION = "Temporary photograph.";
-
 export const CLASSES_BRIDGE = "Nothing on this page can be booked yet.";
 
 export const CLASSES_KINDS =

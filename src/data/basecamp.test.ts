@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { CLASS_OFFERINGS } from "./basecampClasses.ts";
 import * as basecampCopy from "./basecampCopy.ts";
-import { TEMPORARY_IMAGES } from "./basecampImages.ts";
-import { BASECAMP_OFFERINGS } from "./basecampOfferings.ts";
+import { BASECAMP_OFFERINGS, LOUNGE_IMAGE, RECEPTION_IMAGE } from "./basecampOfferings.ts";
 import * as basecampPages from "./basecampPages.ts";
-import { HOME_BANNER_KICKER, TEMP_IMAGE_CAPTION, TREATMENTS_BODY_LINE } from "./basecampPages.ts";
+import { HOME_BANNER_KICKER, TREATMENTS_BODY_LINE } from "./basecampPages.ts";
 import { OPTIONAL_WORKSHOP_SPACES, PRIMARY_SPACES } from "./basecampSpaces.ts";
 import * as basecampSpaces from "./basecampSpaces.ts";
 import { publicTreatments } from "./treatments.ts";
@@ -35,51 +34,82 @@ test("the five offerings keep the working-draft order, copy and links", () => {
   assert.match(BASECAMP_OFFERINGS[4]?.summary ?? "", /corporate gatherings and seminars/);
 });
 
-test("temporary images match the pre-146 stand-ins and stay captioned", () => {
-  assert.equal(TEMP_IMAGE_CAPTION, "Temporary photograph.");
+test("offering thumbnails keep their photographs and show no temporary-photograph labels", () => {
   assert.deepEqual(
-    TEMPORARY_IMAGES.map((image) => [image.id, image.src]),
+    BASECAMP_OFFERINGS.map((offering) => [offering.id, offering.image.src, offering.image.alt]),
     [
-      ["thermal-circuit", "/images/basecamp/lounge.jpg"],
-      ["treatment-space", "/images/basecamp/reception.jpg"],
+      [
+        "treatments",
+        "/images/basecamp/spa-room.jpg",
+        "Basecamp spa room with a freestanding white bath, wooden sauna, shower, fireplace, and wave mural",
+      ],
+      ["classes", "/images/basecamp/lounge.jpg", "Basecamp lounge used for classes and workshops"],
+      ["packages", "/images/exp-hoodoos.jpg", "Hoodoos in the Badlands"],
+      [
+        "host",
+        "/images/basecamp/host-a-workshop.jpg",
+        "Warm terracotta-lit Basecamp lounge and gathering space with low seating and floor cushions",
+      ],
+      ["venue", "/images/basecamp/reception.jpg", RECEPTION_IMAGE.alt],
     ],
   );
-  for (const image of TEMPORARY_IMAGES) {
-    assert.match(image.alt, /\(temporary image\)$/);
-  }
-  assert.deepEqual(
-    BASECAMP_OFFERINGS.map((offering) => [offering.id, offering.image.src]),
-    [
-      ["treatments", "/images/basecamp/spa-room.jpg"],
-      ["classes", "/images/basecamp/lounge.jpg"],
-      ["packages", "/images/exp-hoodoos.jpg"],
-      ["host", "/images/basecamp/building.jpg"],
-      ["venue", "/images/basecamp/reception.jpg"],
-    ],
-  );
+  assert.equal(BASECAMP_OFFERINGS[4]?.image, RECEPTION_IMAGE);
+  assert.equal(LOUNGE_IMAGE.src, "/images/basecamp/lounge.jpg");
+  assert.doesNotMatch(LOUNGE_IMAGE.alt, /temporary/i);
+  assert.doesNotMatch(RECEPTION_IMAGE.alt, /temporary/i);
+  assert.equal(existsSync(new URL("../../public/images/basecamp/host-a-workshop.jpg", import.meta.url)), true);
+  assert.equal(existsSync(new URL("../../public/images/basecamp/reception.jpg", import.meta.url)), true);
+  assert.equal(existsSync(new URL("../../public/images/basecamp/lounge.jpg", import.meta.url)), true);
+  assert.equal(existsSync(new URL("./basecampImages.ts", import.meta.url)), false);
+
   const landing = readFileSync(new URL("../components/basecamp/BasecampLanding.tsx", import.meta.url), "utf8");
   const menu = readFileSync(new URL("../components/basecamp/TreatmentMenu.tsx", import.meta.url), "utf8");
-  assert.equal((landing.match(/TEMP_IMAGE_CAPTION/g) ?? []).length, 3);
-  assert.equal((menu.match(/TEMP_IMAGE_CAPTION/g) ?? []).length, 3);
   const hero = landing.slice(0, landing.indexOf('aria-label="Basecamp offerings"'));
-  assert.match(hero, /temporaryImage\("thermal-circuit"\)/);
-  assert.match(hero, /src=\{thermal\.src\}/);
-  assert.match(hero, /TEMP_IMAGE_CAPTION/);
-  assert.match(landing, /offering\.image\.temporaryId \|\| offering\.image\.src === "\/images\/basecamp\/building\.jpg"/);
-  assert.match(menu, /temporaryImage\("thermal-circuit"\)/);
-  assert.match(menu, /temporaryImage\("treatment-space"\)/);
-  const renderedPages = [
+  assert.match(hero, /src=\{LOUNGE_IMAGE\.src\}/);
+  assert.match(hero, /alt=\{LOUNGE_IMAGE\.alt\}/);
+  assert.doesNotMatch(hero, /figcaption/);
+  assert.match(landing, /src=\{offering\.image\.src\}/);
+  assert.match(landing, /alt=\{offering\.image\.alt\}/);
+  assert.doesNotMatch(landing, /figcaption/);
+  assert.match(menu, /LOUNGE_IMAGE/);
+  assert.match(menu, /RECEPTION_IMAGE/);
+  assert.doesNotMatch(menu, /figcaption/);
+
+  const sources = [
     "../components/basecamp/BasecampLanding.tsx",
     "../components/basecamp/TreatmentMenu.tsx",
     "../components/basecamp/ClassesPage.tsx",
     "../components/basecamp/HostWorkshopPage.tsx",
     "../components/basecamp/VenueRentalsPage.tsx",
+    "../components/basecamp/Placeholder.tsx",
+    "../routes/basecamp.tsx",
+    "../routes/basecamp.index.tsx",
+    "../routes/basecamp.classes.tsx",
+    "../routes/basecamp.host-a-workshop.tsx",
+    "../routes/basecamp.venue-rentals.tsx",
     "../routes/basecamp.treatments.tsx",
+    "./basecampOfferings.ts",
+    "./basecampPages.ts",
+    "./basecampSpaces.ts",
+    "./basecampCopy.ts",
+    "./basecampClasses.ts",
   ];
-  for (const page of renderedPages) {
+  const temporaryCopy =
+    /temporary photograph|temporary image|temporaryId|temporaryImage|TEMPORARY_IMAGES|TEMP_IMAGE_CAPTION|TEMP IMAGE|\(temporary image\)|stand-in/i;
+  for (const page of sources) {
     const source = readFileSync(new URL(page, import.meta.url), "utf8");
-    if (source.includes("building.jpg")) assert.match(source, /TEMP_IMAGE_CAPTION/);
+    assert.doesNotMatch(source, temporaryCopy, page);
   }
+  const rendered = JSON.stringify({
+    offerings: BASECAMP_OFFERINGS,
+    lounge: LOUNGE_IMAGE,
+    reception: RECEPTION_IMAGE,
+    copy: basecampCopy,
+    pages: basecampPages,
+    spaces: basecampSpaces,
+    classes: CLASS_OFFERINGS,
+  });
+  assert.doesNotMatch(rendered, /temporary photograph|temporary image|\(temporary image\)|stand-in/i);
 });
 
 test("the offerings menu uses the Bootcamp hairline", () => {
