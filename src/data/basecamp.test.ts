@@ -50,8 +50,8 @@ test("temporary images match the pre-146 stand-ins and stay captioned", () => {
   assert.deepEqual(
     BASECAMP_OFFERINGS.map((offering) => [offering.id, offering.image.src]),
     [
-      ["treatments", "/images/basecamp/lounge.jpg"],
-      ["classes", "/images/basecamp/building.jpg"],
+      ["treatments", "/images/basecamp/spa-room.jpg"],
+      ["classes", "/images/basecamp/lounge.jpg"],
       ["packages", "/images/exp-hoodoos.jpg"],
       ["host", "/images/basecamp/building.jpg"],
       ["venue", "/images/basecamp/reception.jpg"],
