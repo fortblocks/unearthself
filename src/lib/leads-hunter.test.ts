@@ -12,6 +12,7 @@ import {
   regionWeightForPlace,
   searchRegionCycle,
 } from "../data/hunter-profile.ts";
+import { buyerJudgmentPrompt } from "./buyer-judgment.ts";
 import { dailyFileRoom, isDuplicateCard, makeDncEntry, mergeHunterCompanies, slotFromQuery } from "./hunter-phase.ts";
 import { edmontonWeekRanges, queueFromQuery, segmentIdFromQuery, tallyOutcomeCards } from "./hunter-read.ts";
 import { selectPredraftCompanies } from "./coco-predraft.ts";
@@ -56,6 +57,7 @@ import {
   slotAt,
   travelPoints,
   nextCampaignPlanNote,
+  judgmentInput,
   verifyHunterDrafts,
   type HunterDraft,
 } from "./leads-hunter.ts";
@@ -1267,4 +1269,38 @@ test("id allocation and settle do not read env or change Apollo plan, segment, o
   assert.equal(HUNTER_FUNCTION_MAX_SECONDS, 300);
   assert.equal(HUNTER_CALLS_PER_RUN_DEFAULT, 3);
   assert.equal(vite.includes('{ path: "/api/cron/leads-hunter", schedule: "*/30 * * * *" }'), true);
+});
+
+test("Apollo headcount fills sizeBand, markup stays out of snippets, and the fit prompt uses the card country", () => {
+  const source = "https://harbor.example/about";
+  const markup = `<style>.hero{color:#fff;}</style><div class="hero">Harbor Software in Seattle, WA runs a distributed team and a leadership development programme.</div>`;
+  const [card] = verifyHunterDrafts(
+    [draft({
+      domain: "harbor.example",
+      org: "Harbor Software",
+      place: "Seattle, WA",
+      industry: "tech",
+      sizeBand: "unknown",
+      sourceUrl: source,
+      apolloBacked: true,
+      apolloHeadcount: "18",
+      apolloCountry: "United States",
+      buyer: { name: "Ada North", title: "Head of People", email: "ada@harbor.example", emailSource: source },
+      profileSignals: [
+        { id: "distributed", sourceUrl: source },
+        { id: "leadership", sourceUrl: source },
+      ],
+      signals: [],
+    })],
+    { [source]: markup },
+    { regionId: "us", today: "2026-12-16" },
+  );
+  assert.ok(card);
+  assert.equal(card.sizeBand, "1-49");
+  assert.equal(card.apolloHeadcount, "18");
+  assert.equal(card.profileHits.some((hit) => /<|>|color:|class=/.test(hit.snippet ?? "")), false);
+  assert.equal(card.profileHits.length > 0, true);
+  const prompt = buyerJudgmentPrompt(judgmentInput(card));
+  assert.match(prompt, /Country: United States/);
+  assert.equal(prompt.toLowerCase().includes("color:"), false);
 });

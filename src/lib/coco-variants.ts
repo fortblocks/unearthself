@@ -1,0 +1,231 @@
+/**
+ * Approved first-touch variants, 16 Dec 2026.
+ * Chris, 9:14 PM MT: "the copy for all three is fine, please make sure Unearth Self in the first sentence is hyperlink to our website".
+ * The stored letters are plain text. The website link is added at render time from VARIANT_SITE_URL.
+ */
+
+import { draftMentionsTessAndI, emDashOutsideQuotes, usableFirstName } from "./coco-letter.ts";
+import { LETTER_SIGN_OFF } from "./coco-no-hook.ts";
+import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
+
+export const VARIANT_SITE_URL = "https://www.unearthself.xyz";
+const VARIANT_BRAND = "Unearth Self";
+
+export const STYLE_VARIANT_IDS = ["us-v1-values", "us-v2-direct", "us-v3-question"] as const;
+export type StyleVariantId = (typeof STYLE_VARIANT_IDS)[number];
+
+export const NO_HOOK_VARIANT_IDS = ["us-v1-values-nh", "us-v2-direct-nh", "us-v3-question-nh"] as const;
+export type NoHookVariantId = (typeof NO_HOOK_VARIANT_IDS)[number];
+
+export type ApprovedVariantId = StyleVariantId | NoHookVariantId;
+
+/** Legacy tag for the fixed no-hook letter. New cards with no hook rotate the -nh variants instead. */
+export const NO_HOOK_VARIANT_ID = "no-hook";
+
+/** The only variant id allowed to say "That tells me". */
+export const VALUES_VARIANT_ID: StyleVariantId = "us-v1-values";
+
+const INTRO =
+  "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.";
+
+type VariantTemplate = { subject: string; body: string; hooked: boolean };
+
+const TEMPLATES: Record<ApprovedVariantId, VariantTemplate> = {
+  "us-v1-values": {
+    hooked: true,
+    subject: "A retreat for a team that values its people",
+    body: `{greeting}
+
+${INTRO}
+
+{hook} That tells me looking after your people matters at {company}, and I think a retreat built around the same idea might interest you.
+
+Your team would be out in the coulees, among the hoodoos, instead of sitting in a meeting room. It's a much easier place to have a proper conversation.
+
+We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. The evenings end at Basecamp, our retreat centre in downtown Drumheller.
+
+We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
+
+${LETTER_SIGN_OFF}`,
+  },
+  "us-v2-direct": {
+    hooked: true,
+    subject: "A 2027 team retreat for {company}?",
+    body: `{greeting}
+
+${INTRO} I'll keep this short.
+
+{hook} It made me wonder whether a team retreat is on your list for next year.
+
+Instead of a meeting room, your team would be out in the coulees, among the hoodoos, where a proper conversation comes much more easily. We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience, and each evening ends at Basecamp, our retreat centre in downtown Drumheller.
+
+We're taking bookings for 2027 now. If it's worth a look, reply and I'll tell you more.
+
+${LETTER_SIGN_OFF}`,
+  },
+  "us-v3-question": {
+    hooked: true,
+    subject: "Where does the {company} team go to talk properly?",
+    body: `{greeting}
+
+${INTRO}
+
+{hook} It made me think about how teams like yours look after their people, which brings me to a question. When did your team last have time to talk properly, with no agenda in front of you?
+
+The coulees and hoodoos make that easier than a meeting room does. We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience, skills that matter at work and in life, and ones we all forget now and then. Each evening ends at Basecamp, our retreat centre in downtown Drumheller.
+
+We're taking bookings for 2027 now. Would a retreat like this suit the {company} team? If you'd like to hear more, just reply.
+
+${LETTER_SIGN_OFF}`,
+  },
+  "us-v1-values-nh": {
+    hooked: false,
+    subject: "A retreat for a team that values its people",
+    body: `{greeting}
+
+${INTRO}
+
+I'm writing because I think the {company} team might like a retreat built around looking after people, somewhere quite different from the office.
+
+Your team would be out in the coulees, among the hoodoos, instead of sitting in a meeting room. It's a much easier place to have a proper conversation.
+
+We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. It makes for good team building, and for knowing yourself a little better. The evenings end at Basecamp, our retreat centre in downtown Drumheller.
+
+We're taking bookings for 2027 now. If you're curious, reply and I'll tell you more.
+
+${LETTER_SIGN_OFF}`,
+  },
+  "us-v2-direct-nh": {
+    hooked: false,
+    subject: "A 2027 team retreat for {company}?",
+    body: `{greeting}
+
+${INTRO} I'll keep this short.
+
+I'm writing to ask whether a team retreat is on your list for next year at {company}.
+
+Instead of a meeting room, your team would be out in the coulees, among the hoodoos, where a proper conversation comes much more easily. We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience. They're skills that matter at work and in life, and ones we all forget now and then. Each evening ends at Basecamp, our retreat centre in downtown Drumheller.
+
+We're taking bookings for 2027 now. If it's worth a look, reply and I'll tell you more.
+
+${LETTER_SIGN_OFF}`,
+  },
+  "us-v3-question-nh": {
+    hooked: false,
+    subject: "Where does the {company} team go to talk properly?",
+    body: `{greeting}
+
+${INTRO}
+
+I have a question for you. When did your team last have time to talk properly, with no agenda in front of you?
+
+The coulees and hoodoos make that easier than a meeting room does. We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience, skills that matter at work and in life, and ones we all forget now and then. It makes for good team building, and for knowing yourself a little better. Each evening ends at Basecamp, our retreat centre in downtown Drumheller.
+
+We're taking bookings for 2027 now. Would a retreat like this suit the {company} team? If you'd like to hear more, just reply.
+
+${LETTER_SIGN_OFF}`,
+  },
+};
+
+export type VariantSlots = {
+  company: string;
+  /** Sourced given name. Empty becomes "Hello,". */
+  firstName?: string;
+  /** Required for a hooked variant. An em dash in the source becomes a comma. */
+  hook?: string;
+};
+
+export type FilledVariant = { variantId: ApprovedVariantId; subject: string; body: string };
+
+export function isStyleVariantId(value: string): value is StyleVariantId {
+  return (STYLE_VARIANT_IDS as readonly string[]).includes(value);
+}
+
+export function isNoHookVariantId(value: string): value is NoHookVariantId {
+  return (NO_HOOK_VARIANT_IDS as readonly string[]).includes(value);
+}
+
+export function isApprovedVariantId(value: string): value is ApprovedVariantId {
+  return isStyleVariantId(value) || isNoHookVariantId(value);
+}
+
+/** Hooked ids when a hook exists. The -nh ids when it does not. */
+export function styleVariantAt(index: number, hooked = true): ApprovedVariantId {
+  const set = hooked ? STYLE_VARIANT_IDS : NO_HOOK_VARIANT_IDS;
+  const safe = Number.isInteger(index) && index > 0 ? index : 0;
+  return set[safe % set.length] ?? set[0];
+}
+
+function greetingFor(firstName: string | undefined) {
+  const name = (firstName ?? "").trim();
+  if (!name || !usableFirstName(`${name} Person`)) return "Hello,";
+  return `Hi ${name},`;
+}
+
+function hookText(hook: string | undefined) {
+  return (hook ?? "").replace(/\u2014/g, ",").trim();
+}
+
+function fill(template: string, slots: { greeting: string; company: string; hook: string }) {
+  return template.replaceAll("{greeting}", slots.greeting).replaceAll("{company}", slots.company).replaceAll("{hook}", slots.hook);
+}
+
+/** The approved letter with slots filled. The stored text has no HTML and no site URL. */
+export function fillApprovedVariant(variantId: string, slots: VariantSlots): FilledVariant | null {
+  if (!isApprovedVariantId(variantId)) return null;
+  const company = slots.company.trim();
+  if (!company) return null;
+  const template = TEMPLATES[variantId];
+  const hook = hookText(slots.hook);
+  if (template.hooked && !hook) return null;
+  const greeting = greetingFor(slots.firstName);
+  const subject = fill(template.subject, { greeting, company, hook });
+  const body = fill(template.body, { greeting, company, hook });
+  if (subject.includes("{") || body.includes("{") || body.includes("<")) return null;
+  return { variantId, subject, body };
+}
+
+export type VariantTemplateResult = { ok: true; variantId: ApprovedVariantId } | { ok: false; reasons: string[] };
+
+/**
+ * The letter has to be the approved text for this id, with the card's name, company, and hook filled in.
+ */
+export function approvedVariantCheck(input: {
+  variantId: string;
+  subject: string;
+  body: string;
+  company: string;
+  firstName?: string;
+  hook?: string;
+}): VariantTemplateResult {
+  const reasons: string[] = [];
+  if (!isApprovedVariantId(input.variantId)) reasons.push("Variant id is not one of the approved variants.");
+  const filled = isApprovedVariantId(input.variantId)
+    ? fillApprovedVariant(input.variantId, { company: input.company, firstName: input.firstName, hook: input.hook })
+    : null;
+  if (!filled) reasons.push("The variant slots are incomplete.");
+  else {
+    if (input.subject.trim() !== filled.subject) reasons.push("Subject is not the approved variant subject.");
+    if (input.body.replace(/\r\n/g, "\n").trim() !== filled.body) reasons.push("Body is not the approved variant text.");
+  }
+  const text = `${input.subject}\n${input.body}`;
+  if (draftHasPrice(text)) reasons.push("The letter has a price.");
+  if (draftMentionsTessAndI(text)) reasons.push("The letter mentions Tess and I.");
+  if (emDashOutsideQuotes(text)) reasons.push("The letter uses an em dash.");
+  const words = wordCount(letterForWordCount(input.body));
+  if (words < 120 || words > 180) reasons.push(`House voice is 120 to 180 words. This is ${words}.`);
+  if (reasons.length > 0 || !isApprovedVariantId(input.variantId)) return { ok: false, reasons };
+  return { ok: true, variantId: input.variantId };
+}
+
+/**
+ * First "Unearth Self" only. HTML is an anchor. Plain text shows the URL in parentheses.
+ * Later occurrences, including the legal footer, are left as written.
+ */
+export function linkVariantBrand(text: string, form: "html" | "plain"): string {
+  const at = text.indexOf(VARIANT_BRAND);
+  if (at < 0) return text;
+  const linked =
+    form === "html" ? `<a href="${VARIANT_SITE_URL}">${VARIANT_BRAND}</a>` : `${VARIANT_BRAND} (${VARIANT_SITE_URL})`;
+  return text.slice(0, at) + linked + text.slice(at + VARIANT_BRAND.length);
+}

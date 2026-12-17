@@ -6,6 +6,7 @@
 
 import { cameAcrossOutsideNoHookTemplate } from "./coco-no-hook.ts";
 import { draftLeaksInternal, emDashOutsideQuotes } from "./coco-letter.ts";
+import { VALUES_VARIANT_ID } from "./coco-variants.ts";
 import { draftHasPrice, draftSellsCanyon, letterForWordCount, wordCount } from "./lead-copy.ts";
 
 export type HumanizerResult = {
@@ -151,11 +152,18 @@ function hookSpokenAsOwnVoice(body: string, reference?: LetterReference, card?: 
   });
 }
 
-export function humanizerCheck(subject: string, body: string, reference?: LetterReference, card?: HookCard): HumanizerResult {
+export function humanizerCheck(
+  subject: string,
+  body: string,
+  reference?: LetterReference,
+  card?: HookCard,
+  variantId?: string,
+): HumanizerResult {
   const notes: string[] = [];
   const text = `${subject}\n${body}`;
   if (emDashOutsideQuotes(text)) notes.push("The draft uses an em dash.");
   for (const [label, pattern] of BANNED) {
+    if (label === "That tells me" && variantId === VALUES_VARIANT_ID) continue;
     if (pattern.test(text)) notes.push(`The draft uses ${label}.`);
   }
   // Not on the banned list. Only the no-hook template line may say this.

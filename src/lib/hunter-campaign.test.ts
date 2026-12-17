@@ -477,10 +477,20 @@ test("an empty Apollo page exhausts the region, and the weekly cap resets on Mon
   assert.equal(monday.exhausted.cities, false);
   assert.equal(monday.pagesPulled.canada, 0);
   assert.equal(monday.pagesPulled.cities, 0);
-  assert.equal(monday.nextPage.canada, CAMPAIGN_PAGES_PER_REGION + 1);
+  assert.equal(monday.nextPage.canada, 1);
+  assert.equal(monday.nextPage.us, 1);
   assert.equal(monday.nextPage.cities, 1);
   assert.equal(monday.searchMode, state.searchMode);
   assert.equal(monday.version, CAMPAIGN_STATE_VERSION);
+});
+
+test("a company page is not finished when totalPages is the next page, and is finished when it is this page", () => {
+  const row = org({ id: "page-co", domain: "page.example", name: "Page Co" });
+  const continued = acceptPage(freshCampaign("2026-11-20"), "canada", [row], "2026-11-20", 2);
+  assert.equal(continued.exhausted, false);
+  assert.equal(continued.state.nextPage.canada, 2);
+  const finished = acceptPage(freshCampaign("2026-11-20"), "canada", [row], "2026-11-20", 1);
+  assert.equal(finished.exhausted, true);
 });
 
 test("a stuck exhausted campaign pulls again without a manual edit", () => {

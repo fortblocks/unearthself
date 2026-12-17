@@ -168,6 +168,22 @@ test("a fit band parses beside the buyer judgement and a bad band does not block
   assert.match(aimsioPrompt, /plausible buyer/);
   assert.match(aimsioPrompt, /Company size alone is not a no/);
   assert.match(aimsioPrompt, /Head of People and Operations/);
+  assert.match(aimsioPrompt, /Country: not stated/);
+  assert.match(BUYER_JUDGMENT_SYSTEM, /Do not describe a United States company as Canadian/);
+  assert.equal(BUYER_JUDGMENT_SYSTEM.includes("A Canadian employer is in range"), false);
+  const unitedStates = buyerJudgmentPrompt({
+    org: "Harbor Example",
+    domain: "harbor.example",
+    place: "Seattle, WA",
+    city: "Seattle",
+    country: "United States",
+    industry: "information technology & services",
+    sizeBand: "51-200",
+    signals: "none",
+    role: "Head of People",
+  });
+  assert.match(unitedStates, /Country: United States/);
+  assert.match(unitedStates, /Do not call the company Canadian unless Country is Canada/);
   assert.match(BUYER_JUDGMENT_SYSTEM, /global enterprise/);
   assert.match(BUYER_JUDGMENT_SYSTEM, /low confidence is not a yes/i);
   const large = buyerJudgmentPrompt({
