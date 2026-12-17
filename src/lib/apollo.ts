@@ -1398,3 +1398,79 @@ export async function searchApolloPeople(input: {
     firstOrgKeys: read.firstOrgKeys,
   };
 }
+
+/** One person from the free domain search. No email is copied. */
+export type DomainPerson = {
+  id: string;
+  name: string;
+  title: string;
+  headcount: string;
+};
+
+/**
+ * Free people search for one company. Same request as the Hunter reveal path.
+ * Credits stay 0. The email is not read off this response.
+ */
+export async function searchPeopleAtDomain(input: {
+  domain: string;
+  org: string;
+  apiKey: string;
+  fetchImpl?: ApolloFetch;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+}): Promise<{ failure: string } | { people: DomainPerson[]; credits: 0 }> {
+  const called = await apolloCall(
+    input.fetchImpl ?? fetch,
+    apolloRequestUrl("mixed_people/api_search", apolloSearchParams({ domain: input.domain, org: input.org })),
+    input.apiKey,
+    input.maxRetries ?? 1,
+    input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    input.timeoutMs ?? 8_000,
+  );
+  if ("failure" in called) return { failure: called.failure };
+  const { body } = await readJson(called.response, input.apiKey);
+  const searchClass = classifyApolloSearch(called.response.status, body, called.response.headers);
+  if ("failure" in searchClass) return { failure: searchClass.failure };
+  if (searchClass.empty) return { people: [], credits: 0 };
+  const record = asRecord(body);
+  const people = Array.isArray(record?.people) ? record.people : [];
+  const parsed: DomainPerson[] = [];
+  for (const item of people) {
+    const row = asRecord(item);
+    const id = text(row?.id);
+    if (!row || !id) continue;
+    const name = text(row.name) || [text(row.first_name), text(row.last_name)].filter(Boolean).join(" ");
+    const facts = searchPersonFacts(body, id);
+    parsed.push({ id, name, title: text(row.title), headcount: facts.headcount });
+  }
+  return { people: parsed, credits: 0 };
+}
+
+/**
+ * One paid people/match. Phone, personal email, and waterfall stay off.
+ * A completed 2xx costs 1 credit, including an empty person.
+ * A transport failure or a non-2xx costs 0 here. The caller decides whether to retry.
+ */
+export async function revealApolloPerson(input: {
+  personId: string;
+  apiKey: string;
+  fetchImpl?: ApolloFetch;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+}): Promise<{ failure: string; credits: 0 } | { person: ApolloReveal | null; credits: 1; empty: boolean }> {
+  const called = await apolloCall(
+    input.fetchImpl ?? fetch,
+    apolloRequestUrl("people/match", apolloRevealParams(input.personId)),
+    input.apiKey,
+    input.maxRetries ?? 1,
+    input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    input.timeoutMs ?? 12_000,
+  );
+  if ("failure" in called) return { failure: called.failure, credits: 0 };
+  const { body } = await readJson(called.response, input.apiKey);
+  const revealClass = classifyApolloReveal(called.response.status, body, called.response.headers);
+  if ("failure" in revealClass) return { failure: revealClass.failure, credits: 0 };
+  return { person: revealClass.empty ? null : readApolloReveal(body), credits: 1, empty: revealClass.empty };
+}
