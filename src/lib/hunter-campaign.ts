@@ -918,6 +918,11 @@ export function acceptPage(
   totalPages?: number,
   /** People-array length from Apollo, before local filtering or dedupe. Omitted keeps the organization-list check. */
   rawRows?: number,
+  /**
+   * Domains already on the book, already sent, or on the do-not-contact list.
+   * They count as seen and are not queued. A page of only these domains is not an empty page.
+   */
+  excludedDomains?: ReadonlySet<string>,
 ): PageAccept {
   const seenIds = new Set(state.seenIds);
   let seen = 0;
@@ -925,8 +930,10 @@ export function acceptPage(
   let rerouted = 0;
   const byQueue: Record<CampaignQueue, ApolloOrganization[]> = { cities: [], canada: [], us: [] };
   for (const org of organizations) {
-    if (seenIds.has(org.id)) {
+    const domain = normalizeDomain(org.domain ?? "");
+    if (seenIds.has(org.id) || (domain && excludedDomains?.has(domain))) {
       seen += 1;
+      if (org.id) seenIds.add(org.id);
       continue;
     }
     seenIds.add(org.id);
