@@ -11,7 +11,7 @@ import { applyHunterApolloEmail } from "./hunter-consent.ts";
 import { leadInPhaseOne, leadOnDesk } from "./lead-card-view.ts";
 import { canonicalUsState, consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { useConsentClockForTests } from "./lead-consent-clock.ts";
-import { ARCHER_WAKE_ENV } from "./archer-wake.ts";
+import { ARCHER_WAKE_ENV, wakeArcherResearch } from "./archer-wake.ts";
 import { leadOnDefaultView } from "./coco-draft.ts";
 import { composedFact, isSourcedFact, NEEDS_RESEARCH_REASON } from "./coco-letter.ts";
 import {
@@ -367,6 +367,73 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const again: WakeCall[] = [];
     await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(again) });
     assert.deepEqual(again, []);
+  });
+
+  test("an Authorization research header is sent as Bearer, and a custom header keeps the raw key plus Bearer", async () => {
+    useNoRedisForTests(true);
+    process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
+    process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
+    process.env[ARCHER_WAKE_ENV.header] = "Authorization";
+    const seen: { custom: string; authorization: string }[] = [];
+    const logged: string[] = [];
+    const previousError = console.error;
+    console.error = (...args: unknown[]) => {
+      logged.push(args.map((item) => String(item)).join(" "));
+    };
+    try {
+      await wakeArcherResearch("C-header", async (_url, init) => {
+        seen.push({ custom: "", authorization: init.headers.Authorization ?? "" });
+        return { status: 202 };
+      });
+      process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
+      await wakeArcherResearch("C-header-2", async (_url, init) => {
+        seen.push({
+          custom: init.headers["X-Archer-Key"] ?? "",
+          authorization: init.headers.Authorization ?? "",
+        });
+        return { status: 401 };
+      });
+    } finally {
+      console.error = previousError;
+    }
+    assert.equal(seen[0]?.authorization, "Bearer archer-secret");
+    assert.equal(seen[1]?.custom, "archer-secret");
+    assert.equal(seen[1]?.authorization, "Bearer archer-secret");
+    assert.equal(logged.join("\n").includes("archer-secret"), false);
+  });
+
+  test("a 401 research wake is recorded once and the card is marked noFact", async () => {
+    const redis = use(memoryRedis());
+    const verified = company({ id: "verified", filedOn: TODAY, hunterScore: 80 });
+    await seed(redis, [verified]);
+    await redis.hset(HUNTER_OUTREACH_KEY, { verified: skipped("verified") });
+    process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
+    process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
+    process.env[ARCHER_WAKE_ENV.header] = "X-Archer-Key";
+    const calls: WakeCall[] = [];
+    const denied: WakeFetch = async (url, init) => {
+      const body = JSON.parse(init.body) as { cardId?: string };
+      calls.push({ url, cardId: body.cardId ?? "" });
+      return { status: url.includes("archer") ? 401 : 202 };
+    };
+    const first = await predraftFiledLeads({ today: TODAY, fetchImpl: denied });
+    assert.deepEqual(calls.map((call) => call.url), ["https://hooks.example/archer"]);
+    assert.equal(typeof readRecord(redis, "verified")?.archerWokenAt, "string");
+    assert.equal(readRecord(redis, "verified")?.researchedNoFact?.reason, "Research wake did not return a pack.");
+    assert.equal(readRecord(redis, "verified")?.researchedNoFact?.checkedOn, TODAY);
+    assert.equal(readRecord(redis, "verified")?.draftSkipped, undefined);
+    assert.deepEqual(first.drafted, []);
+    process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
+    process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
+    process.env.COCO_DRAFT_WEBHOOK_HEADER = "X-Coco-Key";
+    const second: WakeCall[] = [];
+    const again = await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(second) });
+    assert.deepEqual(second.map((call) => call.url), ["https://hooks.example/coco"]);
+    assert.deepEqual(again.drafted, ["verified"]);
+    assert.equal(readRecord(redis, "verified")?.drafts?.["1"]?.noHook, true);
+    const third: WakeCall[] = [];
+    await predraftFiledLeads({ today: TODAY, fetchImpl: wakeFetch(third) });
+    assert.deepEqual(third, []);
   });
 
   test("today's needs-research card takes the last cap slot before an older one", async () => {

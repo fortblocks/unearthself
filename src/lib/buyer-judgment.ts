@@ -17,13 +17,14 @@ export const BUYER_JUDGMENT_SYSTEM = [
   "Reason from the company and from the person's role.",
   "Use the company's size, industry, location, keywords, how the team is set up, and any signals or page text you are given.",
   "There is no fixed list of job titles. A title is one clue, not a rule.",
-  "A Canadian employer is in range. Alberta is the strongest fit. A company of about 30 to 1,000 people with a people, HR, office, founder, or operations lead is a plausible buyer.",
+  "The Country line is the company's real country. The fit reason must name that country. Do not describe a United States company as Canadian. Do not describe a Canadian company as American. If Country is not stated, say the country was not stated. Do not guess Canada.",
+  "Alberta is the strongest fit when the company is in Alberta. A company of about 30 to 1,000 people with a people, HR, office, founder, or operations lead is a plausible buyer.",
   "A large company, including a company of several thousand people or a global enterprise, is still a plausible buyer when the contact leads a team that could book the retreat: people, HR, learning and development, culture, events, office, or workplace.",
   "Do not say no only because the company is large, or only because headcount was not stated.",
   "A staffing firm, a recruiter, a job board, an outsourcing shop, or a business process outsourcer is not a buyer.",
   "An information technology or software company is not excluded for its industry.",
   "A missing homepage is not, by itself, a reason for confidence low when place, industry, or headcount is stated.",
-  "When headcount is not stated, a company in Canada can still be a plausible buyer at medium confidence if it is not one of those excluded company types.",
+  "When headcount is not stated, a company in the country on the Country line can still be a plausible buyer at medium confidence if it is not one of those excluded company types.",
   "A company in the United States can still be a plausible buyer when the contact leads people, HR, learning, culture, events, office, or workplace.",
   "Use confidence low when the company type or the role is a poor fit. Low confidence is not a yes.",
   "Set buyer to true when the contact is a plausible buyer and your confidence is medium or high.",
@@ -57,6 +58,8 @@ export type BuyerJudgmentInput = {
   domain: string;
   place: string;
   city: string;
+  /** Canada, United States, or the Apollo country. Blank when the card has none. */
+  country?: string;
   industry: string;
   /** Apollo headcount when the company row includes one. Blank stays unstated. */
   headcount?: string;
@@ -85,6 +88,8 @@ export function buyerJudgmentPrompt(input: BuyerJudgmentInput) {
     `Domain: ${stated(input.domain)}`,
     `Place: ${stated(input.place)}`,
     `City: ${stated(input.city)}`,
+    `Country: ${stated(input.country)}`,
+    "Name the Country line in the fit reason. Do not call the company Canadian unless Country is Canada.",
     `Industry: ${stated(input.industry)}`,
     `Headcount: ${stated(input.headcount)}`,
     `Employee range: ${stated(input.sizeBand)}`,
@@ -107,6 +112,7 @@ export function buyerCheckInput(input: {
   domain: string;
   place?: string;
   city: string;
+  country?: string;
   industry?: string;
   apolloIndustry?: string;
   headcount?: string;
@@ -129,6 +135,7 @@ export function buyerCheckInput(input: {
     domain: input.domain,
     place: input.place ?? "",
     city: input.city,
+    country: (input.country ?? "").trim(),
     industry: peopleIndustry || storedIndustry,
     headcount: peopleHead || storedHead,
     sizeBand: peopleRange || ((input.sizeBand ?? "").trim() && input.sizeBand !== "unknown" ? input.sizeBand!.trim() : "") || peopleHead || storedHead,
