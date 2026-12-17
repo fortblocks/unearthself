@@ -32,6 +32,8 @@ import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { normalizeIntro, normalizeSignOff } from "./letter-wording.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
+import { isStyleVariantId, styleVariantTemplateCheck } from "./coco-variants.ts";
+import { draftTrackingFields, type PerformanceTags } from "./campaign-tracking.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
@@ -249,6 +251,12 @@ type OutreachDraft = {
   editedBody?: string;
   variantId?: string;
   experimentId?: string;
+  /** Staged-campaign tags. Set by the server when a draft is stored with tracking. Not a webhook field. */
+  campaignId?: string;
+  segment?: string;
+  geoBucket?: string;
+  headcountBand?: string;
+  hookQuality?: string;
   draftedAt?: string;
   problems?: string[];
   claim?: DraftClaim;
@@ -2287,6 +2295,23 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
     const draft = record.drafts[key];
     if (!draft) return;
     const copy = activeDraftCopy(draft);
+    if (draft.variantId && isStyleVariantId(draft.variantId) && draft.noHook !== true) {
+      const variant = styleVariantTemplateCheck({
+        variantId: draft.variantId,
+        subject: copy.subject,
+        body: copy.body,
+        hook: company.hook?.text,
+      });
+      if (!variant.ok) {
+        draft.humanizerPass = false;
+        draft.humanizerNotes = variant.reasons;
+        record.draftRejected = { at: new Date().toISOString(), check: "variant-template" };
+        record.drafts = { ...record.drafts, [key]: draft };
+        await writeOutreachRecord(redis, record);
+        checked = false;
+        return;
+      }
+    }
     if (draft.noHook === true && noHookSlotsAllowPreClear(company)) {
       const match = noHookTemplateMatches(company, copy.subject, copy.body, link);
       if (match) delete record.draftRejected;
@@ -2362,6 +2387,8 @@ export async function storeBackgroundDraft(input: {
   body: string;
   /** Marks a no-hook predraft. Ignored while the slot is empty. */
   noHook?: boolean;
+  /** Campaign, geography, headcount, hook quality, and variant id. Omitted leaves the draft unchanged. */
+  tracking?: PerformanceTags;
 }): Promise<"ready" | "flagged" | "skipped" | "unavailable"> {
   const redis = await getRedisClient();
   if (!redis) return "unavailable";
@@ -2379,7 +2406,12 @@ export async function storeBackgroundDraft(input: {
       fresh.draftRejected = { at: now, check: check ?? "no-unsubscribe" };
       fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
       const drafts = { ...(fresh.drafts ?? {}) };
-      drafts["1"] = { subject: input.subject, body, draftedAt: now };
+      drafts["1"] = {
+        subject: input.subject,
+        body,
+        draftedAt: now,
+        ...(input.tracking ? draftTrackingFields(input.tracking) : {}),
+      };
       fresh.drafts = drafts;
       await writeOutreachRecord(redis, fresh);
       return "flagged" as const;
@@ -2387,6 +2419,7 @@ export async function storeBackgroundDraft(input: {
     fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
     const drafts = { ...(fresh.drafts ?? {}) };
     const noHook = input.noHook === true && noHookSlotFilled();
+    const tracking = input.tracking ? draftTrackingFields(input.tracking) : {};
     drafts["1"] = {
       subject: input.subject,
       body,
@@ -2395,6 +2428,7 @@ export async function storeBackgroundDraft(input: {
       humanizerPass: false,
       humanizerNotes: [],
       ...(noHook ? { noHook: true } : {}),
+      ...tracking,
     };
     fresh.drafts = drafts;
     delete fresh.draftRejected;
