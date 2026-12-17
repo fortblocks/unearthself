@@ -57,7 +57,7 @@ import { apolloLogNote, appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW,
 import { cardSource } from "./card-source.ts";
 import { stagedLeadSegmentId } from "./staged-search.ts";
 import { logCompliance, routeCompliance } from "./compliance-route.ts";
-import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
+import { commitEmailMxPatches, getRedisClient, loadBook, loadRemovedCards, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import { hunterPullKnownDomains } from "./leads-purge.ts";
 import {
   asLeadCompany,
@@ -823,12 +823,16 @@ export function verifyHunterDrafts(
  * Next C- id. Digits are read with BigInt.
  * Number() collapses values above the safe integer range, so max+1 kept
  * rewriting the same id and every new card collided with the one already filed.
- * An id that is already on a card is skipped. Existing ids are not renamed.
+ * The next id is one above the highest numeric id on a kept card or on the
+ * removed list, so a tombstone is never reused. An id already taken is skipped.
+ * Existing ids are not renamed. `removed` is the list mergeSavedCompanies refuses.
  */
-export function nextCompanyId(rows: { id: string }[]) {
-  const used = new Set(rows.map((row) => row.id));
+export function nextCompanyId(rows: readonly { id: string }[], removed: readonly { id: string }[] = []) {
+  const pool = removed.length === 0 ? rows : [...rows, ...removed];
+  const used = new Set<string>();
   let max = 0n;
-  for (const row of rows) {
+  for (const row of pool) {
+    used.add(row.id);
     const digits = String(row.id).replace(/\D/g, "");
     if (!digits) continue;
     const value = BigInt(digits);
@@ -1024,7 +1028,15 @@ function reserveStamp(
 export function fileHunterCards(
   companies: Company[],
   cards: HunterCard[],
-  opts: { today: string; dnc?: DncEntry[]; floor?: number; pages?: Record<string, string>; segmentMap?: SegmentMap },
+  opts: {
+    today: string;
+    dnc?: DncEntry[];
+    floor?: number;
+    pages?: Record<string, string>;
+    segmentMap?: SegmentMap;
+    /** Tombstones from loadRemovedCards. Ids at or below this list are not reused. */
+    removed?: readonly { id: string }[];
+  },
 ): { companies: Company[]; filed: number; updated: number; contactReady: number; drops: HunterFunnel["drops"]; collisionDomains: string[] } {
   const next = [...companies];
   let filed = 0;
@@ -1090,7 +1102,7 @@ export function fileHunterCards(
       }
     }
     if (index === -1) {
-      const id = nextCompanyId(next);
+      const id = nextCompanyId(next, opts.removed ?? []);
       const collision = next.some((company) => company.id === id);
       const filedCard = applyHunterOrgState(
         applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today, opts.segmentMap), opts.today)),
@@ -2945,7 +2957,8 @@ export async function runHunterBatch(
       });
       const idsBeforeFile = new Set(companies.map((company) => company.id));
       const segmentMap = segmentMapFromRaw(await loadBriefDerivation(redis));
-      const filed = fileHunterCards(companies, applyHeadcountGate(judged), { today, dnc, pages, segmentMap });
+      const removed = await loadRemovedCards(redis);
+      const filed = fileHunterCards(companies, applyHeadcountGate(judged), { today, dnc, pages, segmentMap, removed });
       companies = filed.companies.map((company) => {
         const stamped = stampCard(company, limited, pages, today);
         return mxYes.has(company.domain) ? { ...stamped, emailMx: true } : stamped;

@@ -14,6 +14,7 @@ import {
 } from "../data/hunter-profile.ts";
 import { buyerJudgmentPrompt } from "./buyer-judgment.ts";
 import { dailyFileRoom, isDuplicateCard, makeDncEntry, mergeHunterCompanies, slotFromQuery } from "./hunter-phase.ts";
+import { mergeSavedCompanies } from "./leads-book.ts";
 import { edmontonWeekRanges, queueFromQuery, segmentIdFromQuery, tallyOutcomeCards } from "./hunter-read.ts";
 import { selectPredraftCompanies } from "./coco-predraft.ts";
 import { leadOnDesk } from "./lead-card-view.ts";
@@ -1157,6 +1158,57 @@ test("one filing run allocates N distinct ids and none match an existing row", (
   for (const id of ids) assert.equal(existingIds.has(id), false);
   const values = ids.map((id) => idValue(id)).sort((a, b) => (a < b ? -1 : 1));
   values.forEach((value, index) => assert.equal(value, STUCK_VALUE + BigInt(index + 1)));
+});
+
+function tombstonesFrom(start: number, end: number) {
+  const cards: { id: string; domain: string }[] = [];
+  for (let value = start; value <= end; value += 1) {
+    cards.push({ id: `C-${value}`, domain: `gone-${value}.example` });
+  }
+  return cards;
+}
+
+test("a book topped at C-1266 with tombstones C-1267 through C-1326 allocates C-1327", () => {
+  const removed = tombstonesFrom(1267, 1326);
+  const kept = [{ id: "C-001" }, { id: "C-1266" }, { id: "C-040" }];
+  assert.equal(nextCompanyId(kept, removed), "C-1327");
+  assert.equal(nextCompanyId([], removed), "C-1327");
+  assert.equal(removed.some((row) => row.id === "C-1327"), false);
+});
+
+test("one filing run allocates consecutive ids above the tombstone list", () => {
+  const removed = tombstonesFrom(1267, 1326);
+  const existing = [company({ id: "C-1266", domain: "kept.example", org: "Kept" })];
+  const count = 4;
+  const cards = Array.from({ length: count }, (_, index) => filedApolloCard(`batch-${index}.example`, `Batch ${index}`));
+  const filed = fileHunterCards(existing, cards, { today: ID_TODAY, removed });
+  assert.equal(filed.filed, count);
+  assert.equal(filed.collisionDomains.length, 0);
+  const created = filed.companies.filter((row) => row.domain.startsWith("batch-"));
+  const ids = created.map((row) => row.id);
+  assert.equal(new Set(ids).size, count);
+  const values = ids.map((id) => idValue(id)).sort((a, b) => (a < b ? -1 : 1));
+  values.forEach((value, index) => assert.equal(value, 1326n + BigInt(index + 1)));
+  for (const id of ids) assert.equal(removed.some((row) => row.id === id), false);
+  assert.equal(filed.companies.find((row) => row.domain === "kept.example")?.id, "C-1266");
+});
+
+test("a card allocated above the tombstones survives mergeSavedCompanies", () => {
+  const removed = tombstonesFrom(1267, 1326);
+  const existing = [company({ id: "C-1266", domain: "kept.example", org: "Kept" })];
+  const filed = fileHunterCards(existing, [filedApolloCard("fresh.example", "Fresh Co")], { today: ID_TODAY, removed });
+  const created = filed.companies.find((row) => row.domain === "fresh.example");
+  assert.equal(created?.id, "C-1327");
+  const merged = mergeSavedCompanies(existing, filed.companies, removed);
+  assert.equal(merged.companies.some((row) => row.id === "C-1327" && row.domain === "fresh.example"), true);
+  assert.equal(merged.companies.some((row) => row.id === "C-1266"), true);
+  assert.equal(merged.companies.some((row) => removed.some((tomb) => tomb.id === row.id)), false);
+  const reused = mergeSavedCompanies(
+    existing,
+    [...existing, company({ id: "C-1267", domain: "fresh.example", org: "Fresh Co" })],
+    removed,
+  );
+  assert.equal(reused.companies.some((row) => row.id === "C-1267"), false);
 });
 
 test("short legacy ids C-005 and C-806 still allocate the next id", () => {

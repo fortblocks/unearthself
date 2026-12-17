@@ -184,6 +184,11 @@ export function parseRemovedCards(raw: unknown): RemovedCard[] {
   return cards;
 }
 
+/** Tombstones `mergeSavedCompanies` refuses. A missing key is an empty list. */
+export async function loadRemovedCards(redis: Pick<LeadsRedis, "get">): Promise<RemovedCard[]> {
+  return parseRemovedCards(await redis.get<unknown>(LEADS_REMOVED_KEY));
+}
+
 function archiveStamp(company: Company) {
   return company.archivedOn?.trim() ?? "";
 }
@@ -370,7 +375,7 @@ export async function saveBook(book: LeadsBook, options: SaveBookOptions = {}): 
         throw new ConsentLogRemovalError(blocked.map((company) => company.org || company.id));
       }
     }
-    const removed = parseRemovedCards(await redis.get<unknown>(LEADS_REMOVED_KEY));
+    const removed = await loadRemovedCards(redis);
     const merged = mergeSavedCompanies(current.companies, desired, removed, options);
     const companies = liveCompanies(merged.companies).map((company) => withTimingCache(company, today));
     const kept = new Set(companies.map((company) => company.id));
