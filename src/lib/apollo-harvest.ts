@@ -33,6 +33,12 @@ export const APOLLO_HARVEST_HARD_CAP = 1800;
 export const APOLLO_HARVEST_PER_PAGE = 100;
 /** Work stops here so the state write still fits in the 300 second function. */
 export const APOLLO_HARVEST_CHUNK_DEADLINE_MS = 240_000;
+/** Org search and people search, counted together, stay under Apollo's 200/minute cap. */
+export const APOLLO_HARVEST_SEARCH_GAP_MS = 340;
+/** Retries after the first HTTP 429. Three minute-long waits still fit in the chunk deadline. */
+export const APOLLO_HARVEST_RATE_LIMIT_RETRIES = 3;
+/** Used when a 429 has no Retry-After. Apollo's search limit is per minute. */
+export const APOLLO_HARVEST_RATE_WINDOW_MS = 60_000;
 
 export const HARVEST_STATE_KEY = "unearth:apollo:harvest:v1:state";
 export const HARVEST_ROWS_KEY = "unearth:apollo:harvest:v1:rows";
@@ -187,6 +193,7 @@ export type HarvestRedis = {
   get: <T>(key: string) => Promise<T | null>;
   set: (key: string, value: unknown, opts?: { nx?: true; ex?: number }) => Promise<string | null>;
   del?: (key: string) => Promise<unknown>;
+  /** @upstash/redis hset is (key, fields). A third argument is ignored, so the domain has to be the field name. */
   hset?: (key: string, field: string | Record<string, string>, value?: string) => Promise<unknown>;
   hget?: (key: string, field: string) => Promise<unknown>;
   hgetall?: (key: string) => Promise<Record<string, unknown> | null>;
@@ -678,6 +685,45 @@ function storedRecord(raw: unknown): { kind: "claim" } | { kind: "row"; row: Har
   return null;
 }
 
+/** Retry-After is delay-seconds or an HTTP date. Null means the header was missing or not a delay. */
+function harvestRetryAfterMs(header: string | null, nowMs: number): number | null {
+  if (header == null) return null;
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    return Math.round(seconds * 1000);
+  }
+  const when = Date.parse(trimmed);
+  if (!Number.isFinite(when)) return null;
+  return Math.max(0, when - nowMs);
+}
+
+function harvestWriteError(error: unknown) {
+  const message = error instanceof Error ? error.message.trim() : "";
+  return message || "harvest row write failed";
+}
+
+/** @upstash/redis 1.41 hset is (key, fields). A third argument is ignored. */
+async function writeHarvestRecord(redis: HarvestRedis, domain: string, value: string) {
+  if (!redis.hset) throw new Error("harvest row write failed");
+  await redis.hset(HARVEST_ROWS_KEY, { [domain]: value });
+}
+
+function parseHarvestReplay(raw: unknown): string[] | { error: "replay" } | undefined {
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 8) return { error: "replay" };
+  const ids: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") return { error: "replay" };
+    const id = item.trim();
+    if (!/^[a-z0-9:-]{1,40}$/.test(id) || ids.includes(id)) return { error: "replay" };
+    ids.push(id);
+  }
+  return ids;
+}
+
 async function loadRows(redis: HarvestRedis): Promise<HarvestRow[]> {
   const hash = (await redis.hgetall?.(HARVEST_ROWS_KEY)) ?? {};
   const order = redis.lrange ? await redis.lrange(HARVEST_ORDER_KEY, 0, -1) : [];
@@ -776,7 +822,9 @@ export async function runHarvestChunk(input: {
   maxPaidCalls?: number;
   sleep?: (ms: number) => Promise<void>;
   missingSentIds?: readonly string[];
-}): Promise<ReturnType<typeof publicState>> {
+  /** Re-reveal domains already listed on these tranches. Does not move the walk or the rollover ledger. */
+  replay?: readonly string[];
+}): Promise<ReturnType<typeof publicState> & { replayLeft?: number }> {
   const now = input.now ?? Date.now;
   const started = now();
   const deadline = started + (input.deadlineMs ?? APOLLO_HARVEST_CHUNK_DEADLINE_MS);
@@ -788,9 +836,13 @@ export async function runHarvestChunk(input: {
   if (!state) throw new Error("harvest plan missing");
   const rows = await loadRows(input.redis);
   reconcile(state, rows);
-  if (state.done) return publicState(state, rows.length, input.missingSentIds ?? []);
+  if (state.done && !input.replay) return publicState(state, rows.length, input.missingSentIds ?? []);
   state.stopReason = "";
   state.error = "";
+  if (input.replay && state.spent < state.budget) state.done = false;
+  if (input.replay?.some((id) => !state.segments.some((item) => item.id === id))) {
+    return { ...publicState({ ...state, stopReason: "error", error: "replay" }, rows.length, input.missingSentIds ?? []), replayLeft: 0 };
+  }
 
   let paid = 0;
   const paused = () => now() >= deadline || (input.maxPaidCalls != null && paid >= input.maxPaidCalls);
@@ -813,7 +865,209 @@ export async function runHarvestChunk(input: {
     state.stopReason = "budget";
   };
 
+  const stopLimited = (kind: "time" | "http-429") => {
+    if (kind === "time") {
+      state.stopReason = "time";
+      return;
+    }
+    state.stopReason = "error";
+    state.error = "http-429";
+    console.info(JSON.stringify({ harvest: "search-rate-limited", code: "http-429" }));
+  };
+
+  let lastSearchAt: number | null = null;
+  const paceSearch = async (): Promise<"ok" | "time"> => {
+    if (lastSearchAt != null) {
+      const wait = APOLLO_HARVEST_SEARCH_GAP_MS - (now() - lastSearchAt);
+      if (wait > 0) {
+        if (now() + wait >= deadline) return "time";
+        await sleep(wait);
+      }
+    }
+    lastSearchAt = now();
+    return "ok";
+  };
+
+  const runSearch = async <T extends { failure: string } | Record<string, unknown>>(
+    call: (fetchImpl: ApolloFetch) => Promise<T>,
+  ): Promise<T | { limited: "time" | "http-429" }> => {
+    for (let attempt = 0; attempt <= APOLLO_HARVEST_RATE_LIMIT_RETRIES; attempt += 1) {
+      const paced = await paceSearch();
+      if (paced === "time") return { limited: "time" };
+      let retryAfter: string | null = null;
+      const fetchImpl: ApolloFetch = async (url, init) => {
+        const response = await input.fetchImpl(url, init);
+        if (response.status === 429) retryAfter = response.headers.get("retry-after");
+        return response;
+      };
+      const result = await call(fetchImpl);
+      const failure = "failure" in result && typeof result.failure === "string" ? result.failure : "";
+      if (!failure || apolloFailureCode(failure) !== "http-429") return result;
+      if (attempt >= APOLLO_HARVEST_RATE_LIMIT_RETRIES) return { limited: "http-429" };
+      const wait = harvestRetryAfterMs(retryAfter, now()) ?? APOLLO_HARVEST_RATE_WINDOW_MS;
+      if (now() + wait >= deadline) return { limited: "time" };
+      await sleep(wait);
+    }
+    return { limited: "http-429" };
+  };
+
+  const isSearchLimited = (value: object): value is { limited: "time" | "http-429" } =>
+    "limited" in value && (value.limited === "time" || value.limited === "http-429");
+
+  const saveRecord = async (domain: string, value: string) => {
+    try {
+      await writeHarvestRecord(input.redis, domain, value);
+      return true;
+    } catch (error) {
+      state.stopReason = "error";
+      state.error = harvestWriteError(error);
+      console.info(JSON.stringify({ harvest: "row-write-failed" }));
+      return false;
+    }
+  };
+
+  const orgFacts = (domain: string) => {
+    const pendingOrg = state.pending?.orgs.find((item) => item.domain === domain);
+    return {
+      name: pendingOrg?.name || domain,
+      country: pendingOrg?.country ?? "",
+      stateName: pendingOrg?.state ?? "",
+      place: pendingOrg?.place ?? "",
+      employees: pendingOrg?.employees ?? null,
+    };
+  };
+
+  const revealLoggedDomain = async (segment: HarvestSegmentState, domain: string): Promise<"ok" | "stop"> => {
+    if (paused()) {
+      state.stopReason = "time";
+      return "stop";
+    }
+    if (runLeft() < 1) {
+      stopBudget();
+      return "stop";
+    }
+    const held = await input.redis.hget?.(HARVEST_ROWS_KEY, domain);
+    const existing = storedRecord(held ?? null);
+    if (existing?.kind === "row") {
+      state.skips.duplicate += 1;
+      return "ok";
+    }
+    if (existing?.kind === "claim") {
+      state.skips.claimed += 1;
+      return "ok";
+    }
+    const facts = orgFacts(domain);
+    const people = await runSearch((fetchImpl) =>
+      searchPeopleAtDomain({
+        domain,
+        org: facts.name,
+        apiKey: input.apiKey,
+        fetchImpl,
+        sleep,
+        maxRetries: 0,
+        timeoutMs: 8_000,
+      }),
+    );
+    if (isSearchLimited(people)) {
+      stopLimited(people.limited);
+      return "stop";
+    }
+    if ("failure" in people) {
+      state.stopReason = "error";
+      state.error = apolloFailureCode(people.failure);
+      console.info(JSON.stringify({ harvest: "people-search-failed", code: state.error, segmentId: segment.id }));
+      return "stop";
+    }
+    noteCall({ kind: "people-search", credits: people.credits, segmentId: segment.id, domain });
+    const buyer = chooseHarvestBuyer(people.people);
+    if (!buyer) {
+      state.skips[people.people.length ? "notBuyer" : "noPerson"] += 1;
+      if (!(await saveRecord(domain, JSON.stringify({ kind: "claim" })))) return "stop";
+      return "ok";
+    }
+    if (paused()) {
+      state.stopReason = "time";
+      return "stop";
+    }
+    if (!(await saveRecord(domain, JSON.stringify({ kind: "claim" })))) return "stop";
+    const revealed = await revealApolloPerson({
+      personId: buyer.id,
+      apiKey: input.apiKey,
+      fetchImpl: input.fetchImpl,
+      sleep,
+      maxRetries: 1,
+      timeoutMs: 12_000,
+    });
+    paid += 1;
+    if ("failure" in revealed) {
+      noteCall({ kind: "reveal-failed", credits: 0, segmentId: segment.id, domain });
+      console.info(JSON.stringify({ harvest: "reveal-failed", code: apolloFailureCode(revealed.failure), segmentId: segment.id }));
+      return "ok";
+    }
+    const person = revealed.person;
+    const fallback = segment.steps[0]?.region ?? "rest of Canada";
+    const row: HarvestRow = {
+      company: facts.name,
+      domain,
+      campaign: segment.key,
+      region: harvestRegion({ state: facts.stateName, country: facts.country || person?.organizationCountry, place: facts.place }, fallback),
+      headcount: facts.employees == null ? "" : String(facts.employees),
+      person: person?.name || buyer.name,
+      title: person?.title || buyer.title,
+      email: person?.email ?? "",
+      emailStatus: person ? normalizeEmailStatus(person.emailStatus) : "empty",
+      revealDate: input.today,
+      apolloId: person?.id || buyer.id,
+      creditsSpent: revealed.credits,
+    };
+    noteCall({ kind: "reveal", credits: revealed.credits, segmentId: segment.id, domain });
+    if (!(await saveRecord(domain, JSON.stringify({ kind: "row", row })))) return "stop";
+    if (input.redis.rpush) await input.redis.rpush(HARVEST_ORDER_KEY, domain);
+    return "ok";
+  };
+
+  const captureLoggedReveals = async (segmentIds: readonly string[]) => {
+    const wanted = new Set(segmentIds);
+    const seen = new Set<string>();
+    for (const call of [...state.calls]) {
+      if (state.stopReason === "error" || state.stopReason === "time" || state.done) return;
+      if (call.kind !== "reveal" || !wanted.has(call.segmentId)) continue;
+      const domain = normalizeDomain(call.domain);
+      if (!domain || seen.has(domain)) continue;
+      seen.add(domain);
+      const segment = state.segments.find((item) => item.id === call.segmentId);
+      if (!segment) continue;
+      if ((await revealLoggedDomain(segment, domain)) === "stop") return;
+    }
+  };
+
+  const unsavedRevealCount = async (segmentIds: readonly string[]) => {
+    const wanted = new Set(segmentIds);
+    const hash = (await input.redis.hgetall?.(HARVEST_ROWS_KEY)) ?? {};
+    const seen = new Set<string>();
+    let left = 0;
+    for (const call of state.calls) {
+      if (call.kind !== "reveal" || !wanted.has(call.segmentId)) continue;
+      const domain = normalizeDomain(call.domain);
+      if (!domain || seen.has(domain)) continue;
+      seen.add(domain);
+      const stored = storedRecord(hash[domain]);
+      if (stored?.kind === "row" || stored?.kind === "claim") continue;
+      left += 1;
+    }
+    return left;
+  };
+
+  if (input.replay) await captureLoggedReveals(input.replay);
+  else {
+    const current = state.segments[state.segmentIndex];
+    if (current) await captureLoggedReveals([current.id]);
+  }
+
   while (!state.done) {
+    // The callbacks above assign stopReason. The earlier empty assignment must not hide that.
+    const reason = state.stopReason as HarvestState["stopReason"];
+    if (input.replay || reason === "error" || reason === "time") break;
     if (paused()) {
       state.stopReason = "time";
       break;
@@ -840,14 +1094,20 @@ export async function runHarvestChunk(input: {
         break;
       }
       const query = harvestCompanyQuery(segment, state.stepIndex, state.page, state.perPage);
-      const searched = await searchApolloCompanies({
-        ...query,
-        apiKey: input.apiKey,
-        fetchImpl: input.fetchImpl,
-        sleep,
-        maxRetries: 1,
-        timeoutMs: 20_000,
-      });
+      const searched = await runSearch((fetchImpl) =>
+        searchApolloCompanies({
+          ...query,
+          apiKey: input.apiKey,
+          fetchImpl,
+          sleep,
+          maxRetries: 0,
+          timeoutMs: 20_000,
+        }),
+      );
+      if (isSearchLimited(searched)) {
+        stopLimited(searched.limited);
+        break;
+      }
       if ("failure" in searched) {
         state.stopReason = "error";
         state.error = apolloFailureCode(searched.failure);
@@ -914,15 +1174,21 @@ export async function runHarvestChunk(input: {
       else if (existing?.kind === "claim") state.skips.claimed += 1;
       else if (harvestOutsideIcp(org.country)) state.skips.outside += 1;
       else {
-        const people = await searchPeopleAtDomain({
-          domain: org.domain,
-          org: org.name,
-          apiKey: input.apiKey,
-          fetchImpl: input.fetchImpl,
-          sleep,
-          maxRetries: 1,
-          timeoutMs: 8_000,
-        });
+        const people = await runSearch((fetchImpl) =>
+          searchPeopleAtDomain({
+            domain: org.domain,
+            org: org.name,
+            apiKey: input.apiKey,
+            fetchImpl,
+            sleep,
+            maxRetries: 0,
+            timeoutMs: 8_000,
+          }),
+        );
+        if (isSearchLimited(people)) {
+          stopLimited(people.limited);
+          break;
+        }
         if ("failure" in people) {
           state.stopReason = "error";
           state.error = apolloFailureCode(people.failure);
@@ -933,12 +1199,12 @@ export async function runHarvestChunk(input: {
         const buyer = chooseHarvestBuyer(people.people);
         if (!buyer) {
           state.skips[people.people.length ? "notBuyer" : "noPerson"] += 1;
-          await input.redis.hset?.(HARVEST_ROWS_KEY, org.domain, JSON.stringify({ kind: "claim" }));
+          if (!(await saveRecord(org.domain, JSON.stringify({ kind: "claim" })))) break;
         } else if (paused()) {
           state.stopReason = "time";
           break;
         } else {
-          await input.redis.hset?.(HARVEST_ROWS_KEY, org.domain, JSON.stringify({ kind: "claim" }));
+          if (!(await saveRecord(org.domain, JSON.stringify({ kind: "claim" })))) break;
           const revealed = await revealApolloPerson({
             personId: buyer.id,
             apiKey: input.apiKey,
@@ -967,9 +1233,9 @@ export async function runHarvestChunk(input: {
               apolloId: person?.id || buyer.id,
               creditsSpent: revealed.credits,
             };
-            await input.redis.hset?.(HARVEST_ROWS_KEY, org.domain, JSON.stringify({ kind: "row", row }));
-            if (input.redis.rpush) await input.redis.rpush(HARVEST_ORDER_KEY, org.domain);
             noteCall({ kind: "reveal", credits: revealed.credits, segmentId: pageSegment.id, domain: org.domain });
+            if (!(await saveRecord(org.domain, JSON.stringify({ kind: "row", row })))) break;
+            if (input.redis.rpush) await input.redis.rpush(HARVEST_ORDER_KEY, org.domain);
           }
         }
       }
@@ -994,11 +1260,17 @@ export async function runHarvestChunk(input: {
     await saveState(input.redis, state, now());
   }
 
+  if (input.replay && state.segmentIndex >= state.segments.length && state.stopReason !== "error" && state.stopReason !== "time" && state.spent < state.budget) {
+    state.done = true;
+    state.stopReason = state.spent >= state.budget ? "budget" : "exhausted";
+  }
   if (state.spent >= state.budget && !state.done && state.stopReason !== "error") stopBudget();
   await saveState(input.redis, state, now());
   const written = await loadRows(input.redis);
   console.info(JSON.stringify({ harvest: "chunk", done: state.done, stopReason: state.stopReason, spent: state.spent, budget: state.budget, rows: written.length }));
-  return publicState(state, written.length, input.missingSentIds ?? []);
+  const published = publicState(state, written.length, input.missingSentIds ?? []);
+  if (!input.replay) return published;
+  return { ...published, replayLeft: await unsavedRevealCount(input.replay) };
 }
 
 type HarvestDeps = {
@@ -1051,6 +1323,8 @@ export async function handleApolloHarvest(request: Request, deps: HarvestDeps = 
       }
     }
   }
+  const replay = parseHarvestReplay(body.replay);
+  if (replay && "error" in replay) return json({ error: "invalid", field: "replay" }, 400);
   const dryRun = url.searchParams.get("dryRun") === "1" || url.searchParams.get("dryRun") === "true" || body.dryRun === true;
   const budgetRaw = body.budget ?? (url.searchParams.has("budget") ? url.searchParams.get("budget") : undefined);
   const planInput: { budget?: unknown; segments?: unknown; envBudget?: string | null } = { budget: budgetRaw, segments: body.segments };
@@ -1099,7 +1373,10 @@ export async function handleApolloHarvest(request: Request, deps: HarvestDeps = 
       now: deps.now ? () => deps.now!.getTime() : undefined,
       sleep: deps.sleep,
       missingSentIds: blocked.missingSentIds,
+      replay,
     });
+    if (result.error === "replay") return json({ error: "invalid", field: "replay" }, 400);
+    if (result.stopReason === "error" && result.error === "http-429") return json({ ...result, retryable: true }, 429);
     return json(result, result.stopReason === "error" ? 502 : 200);
   } catch {
     console.info(JSON.stringify({ harvest: "chunk", error: "failed" }));
