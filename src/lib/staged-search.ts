@@ -18,7 +18,9 @@ const QUEUE_GEO: Record<CampaignQueue, StagedGeo> = {
 /** Signed catalogue ids, plus the planner's own campaign ids. */
 export function stagedCampaignForSegment(segmentId: string): string | null {
   if (segmentId === "professional") return "prof";
-  if (segmentId === "tech" || segmentId === "energy" || segmentId === "ca-bcorp" || segmentId === "ab-drive" || segmentId === "prof" || segmentId === "us-bcorp") {
+  if (segmentId === "energy" || segmentId === "energy-ab") return "energy-ab";
+  if (segmentId === "energy-roc") return "energy-roc";
+  if (segmentId === "tech" || segmentId === "ca-bcorp" || segmentId === "ab-drive" || segmentId === "prof" || segmentId === "us-bcorp") {
     return segmentId;
   }
   return null;
@@ -59,8 +61,8 @@ const BUILD_DEFAULT_REASON = "First segment, signed with the build.";
 
 /**
  * The tranche the cron should search.
- * A purge reset used to store the catalogue default, tech, with no Hunter switch.
- * That stored reset, and a reset written as ca-bcorp, both run the lead tranche.
+ * A purge reset used to store tech, then ca-bcorp, with no Hunter switch.
+ * Those stored resets run the lead tranche, energy-ab.
  * Base tech still covers a geography the lead does not.
  * A segment Hunter chose, including tech, stays that segment.
  */
@@ -70,11 +72,11 @@ export function stagedLeadSegmentId(state: {
   switches?: readonly unknown[];
   suggestionReason?: string;
 }): string {
-  if (state.segmentId === "ca-bcorp") return "ca-bcorp";
+  if (state.segmentId === "energy-ab") return "energy-ab";
   const resetDefault =
-    state.segmentId === "tech" &&
+    (state.segmentId === "tech" || state.segmentId === "ca-bcorp") &&
     state.segmentSource !== "hunter" &&
     (state.switches?.length ?? 0) === 0 &&
     (state.suggestionReason ?? BUILD_DEFAULT_REASON) === BUILD_DEFAULT_REASON;
-  return resetDefault ? "ca-bcorp" : state.segmentId;
+  return resetDefault ? "energy-ab" : state.segmentId;
 }

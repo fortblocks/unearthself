@@ -33,11 +33,12 @@ function company(partial: Partial<StagedCandidate> & Pick<StagedCandidate, "doma
   return { employees: 80, ...partial };
 }
 
-test("lead order is ca-bcorp, ab-drive, energy, prof, us-bcorp, with tech as base", () => {
-  assert.deepEqual(LEAD_ORDER, ["ca-bcorp", "ab-drive", "energy", "prof", "us-bcorp"]);
+test("lead order is energy-ab, ca-bcorp, ab-drive, then the held secondaries, with tech as base", () => {
+  assert.deepEqual(LEAD_ORDER, ["energy-ab", "ca-bcorp", "ab-drive", "prof", "us-bcorp"]);
   assert.equal(BASE_CAMPAIGN_ID, "tech");
   assert.deepEqual(SLOT_TARGET, { AB: 16, RoC: 22, US: 10 });
   assert.equal(DAILY_CONTACT_READY, 48);
+  assert.equal(nextLead("energy-ab"), "ca-bcorp");
   assert.equal(nextLead("ca-bcorp"), "ab-drive");
   assert.equal(nextLead("us-bcorp"), null);
 });
@@ -54,8 +55,8 @@ test("each campaign sends one entry filter, and open is not a search", () => {
   assert.deepEqual(tech.organization_industries, ["information technology & services"]);
   assert.deepEqual(keywordsOf(tech), []);
   assert.deepEqual(tech.organization_locations, ["Alberta, Canada"]);
-  assert.deepEqual(techRoc.organization_locations, [...REST_OF_CANADA_LOCATIONS]);
-  assert.deepEqual(techUs.organization_locations, ["United States"]);
+  assert.deepEqual(techRoc.organization_locations, ["British Columbia, Canada", "Ontario, Canada"]);
+  assert.deepEqual(techUs.organization_locations, ["California, United States", "Washington, United States"]);
   assert.deepEqual(tech.organization_num_employees_ranges, [...HUNTER_PEOPLE_EMPLOYEE_RANGES]);
   assert.equal(apolloEntryQuery("tech", 3), null);
 
@@ -74,15 +75,17 @@ test("each campaign sends one entry filter, and open is not a search", () => {
   assert.deepEqual(drive.organization_locations, ["Alberta, Canada"]);
   assert.deepEqual(drive.organization_num_employees_ranges, [...HEADCOUNT_AT_ENTRY]);
 
-  const energyAb = apolloEntryQuery("energy", 0);
-  const energyRoc = apolloEntryQuery("energy", 1);
-  assert.ok(energyAb && energyRoc);
+  const energyAb = apolloEntryQuery("energy-ab", 0);
+  const energyAlias = apolloEntryQuery("energy", 0);
+  const energyRoc = apolloEntryQuery("energy-roc", 0);
+  assert.ok(energyAb && energyAlias && energyRoc);
   assert.deepEqual(energyAb.organization_industries, ["oil & energy"]);
   assert.deepEqual(keywordsOf(energyAb), []);
   assert.deepEqual(energyAb.organization_locations, ["Alberta, Canada"]);
+  assert.deepEqual(energyAlias.organization_locations, ["Alberta, Canada"]);
   assert.deepEqual(energyRoc.organization_locations, [...REST_OF_CANADA_LOCATIONS]);
-  assert.equal(searchScopes("energy").some((scope) => scope.geos.includes("US")), false);
-  assert.equal(apolloEntryQuery("energy", 2), null);
+  assert.equal(searchScopes("energy-ab").some((scope) => scope.geos.includes("US")), false);
+  assert.equal(apolloEntryQuery("energy-ab", 1), null);
 
   const prof = apolloEntryQuery("prof");
   assert.ok(prof);
@@ -106,25 +109,33 @@ test("each campaign sends one entry filter, and open is not a search", () => {
   }
 });
 
-test("overlap tags the first lead, so an Alberta energy B Corp is ca-bcorp and Alberta tech is ab-drive", () => {
+test("overlap tags energy-ab, then ca-bcorp, then tech, then ab-drive", () => {
   assert.equal(
     firstMatchingCampaign(company({ domain: "energy-bcorp.example", name: "Energy B Corp", geo: "AB", industry: "oil & energy", keywords: ["b corp"] })),
-    "ca-bcorp",
+    "energy-ab",
   );
   assert.equal(
     firstMatchingCampaign(company({ domain: "ab-tech.example", name: "Alberta Tech", geo: "AB", industry: "information technology & services" })),
+    "tech",
+  );
+  assert.equal(
+    firstMatchingCampaign(company({ domain: "ab-build.example", name: "Alberta Build", geo: "AB", industry: "construction" })),
     "ab-drive",
   );
   assert.equal(
     firstMatchingCampaign(company({ domain: "roc-energy.example", name: "Coast Energy", geo: "RoC", industry: "oil & energy" })),
-    "energy",
+    "energy-roc",
   );
   assert.equal(
     firstMatchingCampaign(company({ domain: "roc-tech.example", name: "Coast Tech", geo: "RoC", industry: "information technology & services" })),
     "tech",
   );
   assert.equal(
-    firstMatchingCampaign(company({ domain: "us-bcorp.example", name: "US B Corp", geo: "US", industry: "information technology & services", keywords: ["Certified B Corporation"] })),
+    firstMatchingCampaign(company({ domain: "us-tech-bcorp.example", name: "US Tech B Corp", geo: "US", industry: "information technology & services", keywords: ["Certified B Corporation"] })),
+    "tech",
+  );
+  assert.equal(
+    firstMatchingCampaign(company({ domain: "us-bcorp.example", name: "US B Corp", geo: "US", industry: "retail", keywords: ["Certified B Corporation"] })),
     "us-bcorp",
   );
   assert.equal(

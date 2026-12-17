@@ -92,12 +92,17 @@ export const CAMPAIGN_SEGMENTS: CampaignSegment[] = [
 
 export const FIRST_SEGMENT = CAMPAIGN_SEGMENTS[0]!;
 
-/** Lead tranche from the 16 Dec brief. The catalogue still starts at tech; a reset campaign does not. */
+/** Lead tranche from the 17 Dec brief. The catalogue still starts at tech; a reset campaign does not. */
 export const STAGED_LEAD_SEGMENT: CampaignSegment = {
-  id: "ca-bcorp",
-  label: "Canadian B Corps",
-  industries: [],
+  id: "energy-ab",
+  label: "Alberta energy",
+  industries: ["oil & energy"],
 };
+
+const STAGED_KNOWN_SEGMENTS: readonly CampaignSegment[] = [
+  STAGED_LEAD_SEGMENT,
+  { id: "ca-bcorp", label: "Canadian B Corps", industries: [] },
+];
 
 export type RankWeights = {
   headcount: number;
@@ -186,8 +191,7 @@ const KEYWORD_TERMS = ["outdoor", "b corp", "remote", "leadership"];
 const REMOTE_TOOLS = ["slack", "zoom", "notion", "asana", "figma"];
 
 export function segmentById(id: string) {
-  if (id === STAGED_LEAD_SEGMENT.id) return STAGED_LEAD_SEGMENT;
-  return CAMPAIGN_SEGMENTS.find((item) => item.id === id) ?? FIRST_SEGMENT;
+  return STAGED_KNOWN_SEGMENTS.find((item) => item.id === id) ?? CAMPAIGN_SEGMENTS.find((item) => item.id === id) ?? FIRST_SEGMENT;
 }
 
 /** Campaign written by a purge reset, and used when no campaign is stored. The lead tranche is ca-bcorp. */
