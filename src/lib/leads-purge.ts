@@ -16,7 +16,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { consentLogBlocksRemoval } from "./consent-conflict.ts";
-import { freshCampaign, HUNTER_CAMPAIGN_KEY, loadCampaignState } from "./hunter-campaign.ts";
+import { buildDefaultCampaign, HUNTER_CAMPAIGN_KEY, loadCampaignState } from "./hunter-campaign.ts";
 import { HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY } from "./hunter-config.ts";
 import { edmontonToday, normalizeDomain, type Company } from "./lead-score.ts";
 import {
@@ -504,7 +504,7 @@ export async function runLeadsPurge(input: { confirm: boolean; backupId?: string
     throw new LeadsPurgeRefused("Backup does not match the current book", 409);
   }
   const committed = await commitLeadsPurge(redis, backup.id, now);
-  await redis.set(HUNTER_CAMPAIGN_KEY, JSON.stringify(freshCampaign(edmontonToday(now))));
+  await redis.set(HUNTER_CAMPAIGN_KEY, JSON.stringify(buildDefaultCampaign(edmontonToday(now))));
   const seenIdsAfter = await campaignSeen(redis, now);
   const report = reportFrom({
     dryRun: false,

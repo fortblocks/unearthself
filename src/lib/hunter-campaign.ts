@@ -92,6 +92,13 @@ export const CAMPAIGN_SEGMENTS: CampaignSegment[] = [
 
 export const FIRST_SEGMENT = CAMPAIGN_SEGMENTS[0]!;
 
+/** Lead tranche from the 16 Dec brief. The catalogue still starts at tech; a reset campaign does not. */
+export const STAGED_LEAD_SEGMENT: CampaignSegment = {
+  id: "ca-bcorp",
+  label: "Canadian B Corps",
+  industries: [],
+};
+
 export type RankWeights = {
   headcount: number;
   distance: number;
@@ -179,7 +186,13 @@ const KEYWORD_TERMS = ["outdoor", "b corp", "remote", "leadership"];
 const REMOTE_TOOLS = ["slack", "zoom", "notion", "asana", "figma"];
 
 export function segmentById(id: string) {
+  if (id === STAGED_LEAD_SEGMENT.id) return STAGED_LEAD_SEGMENT;
   return CAMPAIGN_SEGMENTS.find((item) => item.id === id) ?? FIRST_SEGMENT;
+}
+
+/** Campaign written by a purge reset, and used when no campaign is stored. The lead tranche is ca-bcorp. */
+export function buildDefaultCampaign(today: string) {
+  return freshCampaign(today, STAGED_LEAD_SEGMENT);
 }
 
 export function weekStartMonday(iso: string) {
@@ -429,7 +442,7 @@ export function resetCampaignWeek(state: CampaignState, today: string): Campaign
 export function loadCampaignState(raw: unknown, today: string, peopleSearchRaw?: string | null): CampaignState {
   const mode = campaignSearchMode(peopleSearchRaw);
   const parsed = campaignFromRaw(raw);
-  if (!parsed) return { ...freshCampaign(today), searchMode: mode };
+  if (!parsed) return { ...buildDefaultCampaign(today), searchMode: mode };
   const sameRules = parsed.version === CAMPAIGN_STATE_VERSION && parsed.searchMode === mode;
   const current = sameRules ? parsed : retireStaleQueue(parsed, today, mode);
   return applyCanadaTilt(resetCampaignWeek(current, today));

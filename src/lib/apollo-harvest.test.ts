@@ -6,7 +6,11 @@ import { LEADS_KEY } from "./leads-desk.ts";
 import type { ApolloFetch } from "./apollo.ts";
 import {
   APOLLO_HARVEST_HARD_CAP,
+  APOLLO_HARVEST_RATE_LIMIT_RETRIES,
+  APOLLO_HARVEST_RATE_WINDOW_MS,
+  APOLLO_HARVEST_SEARCH_GAP_MS,
   HARVEST_CSV_COLUMNS,
+  HARVEST_ROWS_KEY,
   HARVEST_STATE_KEY,
   chooseHarvestBuyer,
   defaultHarvestSegments,
@@ -53,10 +57,11 @@ function memoryRedis(): HarvestRedis & { values: Map<string, unknown> } {
       return 1;
     },
     async hset(key: string, field: string | Record<string, string>, value?: string) {
+      // @upstash/redis 1.41 accepts hset(key, { field: value }) and ignores a third argument.
+      if (typeof field !== "object" || field == null || Array.isArray(field) || value !== undefined) return 0;
       const hash = hashes.get(key) ?? new Map<string, string>();
       hashes.set(key, hash);
-      if (typeof field === "string") hash.set(field, value ?? "");
-      else for (const [name, item] of Object.entries(field)) hash.set(name, item);
+      for (const [name, item] of Object.entries(field)) hash.set(name, item);
       return 1;
     },
     async hget(key: string, field: string) {
@@ -138,6 +143,19 @@ function apolloMock(pages: Record<string, ReturnType<typeof org>[]>, people: Rec
     throw new Error(`unexpected apollo path ${parsed.pathname}`);
   };
   return { calls, fetchImpl };
+}
+
+function movingClock(start = 0) {
+  let clock = start;
+  const sleeps: number[] = [];
+  return {
+    sleeps,
+    now: () => clock,
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+      clock += ms;
+    },
+  };
 }
 
 function buyer(domain: string, id: string, orgName: string): Person {
@@ -498,6 +516,8 @@ describe("apollo harvest run", () => {
     });
     const stored = JSON.parse(String(redis.values.get(HARVEST_STATE_KEY))) as { revealCredits: number };
     assert.equal(stored.revealCredits, 1);
+    const saved = await redis.hget?.(HARVEST_ROWS_KEY, "a.example");
+    assert.match(String(saved), /"kind":"row"/);
     const response = await handleApolloHarvest(new Request("https://unearth.test/api/hunter/staff/apollo-harvest?format=csv", { headers: { authorization: `Bearer ${TOKEN}` } }), {
       redis,
       apiKey: "test-key",
@@ -510,6 +530,169 @@ describe("apollo harvest run", () => {
     assert.equal(lines[0], HARVEST_CSV_COLUMNS.join(","));
     assert.equal(lines.length, 2);
     assert.match(lines[1] ?? "", /^"Alpha, Inc",a\.example,ca-bcorp,Alberta,80,Ada North,Head of People,ada@a\.example,verified,2026-12-17,person-1,1$/);
+  });
+
+  test("a three-argument hash write does not store a row", async () => {
+    const redis = memoryRedis();
+    await redis.hset?.(HARVEST_ROWS_KEY, "a.example", JSON.stringify({ kind: "claim" }));
+    assert.equal(await redis.hget?.(HARVEST_ROWS_KEY, "a.example"), null);
+  });
+
+  test("a claimed domain is not revealed twice", async () => {
+    const mock = apolloMock(
+      {
+        "Alpha, Canada": [org({ id: "1", name: "Quiet Co", domain: "quiet.example" })],
+        "Beta, Canada": [org({ id: "1", name: "Quiet Co", domain: "quiet.example" })],
+      },
+      {},
+    );
+    const redis = memoryRedis();
+    const result = await runHarvestChunk({
+      redis,
+      fetchImpl: mock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      sleep: async () => {},
+      plan: {
+        budget: 20,
+        segments: [
+          segment({ id: "first", key: "ca-bcorp", budget: 10, steps: [{ locations: ["Alpha, Canada"], region: "Alberta" }] }),
+          segment({ id: "second", key: "ab-drive", budget: 10, steps: [{ locations: ["Beta, Canada"], region: "rest of Canada" }] }),
+        ],
+      },
+    });
+    assert.equal(result.skips.noPerson, 1);
+    assert.equal(result.skips.claimed, 1);
+    assert.equal(result.rows, 0);
+    assert.equal(mock.calls.filter((url) => url.includes("mixed_people")).length, 1);
+    assert.equal(mock.calls.filter((url) => url.includes("people/match")).length, 0);
+    assert.match(String(await redis.hget?.(HARVEST_ROWS_KEY, "quiet.example")), /"kind":"claim"/);
+  });
+
+  test("search calls stay at least 340ms apart", async () => {
+    const clock = movingClock();
+    const mock = apolloMock(
+      {
+        Canada: [
+          org({ id: "1", name: "Alpha", domain: "a.example" }),
+          org({ id: "2", name: "Beta", domain: "b.example" }),
+          org({ id: "3", name: "Gamma", domain: "c.example" }),
+        ],
+      },
+      {},
+    );
+    const stamps: number[] = [];
+    const fetchImpl: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_companies") || url.includes("mixed_people")) stamps.push(clock.now());
+      return mock.fetchImpl(url, init);
+    };
+    await runHarvestChunk({
+      redis: memoryRedis(),
+      fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      plan: { budget: 20, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 20 })] },
+    });
+    assert.equal(stamps.length, 4);
+    for (let index = 1; index < stamps.length; index += 1) {
+      assert.ok((stamps[index] ?? 0) - (stamps[index - 1] ?? 0) >= APOLLO_HARVEST_SEARCH_GAP_MS);
+    }
+    assert.equal(clock.sleeps.length > 0 && clock.sleeps.every((ms) => ms >= APOLLO_HARVEST_SEARCH_GAP_MS), true);
+    assert.equal(mock.calls.some((url) => url.includes("people/match")), false);
+  });
+
+  test("http 429 honours Retry-After, then the minute window, and stops inside the deadline", async () => {
+    const clock = movingClock();
+    const mock = apolloMock(
+      { Canada: [org({ id: "1", name: "Alpha", domain: "a.example", state: "Alberta" })] },
+      { "a.example": buyer("a.example", "p1", "Alpha") },
+    );
+    let peopleCalls = 0;
+    const fetchImpl: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_people")) {
+        peopleCalls += 1;
+        if (peopleCalls === 1) return new Response("{}", { status: 429, headers: { "retry-after": "2" } });
+      }
+      return mock.fetchImpl(url, init);
+    };
+    const honoured = await runHarvestChunk({
+      redis: memoryRedis(),
+      fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      plan: { budget: 10, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 10 })] },
+    });
+    assert.equal(peopleCalls, 2);
+    assert.equal(clock.sleeps.includes(2_000), true);
+    assert.equal(honoured.rows, 1);
+    assert.equal(honoured.error, "");
+
+    const limited = movingClock();
+    let limitedCalls = 0;
+    const alwaysLimited: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_people")) {
+        limitedCalls += 1;
+        return new Response("{}", { status: 429 });
+      }
+      return mock.fetchImpl(url, init);
+    };
+    const exhausted = await runHarvestChunk({
+      redis: memoryRedis(),
+      fetchImpl: alwaysLimited,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: limited.now,
+      sleep: limited.sleep,
+      plan: { budget: 10, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 10 })] },
+    });
+    assert.equal(limitedCalls, APOLLO_HARVEST_RATE_LIMIT_RETRIES + 1);
+    assert.equal(limited.sleeps.filter((ms) => ms === APOLLO_HARVEST_RATE_WINDOW_MS).length, APOLLO_HARVEST_RATE_LIMIT_RETRIES);
+    assert.equal(exhausted.stopReason, "error");
+    assert.equal(exhausted.error, "http-429");
+    assert.equal(exhausted.rows, 0);
+
+    const deadline = movingClock();
+    let deadlineCalls = 0;
+    const redis = memoryRedis();
+    const next = apolloMock(
+      { Canada: [org({ id: "1", name: "Alpha", domain: "a.example", state: "Alberta" })] },
+      { "a.example": buyer("a.example", "p1", "Alpha") },
+    );
+    const deadlineFetch: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_people")) {
+        deadlineCalls += 1;
+        return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
+      }
+      return next.fetchImpl(url, init);
+    };
+    const stopped = await runHarvestChunk({
+      redis,
+      fetchImpl: deadlineFetch,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: deadline.now,
+      sleep: deadline.sleep,
+      deadlineMs: 10_000,
+      plan: { budget: 10, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 10 })] },
+    });
+    assert.equal(stopped.stopReason, "time");
+    assert.equal(stopped.done, false);
+    assert.equal(deadlineCalls, 1);
+    assert.equal(deadline.sleeps.includes(60_000), false);
+    const continued = await runHarvestChunk({
+      redis,
+      fetchImpl: next.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      sleep: async () => {},
+      plan: { budget: 10, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 10 })] },
+    });
+    assert.equal(continued.rows, 1);
+    assert.equal(next.calls.filter((url) => url.includes("people/match")).length, 1);
   });
 });
 
@@ -559,7 +742,7 @@ describe("apollo harvest route", () => {
   test("the route reads sent cards and the do-not-contact list", async () => {
     const redis = memoryRedis();
     await redis.set(LEADS_KEY, { companies: [{ id: "C-1191", domain: "sent.example", org: "Sent Co" }], morningCount: 0, morning: null, draftRevision: 0 });
-    await redis.hset?.(HUNTER_DNC_KEY, "dnc.example|", JSON.stringify({ domain: "dnc.example", email: "", reason: "dont-contact", addedOn: "2026-12-01", until: "never" }));
+    await redis.hset?.(HUNTER_DNC_KEY, { "dnc.example|": JSON.stringify({ domain: "dnc.example", email: "", reason: "dont-contact", addedOn: "2026-12-01", until: "never" }) });
     const mock = apolloMock(
       {
         Canada: [
@@ -615,4 +798,298 @@ describe("apollo harvest route", () => {
     };
     assert.equal(renderHarvestCsv([row]).startsWith(`${HARVEST_CSV_COLUMNS.join(",")}\n`), true);
   });
+
+  test("a failed row write stops the chunk and is not swallowed", async () => {
+    const redis = memoryRedis();
+    const write = redis.hset!.bind(redis);
+    redis.hset = async (key, field, value) => {
+      if (typeof field === "object" && Object.values(field).some((item) => item.includes('"kind":"row"'))) throw new Error("harvest row write failed");
+      return write(key, field, value);
+    };
+    const mock = apolloMock(
+      { Canada: [org({ id: "1", name: "Alpha", domain: "a.example", state: "Alberta" })] },
+      { "a.example": buyer("a.example", "p1", "Alpha") },
+    );
+    const response = await handleApolloHarvest(harvestPost({ budget: 10, segments: [{ id: "ca-bcorp", budget: 10 }] }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: mock.fetchImpl,
+      sleep: async () => {},
+    });
+    assert.equal(response.status, 502);
+    const body = (await response.json()) as { stopReason: string; error: string; rows: number; revealCredits: number; retryable?: boolean };
+    assert.equal(body.stopReason, "error");
+    assert.equal(body.error, "harvest row write failed");
+    assert.equal(body.rows, 0);
+    assert.equal(body.revealCredits, 1);
+    assert.equal(body.retryable, undefined);
+    const again = await handleApolloHarvest(harvestPost({ budget: 10, segments: [{ id: "ca-bcorp", budget: 10 }] }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: mock.fetchImpl,
+      sleep: async () => {},
+    });
+    assert.equal(again.status, 200);
+    assert.equal(mock.calls.filter((url) => url.includes("people/match")).length, 1);
+  });
+
+  test("http 429 from the route is retryable and not a 502", async () => {
+    let peopleCalls = 0;
+    const mock = apolloMock(
+      { Canada: [org({ id: "1", name: "Alpha", domain: "a.example" })] },
+      { "a.example": buyer("a.example", "p1", "Alpha") },
+    );
+    const fetchImpl: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_people")) {
+        peopleCalls += 1;
+        return new Response("{}", { status: 429 });
+      }
+      return mock.fetchImpl(url, init);
+    };
+    const response = await handleApolloHarvest(harvestPost({ budget: 10, segments: [{ id: "ca-bcorp", budget: 10 }] }), {
+      redis: memoryRedis(),
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl,
+      sleep: async () => {},
+      now: new Date("2026-12-17T18:00:00Z"),
+    });
+    assert.equal(response.status, 429);
+    const body = (await response.json()) as { error: string; retryable: boolean; stopReason: string };
+    assert.equal(body.retryable, true);
+    assert.equal(body.error, "http-429");
+    assert.equal(body.stopReason, "error");
+    assert.equal(peopleCalls, APOLLO_HARVEST_RATE_LIMIT_RETRIES + 1);
+  });
+
+  test("replay recaptures saved-call domains without lowering spend or repeating a saved row", async () => {
+    const redis = memoryRedis();
+    const rollover = { from: "ca-bcorp", to: "ab-drive", credits: 3, applied: true, reason: "next-segment" as const };
+    const segments = [
+      segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 300, spent: 72 }),
+      segment({ id: "ab-drive", key: "ab-drive", budget: 400, spent: 50 }),
+      segment({ id: "energy", key: "energy", budget: 250, spent: 25, steps: [{ locations: ["Alberta, Canada"], region: "Alberta" }] }),
+    ];
+    await redis.set(
+      HARVEST_STATE_KEY,
+      JSON.stringify({
+        version: 1,
+        budget: 1800,
+        hardCap: 1800,
+        spent: 147,
+        orgCredits: 5,
+        revealCredits: 142,
+        peopleSearches: 142,
+        segmentIndex: 2,
+        stepIndex: 0,
+        page: 1,
+        perPage: 100,
+        pending: {
+          segmentIndex: 2,
+          stepIndex: 0,
+          page: 1,
+          lastPage: false,
+          cursor: 1,
+          orgs: [{ id: "e1", name: "Energy Co", domain: "energy.example", country: "Canada", state: "Alberta", place: "Calgary", employees: 80 }],
+        },
+        segments,
+        rollovers: [rollover],
+        skips: { sent: 0, dnc: 0, duplicate: 0, notBuyer: 0, noPerson: 0, outside: 0, claimed: 0 },
+        calls: [
+          { kind: "org-search", credits: 1, segmentId: "ca-bcorp", domain: "" },
+          { kind: "reveal", credits: 1, segmentId: "ca-bcorp", domain: "lost.example" },
+          { kind: "reveal", credits: 1, segmentId: "ab-drive", domain: "drive.example" },
+          { kind: "reveal", credits: 1, segmentId: "energy", domain: "energy.example" },
+          { kind: "reveal", credits: 1, segmentId: "ca-bcorp", domain: "kept.example" },
+        ],
+        done: false,
+        stopReason: "time",
+        error: "",
+        startedOn: "2026-12-17",
+        updatedAt: "2026-12-17T00:00:00.000Z",
+      }),
+    );
+    await redis.hset?.(HARVEST_ROWS_KEY, {
+      "kept.example": JSON.stringify({
+        kind: "row",
+        row: {
+          company: "Kept Co",
+          domain: "kept.example",
+          campaign: "ca-bcorp",
+          region: "Alberta",
+          headcount: "40",
+          person: "Ada North",
+          title: "Head of People",
+          email: "ada@kept.example",
+          emailStatus: "verified",
+          revealDate: "2026-12-17",
+          apolloId: "kept-person",
+          creditsSpent: 1,
+        },
+      }),
+    });
+    const mock = apolloMock(
+      { "Alberta, Canada": [] },
+      {
+        "lost.example": buyer("lost.example", "lost-person", "Lost Co"),
+        "drive.example": buyer("drive.example", "drive-person", "Drive Co"),
+        "energy.example": buyer("energy.example", "energy-person", "Energy Co"),
+        "kept.example": buyer("kept.example", "kept-person", "Kept Co"),
+      },
+    );
+    const resumed = await runHarvestChunk({
+      redis,
+      fetchImpl: mock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      sleep: async () => {},
+      maxPaidCalls: 1,
+      plan: { budget: 1800, segments },
+    });
+    assert.equal(resumed.rows, 2);
+    assert.equal(resumed.spent, 148);
+    assert.equal(resumed.orgCredits, 5);
+    assert.equal(resumed.segmentIndex, 2);
+    assert.deepEqual(resumed.rollovers, [rollover]);
+    assert.equal(mock.calls.filter((url) => url.includes("people/match")).length, 1);
+    assert.equal(mock.calls.some((url) => url.includes("lost.example")), false);
+
+    const replay = await handleApolloHarvest(harvestPost({ replay: ["ca-bcorp", "ab-drive"] }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: mock.fetchImpl,
+      sleep: async () => {},
+      loadBlocked: async () => ({ sent: [], dnc: [], missingSentIds: [] }),
+    });
+    assert.equal(replay.status, 200);
+    const body = (await replay.json()) as {
+      spent: number;
+      remaining: number;
+      rows: number;
+      replayLeft: number;
+      orgCredits: number;
+      revealCredits: number;
+      segmentIndex: number;
+      rollovers: typeof rollover[];
+      done: boolean;
+    };
+    assert.equal(body.spent, 150);
+    assert.equal(body.remaining, 1650);
+    assert.ok(body.remaining <= 1653);
+    assert.equal(body.orgCredits, 5);
+    assert.equal(body.revealCredits, 145);
+    assert.equal(body.rows, 4);
+    assert.equal(body.replayLeft, 0);
+    assert.equal(body.segmentIndex, 2);
+    assert.equal(body.done, false);
+    assert.deepEqual(body.rollovers, [rollover]);
+    assert.equal(mock.calls.filter((url) => url.includes("people/match")).length, 3);
+    assert.equal(mock.calls.filter((url) => url.includes("kept.example") && url.includes("mixed_people")).length, 0);
+
+    const matches = mock.calls.filter((url) => url.includes("people/match")).length;
+    const again = await handleApolloHarvest(harvestPost({ replay: ["ca-bcorp", "ab-drive"] }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: mock.fetchImpl,
+      sleep: async () => {},
+      loadBlocked: async () => ({ sent: [], dnc: [], missingSentIds: [] }),
+    });
+    assert.equal(again.status, 200);
+    const second = (await again.json()) as { spent: number; replayLeft: number; rows: number };
+    assert.equal(second.spent, 150);
+    assert.equal(second.replayLeft, 0);
+    assert.equal(second.rows, 4);
+    assert.equal(mock.calls.filter((url) => url.includes("people/match")).length, matches);
+
+    const csv = await handleApolloHarvest(new Request("https://unearth.test/api/hunter/staff/apollo-harvest?format=csv", { headers: { authorization: `Bearer ${TOKEN}` } }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+    });
+    assert.equal(csv.status, 200);
+    const text = await csv.text();
+    assert.match(text, /lost\.example/);
+    assert.match(text, /drive\.example/);
+    assert.match(text, /energy\.example/);
+    assert.match(text, /kept\.example/);
+    assert.equal(text.trim().split("\n").length, 5);
+  });
+
+  test("replay stays inside the hard cap and rejects an unknown tranche", async () => {
+    const redis = memoryRedis();
+    await redis.set(
+      HARVEST_STATE_KEY,
+      JSON.stringify({
+        version: 1,
+        budget: 148,
+        hardCap: 1800,
+        spent: 147,
+        orgCredits: 5,
+        revealCredits: 142,
+        peopleSearches: 0,
+        segmentIndex: 0,
+        stepIndex: 0,
+        page: 1,
+        perPage: 100,
+        pending: null,
+        segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 300, spent: 147 })],
+        rollovers: [],
+        skips: { sent: 0, dnc: 0, duplicate: 0, notBuyer: 0, noPerson: 0, outside: 0, claimed: 0 },
+        calls: [
+          { kind: "reveal", credits: 1, segmentId: "ca-bcorp", domain: "one.example" },
+          { kind: "reveal", credits: 1, segmentId: "ca-bcorp", domain: "two.example" },
+        ],
+        done: false,
+        stopReason: "",
+        error: "",
+        startedOn: "2026-12-17",
+        updatedAt: "",
+      }),
+    );
+    const mock = apolloMock(
+      {},
+      {
+        "one.example": buyer("one.example", "p1", "One"),
+        "two.example": buyer("two.example", "p2", "Two"),
+      },
+    );
+    const response = await handleApolloHarvest(harvestPost({ replay: ["ca-bcorp"] }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: mock.fetchImpl,
+      sleep: async () => {},
+      loadBlocked: async () => ({ sent: [], dnc: [], missingSentIds: [] }),
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { spent: number; done: boolean; stopReason: string; replayLeft: number; rows: number };
+    assert.equal(body.spent, 148);
+    assert.equal(body.done, true);
+    assert.equal(body.stopReason, "budget");
+    assert.equal(body.rows, 1);
+    assert.equal(body.replayLeft, 1);
+    assert.equal(mock.calls.filter((url) => url.includes("people/match")).length, 1);
+    const unknown = await handleApolloHarvest(harvestPost({ replay: ["nope"] }), {
+      redis: memoryRedis(),
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: async () => {
+        throw new Error("apollo was called");
+      },
+      loadBlocked: async () => ({ sent: [], dnc: [], missingSentIds: [] }),
+    });
+    assert.equal(unknown.status, 400);
+  });
 });
+
+function harvestPost(body: unknown) {
+  return new Request("https://unearth.test/api/hunter/staff/apollo-harvest", {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
