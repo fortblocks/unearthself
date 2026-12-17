@@ -22,6 +22,7 @@ import {
   pickSearchPerson,
   readApolloOrganization,
   readApolloReveal,
+  companySearchTotalPages,
   searchApolloCompanies,
 } from "./apollo.ts";
 import { hasBuyerContact, isContactReady } from "./hunter-cap.ts";
@@ -795,4 +796,38 @@ test("a paid reveal stores the organization or person country and does not infer
   assert.equal(kept.apolloCountry, "Canada");
   assert.equal(kept.place, "Calgary, Alberta, Canada");
   assert.equal(kept.apolloCountryVia, undefined);
+});
+
+test("a full company page with missing or 1 total_pages is not last, and a short page is", async () => {
+  assert.equal(companySearchTotalPages({ page: 1, perPage: 100, rawRows: 100, reportedPages: null }), 2);
+  assert.equal(companySearchTotalPages({ page: 1, perPage: 100, rawRows: 100, reportedPages: 1 }), 2);
+  assert.equal(companySearchTotalPages({ page: 3, perPage: 100, rawRows: 100, reportedPages: 8 }), 8);
+  assert.equal(companySearchTotalPages({ page: 8, perPage: 100, rawRows: 100, reportedPages: 8 }), 8);
+  assert.equal(companySearchTotalPages({ page: 2, perPage: 100, rawRows: 40, reportedPages: 40 }), 2);
+  assert.equal(companySearchTotalPages({ page: 1, perPage: 100, rawRows: 0, reportedPages: null }), 1);
+  assert.equal(companySearchTotalPages({ page: 1, perPage: 1, rawRows: 1, reportedPages: 440 }), 440);
+  const org = { id: "org-1", name: "Northwind", primary_domain: "northwind.example" };
+  const full = await searchApolloCompanies({
+    locations: ["Canada"],
+    industries: ["information technology & services"],
+    page: 4,
+    perPage: 1,
+    apiKey: KEY,
+    sleep: async () => {},
+    fetchImpl: async () => Response.json({ organizations: [org], pagination: {} }),
+  });
+  if ("failure" in full) assert.fail(full.failure);
+  assert.equal(full.rawRows, 1);
+  assert.equal(full.totalPages, 5);
+  const short = await searchApolloCompanies({
+    locations: ["Canada"],
+    industries: ["information technology & services"],
+    page: 4,
+    perPage: 100,
+    apiKey: KEY,
+    sleep: async () => {},
+    fetchImpl: async () => Response.json({ organizations: [org], pagination: { total_pages: 40 } }),
+  });
+  if ("failure" in short) assert.fail(short.failure);
+  assert.equal(short.totalPages, 4);
 });
