@@ -6,9 +6,8 @@ import {
   TREATMENTS_CIRCUIT_LINE,
   TREATMENTS_LIGHT_LINE,
   TREATMENTS_SESSIONS_LINE,
-  TEMP_IMAGE_CAPTION,
 } from "@/data/basecampPages";
-import { temporaryImage } from "@/data/basecampImages";
+import { LOUNGE_IMAGE, RECEPTION_IMAGE } from "@/data/basecampOfferings";
 import { cad, PUBLIC_SECTIONS, publicTreatmentById, type Treatment } from "@/data/treatments";
 import { useBooking } from "@/lib/booking/context";
 
@@ -24,8 +23,6 @@ const PARAGRAPH_BREAK = /\n\s*\n/;
 export function TreatmentMenu() {
   const { addTreatment, lines } = useBooking();
   const [openId, setOpenId] = useState<string | null>(null);
-  const thermal = temporaryImage("thermal-circuit");
-  const treatmentSpace = temporaryImage("treatment-space");
 
   return (
     <div className="grid gap-16">
@@ -36,18 +33,18 @@ export function TreatmentMenu() {
         return (
           <section key={section.id}>
             {section.id === "sessions" ? (
-              <figure className="mb-8">
-                {/* TEMP IMAGE: stand-in from lounge.jpg. Adapted thermal-circuit file was missing. Replace with a real photo. */}
-                <img src={thermal.src} alt={thermal.alt} className="aspect-[16/9] w-full object-cover" />
-                <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
-              </figure>
+              <img
+                src={LOUNGE_IMAGE.src}
+                alt={LOUNGE_IMAGE.alt}
+                className="mb-8 aspect-[16/9] w-full object-cover"
+              />
             ) : null}
             {section.id === "body" ? (
-              <figure className="mb-8">
-                {/* TEMP IMAGE: stand-in from reception.jpg. Adapted treatment-space file was missing. Replace with a real photo. */}
-                <img src={treatmentSpace.src} alt={treatmentSpace.alt} className="aspect-[16/9] w-full object-cover" />
-                <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
-              </figure>
+              <img
+                src={RECEPTION_IMAGE.src}
+                alt={RECEPTION_IMAGE.alt}
+                className="mb-8 aspect-[16/9] w-full object-cover"
+              />
             ) : null}
             <h2 className="font-display mb-2 text-3xl uppercase">{section.title}</h2>
             <p className="mb-8 max-w-[52ch] text-fossil/70">{SECTION_LINE[section.id]}</p>

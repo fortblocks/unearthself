@@ -15,20 +15,16 @@ import {
   WHAT_IT_IS,
   WHAT_IT_IS_PARAGRAPHS,
 } from "@/data/basecampCopy";
-import { temporaryImage } from "@/data/basecampImages";
-import { BASECAMP_OFFERINGS, type OfferingImage } from "@/data/basecampOfferings";
-import { TEMP_IMAGE_CAPTION } from "@/data/basecampPages";
+import { BASECAMP_OFFERINGS, LOUNGE_IMAGE } from "@/data/basecampOfferings";
 import { emberLink, quietLink, textLink } from "@/components/basecamp/linkStyles";
 
 export function BasecampLanding() {
   const { setOpen } = useBooking();
-  const thermal = temporaryImage("thermal-circuit");
 
   return (
     <>
       <section className="relative flex min-h-[70vh] items-end overflow-hidden">
-        {/* TEMP IMAGE: stand-in from lounge.jpg. Adapted thermal-circuit file was missing. Replace with a real photo. */}
-        <img src={thermal.src} alt={thermal.alt} className="absolute inset-0 h-full w-full object-cover" />
+        <img src={LOUNGE_IMAGE.src} alt={LOUNGE_IMAGE.alt} className="absolute inset-0 h-full w-full object-cover" />
         <div className="absolute inset-0 bg-gradient-to-t from-coal via-coal/55 to-coal/20" />
         <div className="relative z-10 mx-auto w-full max-w-5xl px-6 pb-16 pt-28">
           <p className="mb-4 text-[0.72rem] tracking-[0.28em] text-sandstone uppercase">{HERO_KICKER}</p>
@@ -45,7 +41,6 @@ export function BasecampLanding() {
           >
             Book your visit
           </button>
-          <p className="mt-6 text-sm text-fossil/70">{TEMP_IMAGE_CAPTION}</p>
         </div>
       </section>
 
@@ -89,11 +84,8 @@ export function BasecampLanding() {
             <article key={offering.id} className="grid items-center gap-6 md:grid-cols-[minmax(0,18rem)_1fr] md:gap-10">
               <figure>
                 <div className="aspect-[4/3] overflow-hidden bg-shale">
-                  <OfferingThumb image={offering.image} />
+                  <img src={offering.image.src} alt={offering.image.alt} className="h-full w-full object-cover" />
                 </div>
-                {offering.image.temporaryId || offering.image.src === "/images/basecamp/building.jpg" ? (
-                  <figcaption className="mt-2 text-sm text-fossil/50">{TEMP_IMAGE_CAPTION}</figcaption>
-                ) : null}
               </figure>
               <div>
                 <h2 className="font-display text-3xl uppercase md:text-4xl">{offering.title}</h2>
@@ -155,24 +147,4 @@ export function BasecampLanding() {
       </section>
     </>
   );
-}
-
-function OfferingThumb({ image }: { image: OfferingImage }) {
-  if (image.temporaryId === "thermal-circuit") {
-    return (
-      <>
-        {/* TEMP IMAGE: stand-in from lounge.jpg. Adapted thermal-circuit file was missing. Replace with a real photo. */}
-        <img src={image.src} alt={image.alt} className="h-full w-full object-cover" />
-      </>
-    );
-  }
-  if (image.temporaryId === "treatment-space") {
-    return (
-      <>
-        {/* TEMP IMAGE: stand-in from reception.jpg. Adapted treatment-space file was missing. Replace with a real photo. */}
-        <img src={image.src} alt={image.alt} className="h-full w-full object-cover" />
-      </>
-    );
-  }
-  return <img src={image.src} alt={image.alt} className="h-full w-full object-cover" />;
 }

@@ -1,5 +1,3 @@
-import { temporaryImage } from "./basecampImages.ts";
-
 export type OfferingRoute =
   | "/basecamp/treatments"
   | "/basecamp/classes"
@@ -10,8 +8,18 @@ export type OfferingRoute =
 export type OfferingImage = {
   src: string;
   alt: string;
-  /** Set when the photo is a listed temporary stand-in. */
-  temporaryId?: "thermal-circuit" | "treatment-space";
+};
+
+/** Lounge photograph on the Basecamp hero and the treatments menu. */
+export const LOUNGE_IMAGE: OfferingImage = {
+  src: "/images/basecamp/lounge.jpg",
+  alt: "Warm terracotta Basecamp lounge with a sectional, woven poufs, and low seating",
+};
+
+/** Reception photograph on Private Venue Rentals and the treatments menu. */
+export const RECEPTION_IMAGE: OfferingImage = {
+  src: "/images/basecamp/reception.jpg",
+  alt: "Basecamp reception with a lit merchandise counter, a lounge chair, and a terracotta wall",
 };
 
 export type BasecampOffering = {
@@ -25,8 +33,6 @@ export type BasecampOffering = {
   secondary?: { to: "/builder"; label: string };
   image: OfferingImage;
 };
-
-const treatmentSpace = temporaryImage("treatment-space");
 
 /** Five Basecamp offerings, in the locked order. Retreat Builder is a second link on packages, not a sixth button. */
 export const BASECAMP_OFFERINGS: BasecampOffering[] = [
@@ -76,8 +82,8 @@ export const BASECAMP_OFFERINGS: BasecampOffering[] = [
     linkLabel: "Explore hosting options",
     comingSoon: true,
     image: {
-      src: "/images/basecamp/building.jpg",
-      alt: "The Basecamp building in Drumheller",
+      src: "/images/basecamp/host-a-workshop.jpg",
+      alt: "Warm terracotta-lit Basecamp lounge and gathering space with low seating and floor cushions",
     },
   },
   {
@@ -87,7 +93,7 @@ export const BASECAMP_OFFERINGS: BasecampOffering[] = [
     summary:
       "Set the scene for something memorable, from corporate gatherings and seminars to private events and retreats. Basecamp offers a distinctive setting with versatile spaces and wellness facilities to make your event your own.",
     linkLabel: "Explore venue rentals",
-    image: { src: treatmentSpace.src, alt: treatmentSpace.alt, temporaryId: "treatment-space" },
+    image: RECEPTION_IMAGE,
   },
 ];
 
