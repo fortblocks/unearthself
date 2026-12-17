@@ -734,6 +734,34 @@ export function alarmWebhookTargets(env: { HUNTER_ALARM_WEBHOOK_URL?: string; HU
  * A value that starts with "Authorization:" has that prefix removed.
  * Empty stays unset. The key is not logged.
  */
+/**
+ * Alarm post body. `text` is what a Slack incoming webhook requires.
+ * `prompt` is what a Cursor-style webhook requires. `what`, `when`, `run`, and `state` stay.
+ * The key and the URL are not part of this body.
+ */
+export function alarmWebhookBody(input: {
+  what: string[];
+  when: string;
+  run: string;
+  state: {
+    paused: boolean;
+    killed: boolean;
+    callsToday: number;
+    contactReadyToday: number;
+    lastResult: string;
+  };
+}) {
+  const text = input.what.map((line) => line.trim()).filter(Boolean).join(" ");
+  return JSON.stringify({
+    text,
+    prompt: text,
+    what: input.what,
+    when: input.when,
+    run: input.run,
+    state: input.state,
+  });
+}
+
 export function alarmAuthorizationHeader(raw: string | null | undefined): string | null {
   const text = (raw ?? "").trim();
   if (!text) return null;

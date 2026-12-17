@@ -124,6 +124,7 @@ import { acquireHunterLock, releaseHunterLock } from "./hunter-lock.ts";
 import {
   addDays,
   addDrop,
+  alarmWebhookBody,
   alarmWebhookTargets,
   alarmsWithin,
   apolloCaslBasis,
@@ -1681,7 +1682,7 @@ async function publishAlarms(redis: HunterRedis, alarms: string[], at: string, r
     targets,
     authorization: process.env.HUNTER_ALARM_WEBHOOK_KEY,
     timeoutFor,
-    body: JSON.stringify({
+    body: alarmWebhookBody({
       what: alarms,
       when: edmontonWhen(new Date(at)),
       run,

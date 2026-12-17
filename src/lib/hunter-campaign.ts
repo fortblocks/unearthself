@@ -411,17 +411,18 @@ export function recoverStuckCampaign(state: CampaignState, today: string): Campa
   return retireStaleQueue(state, today);
 }
 
-/** The page cap is per Edmonton week. A new Monday clears exhausted flags and the week's page counts. */
+/** The page cap is per Edmonton week. A new Monday clears exhausted flags, the week's page counts, and rewinds every queue to page 1. */
 export function resetCampaignWeek(state: CampaignState, today: string): CampaignState {
   const start = weekStartMonday(today);
   if (state.weekStart === start) return state;
   return {
     ...state,
     weekStart: start,
+    nextPage: { cities: 1, canada: 1, us: 1 },
     pagesPulled: { cities: 0, canada: 0, us: 0 },
     exhausted: { cities: false, canada: false, us: false },
     suggestionReason: "",
-    planNote: `${state.planNote} New week ${start}. The weekly page cap and exhausted flags are reset.`,
+    planNote: `${state.planNote} New week ${start}. The weekly page cap, exhausted flags, and page numbers are reset.`,
   };
 }
 
