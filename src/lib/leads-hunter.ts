@@ -22,7 +22,7 @@ import {
   holdFilingRows,
   rejectedDomainsForFiling,
   settleFiledRows,
-  freshCampaign,
+  buildDefaultCampaign,
   HUNTER_CAMPAIGN_KEY,
   keywordSignalsOnPage,
   loadCampaignState,
@@ -55,6 +55,7 @@ import {
 } from "./hunter-cap.ts";
 import { apolloLogNote, appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
+import { stagedLeadSegmentId } from "./staged-search.ts";
 import { logCompliance, routeCompliance } from "./compliance-route.ts";
 import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import { hunterPullKnownDomains } from "./leads-purge.ts";
@@ -2227,7 +2228,7 @@ async function prepareCampaignDrafts(
   if (weightChanged) {
     state = { ...state, weights: weights.weights, weightNote: weights.note };
   }
-  const segment = signedSegment(state);
+  const segment = input.stageSearch ? segmentById(stagedLeadSegmentId(state)) : signedSegment(state);
   const lines: string[] = [];
   const latestSwitch = state.switches[state.switches.length - 1];
   const choice = latestSwitch ? `Last switch ${latestSwitch.at} from ${latestSwitch.from} to ${latestSwitch.to}. ${latestSwitch.reason}` : "";
@@ -3487,7 +3488,7 @@ export async function readHunterDesk(today = edmontonToday(), now = new Date()) 
   const bookCardsToday = companies.filter((company) => company.filedOn === today || company.scoutBatch === today).length;
   const contactReadyToday = counts.filedToday;
   const newCardsFiled = newCardsFiledOnDay(loggedRuns, today);
-  const campaign = redis ? await readCampaign(redis, today) : freshCampaign(today);
+  const campaign = redis ? await readCampaign(redis, today) : buildDefaultCampaign(today);
   const creditRaw = redis ? await redis.get<string | number>(apolloCreditKey(month)) : 0;
   const apolloCreditsMonth = Number(creditRaw) || 0;
   const dailyKey = apolloCreditKey(today);

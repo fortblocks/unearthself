@@ -54,3 +54,27 @@ export function stageCronSearch(input: {
   if (index == null) return null;
   return stagedSearchInput(id, index, input.page, input.perPage);
 }
+
+const BUILD_DEFAULT_REASON = "First segment, signed with the build.";
+
+/**
+ * The tranche the cron should search.
+ * A purge reset used to store the catalogue default, tech, with no Hunter switch.
+ * That stored reset, and a reset written as ca-bcorp, both run the lead tranche.
+ * Base tech still covers a geography the lead does not.
+ * A segment Hunter chose, including tech, stays that segment.
+ */
+export function stagedLeadSegmentId(state: {
+  segmentId: string;
+  segmentSource?: string;
+  switches?: readonly unknown[];
+  suggestionReason?: string;
+}): string {
+  if (state.segmentId === "ca-bcorp") return "ca-bcorp";
+  const resetDefault =
+    state.segmentId === "tech" &&
+    state.segmentSource !== "hunter" &&
+    (state.switches?.length ?? 0) === 0 &&
+    (state.suggestionReason ?? BUILD_DEFAULT_REASON) === BUILD_DEFAULT_REASON;
+  return resetDefault ? "ca-bcorp" : state.segmentId;
+}
