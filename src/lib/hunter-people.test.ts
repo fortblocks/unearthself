@@ -37,6 +37,9 @@ import {
   steadyRevealCap,
   weekdayRevealCap,
   weekdaysLeftInCycle,
+  bcorpPass2CountsAsBuyer,
+  bcorpPass2TitleTier,
+  chooseBcorpPass2Buyer,
   defaultSegmentMap,
   floorReached,
   headcountCountsAsBuyer,
@@ -314,6 +317,37 @@ test("size weights rank a company and the headcount rule decides who can be the 
   assert.equal(headcountCountsAsBuyer("CEO", null), false);
   assert.equal(headcountCountsAsBuyer("Head of People", null), true);
   assert.equal(titleClass("Assistant to the CEO"), "other");
+  assert.equal(titleClass("Culture Manager"), "other");
+  assert.equal(bcorpPass2TitleTier("Chief People Officer"), "tier1");
+  assert.equal(bcorpPass2TitleTier("Culture Manager"), "tier1");
+  assert.equal(bcorpPass2TitleTier("Events Manager"), "tier1");
+  assert.equal(bcorpPass2TitleTier("Chief Executive Officer"), "tier2");
+  assert.equal(bcorpPass2TitleTier("General Manager"), "tier2");
+  assert.equal(bcorpPass2TitleTier("Assistant to the CEO"), "excluded");
+  assert.equal(bcorpPass2TitleTier("Sales Director"), "excluded");
+  assert.equal(bcorpPass2TitleTier("Marketing Manager"), "excluded");
+  assert.equal(bcorpPass2TitleTier("Software Engineer"), "excluded");
+  assert.equal(bcorpPass2TitleTier("People Coordinator"), "other");
+  assert.equal(bcorpPass2CountsAsBuyer("People Coordinator", 40), false);
+  assert.equal(bcorpPass2CountsAsBuyer("Chief People Officer", null), true);
+  assert.equal(bcorpPass2CountsAsBuyer("Culture Manager", null), true);
+  assert.equal(bcorpPass2CountsAsBuyer("CEO", null), false);
+  assert.equal(bcorpPass2CountsAsBuyer("CEO", 80), true);
+  assert.equal(bcorpPass2CountsAsBuyer("CEO", 400), true);
+  assert.equal(bcorpPass2CountsAsBuyer("CEO", 900), false);
+  assert.equal(bcorpPass2CountsAsBuyer("President, Canada", 900), true);
+  assert.equal(bcorpPass2CountsAsBuyer("General Manager", 150), true);
+  assert.equal(bcorpPass2CountsAsBuyer("General Manager", null), false);
+  assert.equal(bcorpPass2CountsAsBuyer("Software Engineer", 40), false);
+  const ranked = chooseBcorpPass2Buyer(
+    [
+      { id: "ceo", title: "CEO" },
+      { id: "culture", title: "Culture Manager" },
+      { id: "people", title: "Head of People" },
+    ],
+    40,
+  );
+  assert.equal(ranked?.id, "people");
   const chosen = preferPeopleLead([
     { title: "Founder", name: "Pat" },
     { title: "Head of People", name: "Ada" },

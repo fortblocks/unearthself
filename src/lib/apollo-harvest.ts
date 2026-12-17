@@ -12,8 +12,9 @@ import {
   REST_OF_CANADA_LOCATIONS,
 } from "./hunter-campaign.ts";
 import { HUNTER_PEOPLE_EMPLOYEE_RANGES } from "./hunter-config.ts";
+import { SUITE_RENTAL_SUPPRESSION } from "./compliance-gate.ts";
 import { titleFitsBuyerRole, type DncEntry } from "./hunter-phase.ts";
-import { headcountCountsAsBuyer, parseHeadcount, titleClass, type TitleClass } from "./hunter-people.ts";
+import { chooseBcorpPass2Buyer, headcountCountsAsBuyer, parseHeadcount, titleClass, type TitleClass } from "./hunter-people.ts";
 import { bearerConfigured } from "./hunter-read.ts";
 import { edmontonToday, normalizeDomain } from "./lead-score.ts";
 import {
@@ -41,6 +42,8 @@ export const APOLLO_HARVEST_RATE_LIMIT_RETRIES = 3;
 export const APOLLO_HARVEST_RATE_WINDOW_MS = 60_000;
 
 export const HARVEST_STATE_KEY = "unearth:apollo:harvest:v1:state";
+export const HARVEST_PASS2_STATE_KEY = "unearth:apollo:harvest:v1:pass2:state";
+export const APOLLO_HARVEST_PASS2_BUDGET = 1224;
 export const HARVEST_ROWS_KEY = "unearth:apollo:harvest:v1:rows";
 export const HARVEST_ORDER_KEY = "unearth:apollo:harvest:v1:order";
 export const HARVEST_LOCK_KEY = "unearth:apollo:harvest:v1:lock";
@@ -69,6 +72,7 @@ export const HARVEST_CSV_COLUMNS = [
   "campaign",
   "region",
   "headcount",
+  "industry",
   "person",
   "title",
   "email",
@@ -104,6 +108,10 @@ export type HarvestSegmentState = {
   steps: HarvestStep[];
   catalogueId: string | null;
   gap: string;
+  /** Stop this step at this page even when Apollo reports more. */
+  maxPages?: number;
+  /** Pass 2 ca-bcorp uses the widened buyer titles. Other segments do not. */
+  widenedTitles?: boolean;
 };
 
 export type HarvestRollover = {
@@ -127,7 +135,10 @@ export type HarvestRow = {
   campaign: string;
   region: HarvestRegion;
   headcount: string;
+  industry: string;
   person: string;
+  /** Set on Pass 2 rows so a reconcile does not bill Pass 1 rows again. */
+  pass?: number;
   title: string;
   email: string;
   emailStatus: string;
@@ -144,6 +155,7 @@ type PendingOrg = {
   state: string;
   place: string;
   employees: number | null;
+  industry: string;
 };
 
 type PendingPage = {
@@ -163,6 +175,7 @@ type HarvestSkips = {
   noPerson: number;
   outside: number;
   claimed: number;
+  suite?: number;
 };
 
 type HarvestState = {
@@ -182,6 +195,17 @@ type HarvestState = {
   rollovers: HarvestRollover[];
   skips: HarvestSkips;
   calls: HarvestCall[];
+  /** Pass 1 people-search calls, kept so Pass 2 can reopen a ca-bcorp not-buyer claim. */
+  priorCalls?: HarvestCall[];
+  pass?: 1 | 2;
+  /** Pass 1 spend. Pass 2 adds to this and never writes a lower number back. */
+  priorSpent?: number;
+  /** Unfinished energy-ab page, continued after the other Pass 2 tranches. */
+  resumeHeld?: PendingPage | null;
+  /** Next energy-ab page after the first-visit page ceiling. */
+  resumePage?: number;
+  resumeStep?: number;
+  revisited?: boolean;
   done: boolean;
   stopReason: "" | "budget" | "exhausted" | "time" | "error";
   error: string;
@@ -367,8 +391,126 @@ export function defaultHarvestSegments(): HarvestSegmentState[] {
   ];
 }
 
+/**
+ * Pass 2, Compass v2. Budgets sum to 1,224. Leftovers return to energy-ab and never to the US tranche.
+ * Keywords are set on every tranche, including an empty list, so the six default tags are not sent.
+ */
+export function pass2HarvestSegments(): HarvestSegmentState[] {
+  const tech = catalogueIndustries("tech");
+  const band = [...STAFF_BAND];
+  return [
+    {
+      id: "energy-ab",
+      key: "brief:energy-ab",
+      label: "Alberta energy",
+      budget: 550,
+      spent: 0,
+      rolledIn: 0,
+      rolledOut: 0,
+      acceptsRollover: true,
+      share: "canada",
+      industries: ["oil & energy"],
+      keywords: [],
+      employeeRanges: band,
+      estimatedCompanies: null,
+      steps: [step(["Alberta, Canada"], "Alberta")],
+      catalogueId: "energy",
+      gap: "",
+      maxPages: 25,
+    },
+    {
+      id: "tech-roc",
+      key: "brief:tech",
+      label: "Technology, British Columbia and Ontario",
+      budget: 300,
+      spent: 0,
+      rolledIn: 0,
+      rolledOut: 0,
+      acceptsRollover: false,
+      share: "canada",
+      industries: tech,
+      keywords: [],
+      employeeRanges: [...band],
+      estimatedCompanies: null,
+      steps: [step(["British Columbia, Canada"], "rest of Canada"), step(["Ontario, Canada"], "rest of Canada")],
+      catalogueId: "tech",
+      gap: "",
+      maxPages: 12,
+    },
+    {
+      id: "ab-drive",
+      key: "brief:ab-drive",
+      label: "Alberta drive-to",
+      budget: 150,
+      spent: 0,
+      rolledIn: 0,
+      rolledOut: 0,
+      acceptsRollover: false,
+      share: "canada",
+      industries: [],
+      keywords: [],
+      employeeRanges: [...band],
+      estimatedCompanies: null,
+      steps: [step(["Alberta, Canada"], "Alberta")],
+      catalogueId: null,
+      gap: "",
+      maxPages: 8,
+    },
+    {
+      id: "ca-bcorp",
+      key: "brief:ca-bcorp",
+      label: "Canadian B Corps",
+      budget: 50,
+      spent: 0,
+      rolledIn: 0,
+      rolledOut: 0,
+      acceptsRollover: false,
+      share: "canada",
+      industries: [],
+      keywords: [HARVEST_BCORP_KEYWORD],
+      employeeRanges: null,
+      estimatedCompanies: null,
+      steps: [step(["Canada"], "rest of Canada")],
+      catalogueId: null,
+      gap: "",
+      maxPages: 3,
+      widenedTitles: true,
+    },
+    {
+      id: "tech-us",
+      key: "brief:tech",
+      label: "Technology, California and Washington",
+      budget: 174,
+      spent: 0,
+      rolledIn: 0,
+      rolledOut: 0,
+      acceptsRollover: false,
+      share: "us",
+      industries: tech,
+      keywords: [],
+      employeeRanges: [...band],
+      estimatedCompanies: null,
+      steps: [step(["California, United States"], "United States"), step(["Washington, United States"], "United States")],
+      catalogueId: "tech",
+      gap: "This tranche does not take leftover Canadian credits. Its own remainder returns to energy-ab.",
+      maxPages: 8,
+    },
+  ];
+}
+
+export function pass2Plan(priorSpent: number) {
+  const spent = Number.isFinite(priorSpent) && priorSpent > 0 ? Math.floor(priorSpent) : 0;
+  const room = Math.max(0, APOLLO_HARVEST_HARD_CAP - spent);
+  return { budget: Math.min(APOLLO_HARVEST_PASS2_BUDGET, room), priorSpent: spent, segments: pass2HarvestSegments() };
+}
+
 export function segmentCreditsLeft(segment: Pick<HarvestSegmentState, "budget" | "rolledIn" | "spent" | "rolledOut">) {
   return segment.budget + segment.rolledIn - segment.spent - segment.rolledOut;
+}
+
+/** Ledger display. A later charge against a tranche that already rolled its remainder does not show a negative left. */
+export function segmentLedgerLeft(segment: Pick<HarvestSegmentState, "budget" | "rolledIn" | "spent" | "rolledOut">) {
+  return Math.max(0, segmentCreditsLeft(segment));
 }
 
 /**
@@ -399,9 +541,46 @@ export function rollSegmentRemainder(segments: HarvestSegmentState[], index: num
   return events;
 }
 
-export function harvestPageIsLast(input: { page: number; perPage: number; orgCount: number; totalPages: number }) {
-  if (input.orgCount < input.perPage) return true;
+/**
+ * Pass 2 remainder goes back to energy-ab. A Canadian remainder is not applied to the US tranche.
+ * energy-ab's own unused credits stay unspent. Rollover does not add credits above the hard cap.
+ */
+export function rollPass2Remainder(segments: HarvestSegmentState[], index: number): HarvestRollover[] {
+  const from = segments[index];
+  if (!from) return [];
+  const left = segmentCreditsLeft(from);
+  if (left <= 0) return [];
+  const sink = segments.find((item) => item.id === "energy-ab" && item.acceptsRollover);
+  const events: HarvestRollover[] = [];
+  const us = segments.find((item) => item.share === "us" && item.id !== from.id);
+  if (us && from.share !== "us") events.push({ from: from.id, to: us.id, credits: left, applied: false, reason: "us-share" });
+  if (!sink || sink.id === from.id) {
+    from.rolledOut += left;
+    events.push({ from: from.id, to: "", credits: left, applied: false, reason: "unspent" });
+    return events;
+  }
+  sink.rolledIn += left;
+  from.rolledOut += left;
+  events.push({ from: from.id, to: sink.id, credits: left, applied: true, reason: "next-segment" });
+  return events;
+}
+
+export function harvestPageIsLast(input: {
+  page: number;
+  perPage: number;
+  /** Apollo's organization array length before drops and domain merges. orgCount is the same number. */
+  rawRows?: number;
+  orgCount?: number;
+  totalPages: number;
+  totalEntries?: number | null;
+  maxPages?: number | null;
+}) {
+  const rawRows = input.rawRows ?? input.orgCount ?? 0;
+  const perPage = input.perPage > 0 ? input.perPage : 1;
+  if (input.maxPages != null && input.maxPages > 0 && input.page >= input.maxPages) return true;
+  if (rawRows < perPage) return true;
   if (input.totalPages > 1 && input.page >= input.totalPages) return true;
+  if (rawRows >= perPage && input.totalEntries != null && input.totalEntries > input.page * perPage) return false;
   return false;
 }
 
@@ -438,11 +617,12 @@ export function harvestRegion(input: { state?: string; country?: string; place?:
   return fallback;
 }
 
-export function chooseHarvestBuyer(people: readonly DomainPerson[]): DomainPerson | null {
+export function chooseHarvestBuyer(people: readonly DomainPerson[], orgEmployees?: number | null): DomainPerson | null {
   const titled = people.filter((person) => person.id.trim() && titleFitsBuyerRole(person.title));
   const ordered = [...titled].sort((a, b) => TITLE_RANK[titleClass(a.title)] - TITLE_RANK[titleClass(b.title)] || a.title.localeCompare(b.title));
   for (const person of ordered) {
-    if (headcountCountsAsBuyer(person.title, parseHeadcount(person.headcount))) return person;
+    const employees = parseHeadcount(person.headcount) ?? orgEmployees ?? null;
+    if (headcountCountsAsBuyer(person.title, employees)) return person;
   }
   return null;
 }
@@ -558,6 +738,7 @@ export function renderHarvestCsv(rows: readonly HarvestRow[]) {
       row.campaign,
       row.region,
       row.headcount,
+      row.industry ?? "",
       row.person,
       row.title,
       row.email,
@@ -578,7 +759,7 @@ function csvCell(value: string | number) {
 }
 
 function blankSkips(): HarvestSkips {
-  return { sent: 0, dnc: 0, duplicate: 0, notBuyer: 0, noPerson: 0, outside: 0, claimed: 0 };
+  return { sent: 0, dnc: 0, duplicate: 0, notBuyer: 0, noPerson: 0, outside: 0, claimed: 0, suite: 0 };
 }
 
 function cloneSegment(segment: HarvestSegmentState, budget = segment.budget): HarvestSegmentState {
@@ -676,11 +857,11 @@ function readState(raw: unknown): HarvestState | null {
   return state;
 }
 
-function storedRecord(raw: unknown): { kind: "claim" } | { kind: "row"; row: HarvestRow } | null {
+function storedRecord(raw: unknown): { kind: "claim"; reason?: string } | { kind: "row"; row: HarvestRow } | null {
   const value = typeof raw === "string" ? safeParse(raw) : raw;
   if (!value || typeof value !== "object") return null;
-  const record = value as { kind?: unknown; row?: HarvestRow };
-  if (record.kind === "claim") return { kind: "claim" };
+  const record = value as { kind?: unknown; reason?: unknown; row?: HarvestRow };
+  if (record.kind === "claim") return { kind: "claim", reason: typeof record.reason === "string" ? record.reason : undefined };
   if (record.kind === "row" && record.row && typeof record.row.domain === "string") return { kind: "row", row: record.row };
   return null;
 }
@@ -730,7 +911,7 @@ async function loadRows(redis: HarvestRedis): Promise<HarvestRow[]> {
   const domains: string[] = [];
   for (const item of order) {
     const domain = typeof item === "string" ? item : "";
-    if (domain && storedRecord(hash[domain])?.kind === "row") domains.push(domain);
+    if (domain && !domains.includes(domain) && storedRecord(hash[domain])?.kind === "row") domains.push(domain);
   }
   for (const domain of Object.keys(hash)) {
     if (!domains.includes(domain) && storedRecord(hash[domain])?.kind === "row") domains.push(domain);
@@ -741,13 +922,14 @@ async function loadRows(redis: HarvestRedis): Promise<HarvestRow[]> {
   });
 }
 
-async function saveState(redis: HarvestRedis, state: HarvestState, now: number) {
+async function saveState(redis: HarvestRedis, state: HarvestState, now: number, key = HARVEST_STATE_KEY) {
   state.updatedAt = new Date(now).toISOString();
-  await redis.set(HARVEST_STATE_KEY, JSON.stringify(state));
+  await redis.set(key, JSON.stringify(state));
 }
 
 function reconcile(state: HarvestState, rows: readonly HarvestRow[]) {
-  const rowCredits = rows.reduce((sum, row) => sum + (Number.isFinite(row.creditsSpent) ? row.creditsSpent : 0), 0);
+  const owned = rows.filter((row) => (state.pass === 2 ? row.pass === 2 : row.pass == null || row.pass === 1));
+  const rowCredits = owned.reduce((sum, row) => sum + (Number.isFinite(row.creditsSpent) ? row.creditsSpent : 0), 0);
   const gap = rowCredits - state.revealCredits;
   if (gap <= 0) return;
   state.revealCredits += gap;
@@ -757,15 +939,20 @@ function reconcile(state: HarvestState, rows: readonly HarvestRow[]) {
 }
 
 function publicState(state: HarvestState, rows: number, missingSentIds: readonly string[]) {
+  const spent = state.pass === 2 ? (state.priorSpent ?? 0) + state.spent : state.spent;
+  const remaining = state.pass === 2 ? Math.max(0, state.hardCap - spent) : Math.max(0, state.budget - state.spent);
   return {
     ok: state.stopReason !== "error",
     done: state.done,
     stopReason: state.stopReason,
     error: state.error,
+    pass: state.pass ?? 1,
     hardCap: state.hardCap,
     budget: state.budget,
-    spent: state.spent,
-    remaining: Math.max(0, state.budget - state.spent),
+    spent,
+    passSpent: state.spent,
+    priorSpent: state.priorSpent ?? 0,
+    remaining,
     orgCredits: state.orgCredits,
     revealCredits: state.revealCredits,
     peopleSearches: state.peopleSearches,
@@ -784,7 +971,7 @@ function publicState(state: HarvestState, rows: number, missingSentIds: readonly
       spent: segment.spent,
       rolledIn: segment.rolledIn,
       rolledOut: segment.rolledOut,
-      left: segmentCreditsLeft(segment),
+      left: segmentLedgerLeft(segment),
       share: segment.share,
       acceptsRollover: segment.acceptsRollover,
     })),
@@ -793,11 +980,30 @@ function publicState(state: HarvestState, rows: number, missingSentIds: readonly
 }
 
 function finishSegment(state: HarvestState) {
-  const events = rollSegmentRemainder(state.segments, state.segmentIndex);
+  const events = state.pass === 2 ? rollPass2Remainder(state.segments, state.segmentIndex) : rollSegmentRemainder(state.segments, state.segmentIndex);
   if (events.length) {
     state.rollovers.push(...events);
     for (const event of events) {
       console.info(JSON.stringify({ harvest: "rollover", from: event.from, to: event.to, credits: event.credits, applied: event.applied, reason: event.reason }));
+    }
+  }
+  if (state.pass === 2 && !state.revisited && state.segmentIndex + 1 >= state.segments.length && (state.resumeHeld || state.resumePage)) {
+    const sink = state.segments.findIndex((item) => item.id === "energy-ab");
+    if (sink >= 0 && segmentCreditsLeft(state.segments[sink]!) >= 1) {
+      state.revisited = true;
+      state.segmentIndex = sink;
+      if (state.resumeHeld) {
+        state.stepIndex = state.resumeHeld.stepIndex;
+        state.page = state.resumeHeld.page;
+        state.pending = state.resumeHeld;
+        state.resumeHeld = null;
+      } else {
+        state.stepIndex = state.resumeStep ?? 0;
+        state.page = state.resumePage ?? 1;
+        state.pending = null;
+        state.resumePage = undefined;
+      }
+      return;
     }
   }
   state.segmentIndex += 1;
@@ -824,6 +1030,8 @@ export async function runHarvestChunk(input: {
   missingSentIds?: readonly string[];
   /** Re-reveal domains already listed on these tranches. Does not move the walk or the rollover ledger. */
   replay?: readonly string[];
+  /** Pass 2 keeps Pass 1 rows and its spend, and writes a separate ledger. */
+  pass?: 2;
 }): Promise<ReturnType<typeof publicState> & { replayLeft?: number }> {
   const now = input.now ?? Date.now;
   const started = now();
@@ -831,7 +1039,25 @@ export async function runHarvestChunk(input: {
   const sleep = input.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const sent = new Set((input.blocked?.sent ?? []).map((domain) => normalizeDomain(domain)).filter(Boolean));
   const dnc = new Set((input.blocked?.dnc ?? []).map((domain) => normalizeDomain(domain)).filter(Boolean));
-  const stored = readState(await input.redis.get(HARVEST_STATE_KEY));
+  const suite = new Set<string>();
+  const stateKey = input.pass === 2 ? HARVEST_PASS2_STATE_KEY : HARVEST_STATE_KEY;
+  let stored = readState(await input.redis.get(stateKey));
+  if (input.pass === 2 && !stored) {
+    const pass1 = readState(await input.redis.get(HARVEST_STATE_KEY));
+    if (!pass1 || !input.plan) throw new Error("harvest pass 1 missing");
+    stored = emptyState(input.plan, input.today);
+    stored.pass = 2;
+    stored.priorSpent = pass1.spent;
+    stored.priorCalls = pass1.calls;
+    stored.budget = input.plan.budget;
+    stored.hardCap = APOLLO_HARVEST_HARD_CAP;
+  }
+  if (input.pass === 2) {
+    for (const entry of SUITE_RENTAL_SUPPRESSION) {
+      const domain = normalizeDomain(entry.domain);
+      if (domain) suite.add(domain);
+    }
+  }
   const state = stored ?? (input.plan ? emptyState(input.plan, input.today) : null);
   if (!state) throw new Error("harvest plan missing");
   const rows = await loadRows(input.redis);
@@ -846,14 +1072,37 @@ export async function runHarvestChunk(input: {
 
   let paid = 0;
   const paused = () => now() >= deadline || (input.maxPaidCalls != null && paid >= input.maxPaidCalls);
-  const runLeft = () => state.budget - state.spent;
+  const runLeft = () => {
+    const room = state.pass === 2 ? state.hardCap - (state.priorSpent ?? 0) - state.spent : state.budget - state.spent;
+    return Math.min(state.budget - state.spent, room);
+  };
+  const persist = () => saveState(input.redis, state, now(), stateKey);
+  const clawBack = (segment: HarvestSegmentState) => {
+    const over = -segmentCreditsLeft(segment);
+    if (over <= 0 || segment.rolledOut <= 0) return;
+    const take = Math.min(segment.rolledOut, over);
+    segment.rolledOut -= take;
+    let left = take;
+    for (let index = state.rollovers.length - 1; index >= 0 && left > 0; index -= 1) {
+      const event = state.rollovers[index];
+      if (!event || event.from !== segment.id || !event.applied || event.credits <= 0) continue;
+      const used = Math.min(event.credits, left);
+      event.credits -= used;
+      const recipient = state.segments.find((item) => item.id === event.to);
+      if (recipient) recipient.rolledIn = Math.max(0, recipient.rolledIn - used);
+      left -= used;
+    }
+  };
 
   const noteCall = (call: HarvestCall) => {
     state.calls.push(call);
     if (call.credits > 0) {
       state.spent += call.credits;
       const segment = state.segments.find((item) => item.id === call.segmentId) ?? state.segments[state.segmentIndex];
-      if (segment) segment.spent += call.credits;
+      if (segment) {
+        segment.spent += call.credits;
+        clawBack(segment);
+      }
       if (call.kind === "org-search") state.orgCredits += call.credits;
       if (call.kind === "reveal") state.revealCredits += call.credits;
     }
@@ -934,8 +1183,47 @@ export async function runHarvestChunk(input: {
       stateName: pendingOrg?.state ?? "",
       place: pendingOrg?.place ?? "",
       employees: pendingOrg?.employees ?? null,
+      industry: pendingOrg?.industry ?? "",
     };
   };
+  const pickBuyer = (segment: HarvestSegmentState, people: DomainPerson[], employees: number | null) =>
+    state.pass === 2 && segment.widenedTitles ? chooseBcorpPass2Buyer(people, employees) : chooseHarvestBuyer(people, employees);
+  const claimReason = (peopleCount: number) => (peopleCount ? "notBuyer" : "noPerson");
+  const reopenClaim = (segment: HarvestSegmentState, domain: string, reason?: string) => {
+    if (state.pass !== 2 || !segment.widenedTitles) return false;
+    if (reason === "noPerson" || reason === "reveal") return false;
+    if (reason === "notBuyer") return true;
+    if (reason) return false;
+    const calls = [...(state.priorCalls ?? []), ...state.calls];
+    const searched = calls.some((call) => call.kind === "people-search" && call.domain === domain && call.segmentId === "ca-bcorp");
+    const revealed = calls.some((call) => (call.kind === "reveal" || call.kind === "reveal-failed") && call.domain === domain);
+    return searched && !revealed;
+  };
+  const rowFor = (
+    segment: HarvestSegmentState,
+    domain: string,
+    company: string,
+    facts: { stateName?: string; state?: string; country: string; place: string; employees: number | null; industry: string },
+    person: { name?: string; title?: string; email?: string; emailStatus?: string; id?: string; organizationCountry?: string } | null,
+    buyer: { name: string; title: string; id: string },
+    credits: number,
+    fallback: HarvestRegion,
+  ): HarvestRow => ({
+    company,
+    domain,
+    campaign: segment.key,
+    region: harvestRegion({ state: facts.stateName ?? facts.state, country: facts.country || person?.organizationCountry, place: facts.place }, fallback),
+    headcount: facts.employees == null ? "" : String(facts.employees),
+    industry: facts.industry,
+    person: person?.name || buyer.name,
+    title: person?.title || buyer.title,
+    email: person?.email ?? "",
+    emailStatus: person ? normalizeEmailStatus(person.emailStatus ?? "") : "empty",
+    revealDate: input.today,
+    apolloId: person?.id || buyer.id,
+    creditsSpent: credits,
+    pass: state.pass === 2 ? 2 : undefined,
+  });
 
   const revealLoggedDomain = async (segment: HarvestSegmentState, domain: string): Promise<"ok" | "stop"> => {
     if (paused()) {
@@ -952,7 +1240,7 @@ export async function runHarvestChunk(input: {
       state.skips.duplicate += 1;
       return "ok";
     }
-    if (existing?.kind === "claim") {
+    if (existing?.kind === "claim" && !reopenClaim(segment, domain, existing.reason)) {
       state.skips.claimed += 1;
       return "ok";
     }
@@ -979,17 +1267,18 @@ export async function runHarvestChunk(input: {
       return "stop";
     }
     noteCall({ kind: "people-search", credits: people.credits, segmentId: segment.id, domain });
-    const buyer = chooseHarvestBuyer(people.people);
+    const buyer = pickBuyer(segment, people.people, facts.employees);
     if (!buyer) {
-      state.skips[people.people.length ? "notBuyer" : "noPerson"] += 1;
-      if (!(await saveRecord(domain, JSON.stringify({ kind: "claim" })))) return "stop";
+      const reason = claimReason(people.people.length);
+      state.skips[reason === "notBuyer" ? "notBuyer" : "noPerson"] += 1;
+      if (!(await saveRecord(domain, JSON.stringify({ kind: "claim", reason })))) return "stop";
       return "ok";
     }
     if (paused()) {
       state.stopReason = "time";
       return "stop";
     }
-    if (!(await saveRecord(domain, JSON.stringify({ kind: "claim" })))) return "stop";
+    if (!(await saveRecord(domain, JSON.stringify({ kind: "claim", reason: "reveal" })))) return "stop";
     const revealed = await revealApolloPerson({
       personId: buyer.id,
       apiKey: input.apiKey,
@@ -1000,26 +1289,17 @@ export async function runHarvestChunk(input: {
     });
     paid += 1;
     if ("failure" in revealed) {
+      if (apolloFailureCode(revealed.failure) === "http-429") {
+        stopLimited("http-429");
+        return "stop";
+      }
       noteCall({ kind: "reveal-failed", credits: 0, segmentId: segment.id, domain });
       console.info(JSON.stringify({ harvest: "reveal-failed", code: apolloFailureCode(revealed.failure), segmentId: segment.id }));
       return "ok";
     }
     const person = revealed.person;
     const fallback = segment.steps[0]?.region ?? "rest of Canada";
-    const row: HarvestRow = {
-      company: facts.name,
-      domain,
-      campaign: segment.key,
-      region: harvestRegion({ state: facts.stateName, country: facts.country || person?.organizationCountry, place: facts.place }, fallback),
-      headcount: facts.employees == null ? "" : String(facts.employees),
-      person: person?.name || buyer.name,
-      title: person?.title || buyer.title,
-      email: person?.email ?? "",
-      emailStatus: person ? normalizeEmailStatus(person.emailStatus) : "empty",
-      revealDate: input.today,
-      apolloId: person?.id || buyer.id,
-      creditsSpent: revealed.credits,
-    };
+    const row = rowFor(segment, domain, facts.name, facts, person, buyer, revealed.credits, fallback);
     noteCall({ kind: "reveal", credits: revealed.credits, segmentId: segment.id, domain });
     if (!(await saveRecord(domain, JSON.stringify({ kind: "row", row })))) return "stop";
     if (input.redis.rpush) await input.redis.rpush(HARVEST_ORDER_KEY, domain);
@@ -1116,6 +1396,18 @@ export async function runHarvestChunk(input: {
       }
       paid += 1;
       noteCall({ kind: "org-search", credits: searched.credits, segmentId: segment.id, domain: "" });
+      const rawRows = searched.rawRows ?? searched.organizations.length;
+      console.info(JSON.stringify({
+        harvest: "org-search-page",
+        segment: segment.id,
+        step: state.stepIndex,
+        page: state.page,
+        rawRows,
+        keptRows: searched.organizations.length,
+        total_entries: searched.totalEntries,
+        total_pages: searched.totalPages,
+        dropReasons: searched.dropReasons ?? null,
+      }));
       const orgs: PendingOrg[] = [];
       for (const org of searched.organizations) {
         const domain = normalizeDomain(org.domain);
@@ -1128,17 +1420,25 @@ export async function runHarvestChunk(input: {
           state: org.state,
           place: org.place,
           employees: org.employees,
+          industry: org.industry,
         });
       }
       state.pending = {
         segmentIndex: state.segmentIndex,
         stepIndex: state.stepIndex,
         page: state.page,
-        lastPage: harvestPageIsLast({ page: state.page, perPage: state.perPage, orgCount: searched.organizations.length, totalPages: searched.totalPages }),
+        lastPage: harvestPageIsLast({
+          page: state.page,
+          perPage: state.perPage,
+          rawRows,
+          totalPages: searched.totalPages,
+          totalEntries: searched.totalEntries,
+          maxPages: state.revisited ? null : segment.maxPages,
+        }),
         cursor: 0,
         orgs,
       };
-      await saveState(input.redis, state, now());
+      await persist();
       if (paused()) {
         state.stopReason = "time";
         break;
@@ -1159,6 +1459,14 @@ export async function runHarvestChunk(input: {
         break;
       }
       if (segmentCreditsLeft(pageSegment) < 1) {
+        if (state.pass === 2 && pageSegment.id === "energy-ab" && !state.revisited) {
+          state.resumeHeld = pending;
+          state.pending = null;
+          state.segmentIndex += 1;
+          state.stepIndex = 0;
+          state.page = 1;
+          break;
+        }
         pending.cursor = pending.orgs.length;
         pending.lastPage = true;
         pending.stepIndex = pageSegment.steps.length;
@@ -1170,8 +1478,9 @@ export async function runHarvestChunk(input: {
       const existing = storedRecord(held ?? null);
       if (sent.has(org.domain)) state.skips.sent += 1;
       else if (dnc.has(org.domain)) state.skips.dnc += 1;
+      else if (suite.has(org.domain)) state.skips.suite = (state.skips.suite ?? 0) + 1;
       else if (existing?.kind === "row") state.skips.duplicate += 1;
-      else if (existing?.kind === "claim") state.skips.claimed += 1;
+      else if (existing?.kind === "claim" && !reopenClaim(pageSegment, org.domain, existing.reason)) state.skips.claimed += 1;
       else if (harvestOutsideIcp(org.country)) state.skips.outside += 1;
       else {
         const people = await runSearch((fetchImpl) =>
@@ -1196,15 +1505,16 @@ export async function runHarvestChunk(input: {
           break;
         }
         noteCall({ kind: "people-search", credits: people.credits, segmentId: pageSegment.id, domain: org.domain });
-        const buyer = chooseHarvestBuyer(people.people);
+        const buyer = pickBuyer(pageSegment, people.people, org.employees);
         if (!buyer) {
-          state.skips[people.people.length ? "notBuyer" : "noPerson"] += 1;
-          if (!(await saveRecord(org.domain, JSON.stringify({ kind: "claim" })))) break;
+          const reason = claimReason(people.people.length);
+          state.skips[reason === "notBuyer" ? "notBuyer" : "noPerson"] += 1;
+          if (!(await saveRecord(org.domain, JSON.stringify({ kind: "claim", reason })))) break;
         } else if (paused()) {
           state.stopReason = "time";
           break;
         } else {
-          if (!(await saveRecord(org.domain, JSON.stringify({ kind: "claim" })))) break;
+          if (!(await saveRecord(org.domain, JSON.stringify({ kind: "claim", reason: "reveal" })))) break;
           const revealed = await revealApolloPerson({
             personId: buyer.id,
             apiKey: input.apiKey,
@@ -1215,37 +1525,59 @@ export async function runHarvestChunk(input: {
           });
           paid += 1;
           if ("failure" in revealed) {
+            if (apolloFailureCode(revealed.failure) === "http-429") {
+              stopLimited("http-429");
+              break;
+            }
             noteCall({ kind: "reveal-failed", credits: 0, segmentId: pageSegment.id, domain: org.domain });
             console.info(JSON.stringify({ harvest: "reveal-failed", code: apolloFailureCode(revealed.failure), segmentId: pageSegment.id }));
           } else {
             const person = revealed.person;
-            const row: HarvestRow = {
-              company: org.name,
-              domain: org.domain,
-              campaign: pageSegment.key,
-              region: harvestRegion({ state: org.state, country: org.country || person?.organizationCountry, place: org.place }, fallback),
-              headcount: org.employees == null ? "" : String(org.employees),
-              person: person?.name || buyer.name,
-              title: person?.title || buyer.title,
-              email: person?.email ?? "",
-              emailStatus: person ? normalizeEmailStatus(person.emailStatus) : "empty",
-              revealDate: input.today,
-              apolloId: person?.id || buyer.id,
-              creditsSpent: revealed.credits,
-            };
+            const row = rowFor(
+              pageSegment,
+              org.domain,
+              org.name,
+              { state: org.state, country: org.country, place: org.place, employees: org.employees, industry: org.industry },
+              person,
+              buyer,
+              revealed.credits,
+              fallback,
+            );
             noteCall({ kind: "reveal", credits: revealed.credits, segmentId: pageSegment.id, domain: org.domain });
             if (!(await saveRecord(org.domain, JSON.stringify({ kind: "row", row })))) break;
             if (input.redis.rpush) await input.redis.rpush(HARVEST_ORDER_KEY, org.domain);
           }
         }
       }
+      if (!state.pending) break;
       pending.cursor += 1;
-      await saveState(input.redis, state, now());
+      await persist();
       if (state.done) break;
+    }
+    if (!state.pending) {
+      await persist();
+      continue;
     }
     if (state.stopReason === "error" || state.stopReason === "time" || state.done) break;
     if (pending.cursor < pending.orgs.length) break;
     if (pending.lastPage) {
+      const pausedForCeiling =
+        state.pass === 2 &&
+        pageSegment.id === "energy-ab" &&
+        !state.revisited &&
+        pageSegment.maxPages != null &&
+        pending.page >= pageSegment.maxPages &&
+        segmentCreditsLeft(pageSegment) >= 1;
+      if (pausedForCeiling) {
+        state.resumePage = pending.page + 1;
+        state.resumeStep = pending.stepIndex;
+        state.pending = null;
+        state.segmentIndex += 1;
+        state.stepIndex = 0;
+        state.page = 1;
+        await persist();
+        continue;
+      }
       const stepCount = pageSegment.steps.length;
       state.pending = null;
       if (pending.stepIndex + 1 < stepCount) {
@@ -1257,7 +1589,7 @@ export async function runHarvestChunk(input: {
       state.stepIndex = pending.stepIndex;
       state.pending = null;
     }
-    await saveState(input.redis, state, now());
+    await persist();
   }
 
   if (input.replay && state.segmentIndex >= state.segments.length && state.stopReason !== "error" && state.stopReason !== "time" && state.spent < state.budget) {
@@ -1265,7 +1597,8 @@ export async function runHarvestChunk(input: {
     state.stopReason = state.spent >= state.budget ? "budget" : "exhausted";
   }
   if (state.spent >= state.budget && !state.done && state.stopReason !== "error") stopBudget();
-  await saveState(input.redis, state, now());
+  if (state.pass === 2 && (state.priorSpent ?? 0) + state.spent >= state.hardCap && !state.done && state.stopReason !== "error") stopBudget();
+  await persist();
   const written = await loadRows(input.redis);
   console.info(JSON.stringify({ harvest: "chunk", done: state.done, stopReason: state.stopReason, spent: state.spent, budget: state.budget, rows: written.length }));
   const published = publicState(state, written.length, input.missingSentIds ?? []);
@@ -1325,7 +1658,10 @@ export async function handleApolloHarvest(request: Request, deps: HarvestDeps = 
   }
   const replay = parseHarvestReplay(body.replay);
   if (replay && "error" in replay) return json({ error: "invalid", field: "replay" }, 400);
+  if (body.pass != null && body.pass !== 1 && body.pass !== 2) return json({ error: "invalid", field: "pass" }, 400);
+  if (body.pass === 2 && replay) return json({ error: "invalid", field: "replay" }, 400);
   const dryRun = url.searchParams.get("dryRun") === "1" || url.searchParams.get("dryRun") === "true" || body.dryRun === true;
+  if (body.pass === 2 && dryRun) return json(estimateHarvest(pass2HarvestSegments(), APOLLO_HARVEST_PASS2_BUDGET), 200);
   const budgetRaw = body.budget ?? (url.searchParams.has("budget") ? url.searchParams.get("budget") : undefined);
   const planInput: { budget?: unknown; segments?: unknown; envBudget?: string | null } = { budget: budgetRaw, segments: body.segments };
   if (deps.envBudget !== undefined) planInput.envBudget = deps.envBudget;
@@ -1363,17 +1699,27 @@ export async function handleApolloHarvest(request: Request, deps: HarvestDeps = 
   if (!locked) return json({ error: "busy", retryable: true }, 409);
   try {
     const blocked = await (deps.loadBlocked ?? defaultBlocked)(redis);
+    let chunkPlan = plan;
+    let chunkPass: 2 | undefined;
+    if (body.pass === 2) {
+      const pass1 = readState(await redis.get(HARVEST_STATE_KEY));
+      if (!pass1) return json({ error: "pass1-missing" }, 409);
+      const next = pass2Plan(pass1.spent);
+      chunkPlan = { budget: next.budget, segments: next.segments };
+      chunkPass = 2;
+    }
     const result = await runHarvestChunk({
       redis,
       fetchImpl: deps.fetchImpl ?? fetch,
       apiKey: key,
-      plan,
+      plan: chunkPlan ?? undefined,
       blocked,
       today,
       now: deps.now ? () => deps.now!.getTime() : undefined,
       sleep: deps.sleep,
       missingSentIds: blocked.missingSentIds,
       replay,
+      pass: chunkPass,
     });
     if (result.error === "replay") return json({ error: "invalid", field: "replay" }, 400);
     if (result.stopReason === "error" && result.error === "http-429") return json({ ...result, retryable: true }, 429);

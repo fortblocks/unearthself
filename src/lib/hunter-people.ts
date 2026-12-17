@@ -356,6 +356,146 @@ export function headcountCountsAsBuyer(title: string, employees: number | null) 
   return TEAM_LEAD.has(kind);
 }
 
+export type BcorpTitleTier = "tier1" | "tier2" | "excluded" | "other";
+
+const BCORP_TIER1 = [
+  "chief people officer",
+  "chief human resources officer",
+  "vp people and culture",
+  "vp of people and culture",
+  "vice president of people and culture",
+  "vice president people and culture",
+  "vp people",
+  "vp of people",
+  "vice president of people",
+  "vice president people",
+  "vp human resources",
+  "vp of human resources",
+  "vice president of human resources",
+  "vp hr",
+  "vp of hr",
+  "vice president of hr",
+  "vp talent",
+  "vp of talent",
+  "vice president of talent",
+  "vp workplace",
+  "vp of workplace",
+  "vice president of workplace",
+  "head of people and culture",
+  "head of people",
+  "head of hr",
+  "head of culture",
+  "head of talent",
+  "head of workplace",
+  "head of learning and development",
+  "head of l and d",
+  "head of organizational development",
+  "director of people and culture",
+  "director of people",
+  "director of human resources",
+  "director of culture",
+  "director of talent",
+  "director of learning and development",
+  "director of workplace",
+  "director of events",
+  "director of employee experience",
+  "people and culture director",
+  "hr director",
+  "human resources director",
+  "people and culture manager",
+  "people manager",
+  "hr manager",
+  "human resources manager",
+  "culture manager",
+  "workplace manager",
+  "employee experience manager",
+  "people operations manager",
+  "events manager",
+  "learning and development manager",
+];
+
+const BCORP_TIER2 = [
+  "co founder",
+  "founder",
+  "chief executive officer",
+  "chief operating officer",
+  "chief of staff",
+  "managing partner",
+  "managing director",
+  "executive director",
+  "vp of operations",
+  "vp operations",
+  "vice president of operations",
+  "head of operations",
+  "director of operations",
+  "general manager",
+  "president",
+  "principal",
+  "owner",
+];
+
+function titleHas(hay: string, phrase: string) {
+  if (phrase === "chro" || phrase === "ceo" || phrase === "coo") return new RegExp(`\\b${phrase}\\b`).test(hay);
+  return hay === phrase || hay.includes(phrase);
+}
+
+/**
+ * Pass 2 Canadian B Corp titles only. Hunter's daily titleClass and headcountCountsAsBuyer stay as they are.
+ * Tier 1 is people, HR, culture, learning, workplace, and events. Tier 2 is the senior team.
+ */
+export function bcorpPass2TitleTier(title: string): BcorpTitleTier {
+  const hay = normTitle(title);
+  if (!hay) return "other";
+  if (/\b(assistant|ea)\b/.test(hay) && (/\bceo\b/.test(hay) || hay.includes("chief executive"))) return "excluded";
+  if (/\b(sales|marketing|engineering|engineer|finance|financial|legal|counsel|support)\b/.test(hay)) return "excluded";
+  if (/\bproduct owner\b/.test(hay)) return "other";
+  if (hay === "chro" || /\bchro\b/.test(hay) || BCORP_TIER1.some((phrase) => titleHas(hay, phrase))) return "tier1";
+  if (/\bceo\b/.test(hay) || /\bcoo\b/.test(hay) || BCORP_TIER2.some((phrase) => titleHas(hay, phrase))) return "tier2";
+  return "other";
+}
+
+function bcorpRegionalCanadaLead(title: string) {
+  return /\b(canada|canadian|alberta|british columbia|ontario|quebec|calgary|vancouver|toronto)\b/.test(normTitle(title));
+}
+
+/** Lower is a better buyer. Tier 1 stays ahead of Tier 2, in the approved list order. */
+function bcorpTitleRank(title: string) {
+  const hay = normTitle(title);
+  const tier = bcorpPass2TitleTier(title);
+  if (tier === "tier1") {
+    if (/\bchro\b/.test(hay)) return 0;
+    const index = BCORP_TIER1.findIndex((phrase) => titleHas(hay, phrase));
+    return index < 0 ? BCORP_TIER1.length : index;
+  }
+  if (tier === "tier2") {
+    if (/\bceo\b/.test(hay)) return 1_000;
+    if (/\bcoo\b/.test(hay)) return 1_001;
+    const index = BCORP_TIER2.findIndex((phrase) => titleHas(hay, phrase));
+    return 1_100 + (index < 0 ? BCORP_TIER2.length : index);
+  }
+  return 3_000;
+}
+
+/**
+ * Tier 1 counts at every headcount, including a blank one.
+ * Tier 2 counts at 500 or fewer, and above 500 only for a Canadian division lead.
+ * A blank headcount does not unlock Tier 2.
+ */
+export function bcorpPass2CountsAsBuyer(title: string, employees: number | null) {
+  const tier = bcorpPass2TitleTier(title);
+  if (tier === "tier1") return true;
+  if (tier !== "tier2") return false;
+  if (employees == null) return false;
+  if (employees <= 500) return true;
+  return bcorpRegionalCanadaLead(title);
+}
+
+export function chooseBcorpPass2Buyer<T extends { id: string; title: string }>(people: readonly T[], employees: number | null): T | null {
+  const accepted = people.filter((person) => person.id.trim() && bcorpPass2CountsAsBuyer(person.title, employees));
+  accepted.sort((a, b) => bcorpTitleRank(a.title) - bcorpTitleRank(b.title) || a.title.localeCompare(b.title));
+  return accepted[0] ?? null;
+}
+
 /** People lead first when a company has more than one named person. */
 export function preferPeopleLead<T extends { title: string }>(people: readonly T[]): T | null {
   if (people.length === 0) return null;

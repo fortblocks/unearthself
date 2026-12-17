@@ -10,6 +10,8 @@ import {
   APOLLO_HARVEST_RATE_WINDOW_MS,
   APOLLO_HARVEST_SEARCH_GAP_MS,
   HARVEST_CSV_COLUMNS,
+  HARVEST_ORDER_KEY,
+  HARVEST_PASS2_STATE_KEY,
   HARVEST_ROWS_KEY,
   HARVEST_STATE_KEY,
   chooseHarvestBuyer,
@@ -20,9 +22,13 @@ import {
   harvestPageIsLast,
   harvestSearchBody,
   parseHarvestBudget,
+  pass2HarvestSegments,
+  pass2Plan,
   renderHarvestCsv,
   resolveHarvestPlan,
+  rollPass2Remainder,
   rollSegmentRemainder,
+  segmentLedgerLeft,
   runHarvestChunk,
   sentCardDomains,
   type HarvestRedis,
@@ -86,7 +92,7 @@ function memoryRedis(): HarvestRedis & { values: Map<string, unknown> } {
   };
 }
 
-function org(input: { id: string; name: string; domain: string; country?: string; state?: string; employees?: number }) {
+function org(input: { id: string; name: string; domain: string; country?: string; state?: string; employees?: number; industry?: string }) {
   const state = input.state ?? "British Columbia";
   return {
     id: input.id,
@@ -96,10 +102,11 @@ function org(input: { id: string; name: string; domain: string; country?: string
     state,
     organization_state: state,
     estimated_num_employees: input.employees ?? 80,
+    industry: input.industry ?? "",
   };
 }
 
-type Person = { id: string; name: string; title: string; email: string; domain: string; org: string; employees?: number };
+type Person = { id: string; name: string; title: string; email: string; domain: string; org: string; employees?: number | null };
 
 function apolloMock(pages: Record<string, ReturnType<typeof org>[]>, people: Record<string, Person | null>) {
   const calls: string[] = [];
@@ -118,7 +125,7 @@ function apolloMock(pages: Record<string, ReturnType<typeof org>[]>, people: Rec
       const domain = parsed.searchParams.getAll("q_organization_domains_list[]")[0] ?? "";
       const person = people[domain];
       const body = person
-        ? [{ id: person.id, name: person.name, title: person.title, has_email: true, organization: { id: "org", name: person.org, primary_domain: person.domain, estimated_num_employees: person.employees ?? 80 } }]
+        ? [{ id: person.id, name: person.name, title: person.title, has_email: true, organization: { id: "org", name: person.org, primary_domain: person.domain, estimated_num_employees: person.employees === undefined ? 80 : person.employees } }]
         : [];
       return new Response(JSON.stringify({ people: body }), { status: 200, headers: { "content-type": "application/json" } });
     }
@@ -272,6 +279,10 @@ describe("apollo harvest plan", () => {
     assert.equal(harvestPageIsLast({ page: 1, perPage: 100, orgCount: 100, totalPages: 1 }), false);
     assert.equal(harvestPageIsLast({ page: 1, perPage: 100, orgCount: 12, totalPages: 1 }), true);
     assert.equal(harvestPageIsLast({ page: 3, perPage: 100, orgCount: 100, totalPages: 3 }), true);
+    assert.equal(harvestPageIsLast({ page: 1, perPage: 100, rawRows: 100, totalPages: 1, totalEntries: 5242 }), false);
+    assert.equal(harvestPageIsLast({ page: 1, perPage: 100, rawRows: 91, totalPages: 53 }), true);
+    assert.equal(harvestPageIsLast({ page: 2, perPage: 100, rawRows: 40, totalPages: 8 }), true);
+    assert.equal(harvestPageIsLast({ page: 25, perPage: 100, rawRows: 100, totalPages: 53, maxPages: 25 }), true);
   });
 
   test("the buyer is a title the existing check accepts", () => {
@@ -529,7 +540,7 @@ describe("apollo harvest run", () => {
     const lines = text.trim().split("\n");
     assert.equal(lines[0], HARVEST_CSV_COLUMNS.join(","));
     assert.equal(lines.length, 2);
-    assert.match(lines[1] ?? "", /^"Alpha, Inc",a\.example,ca-bcorp,Alberta,80,Ada North,Head of People,ada@a\.example,verified,2026-12-17,person-1,1$/);
+    assert.match(lines[1] ?? "", /^"Alpha, Inc",a\.example,ca-bcorp,Alberta,80,,Ada North,Head of People,ada@a\.example,verified,2026-12-17,person-1,1$/);
   });
 
   test("a three-argument hash write does not store a row", async () => {
@@ -788,6 +799,7 @@ describe("apollo harvest route", () => {
       campaign: "ca-bcorp",
       region: "Alberta",
       headcount: "80",
+      industry: "",
       person: "Ada",
       title: "Head of People",
       email: "ada@a.example",
@@ -1083,6 +1095,557 @@ describe("apollo harvest route", () => {
       loadBlocked: async () => ({ sent: [], dnc: [], missingSentIds: [] }),
     });
     assert.equal(unknown.status, 400);
+  });
+});
+
+async function seedPass1(redis: HarvestRedis, spent = 576, calls: unknown[] = []) {
+  await redis.set(
+    HARVEST_STATE_KEY,
+    JSON.stringify({
+      version: 1,
+      budget: 1800,
+      hardCap: 1800,
+      spent,
+      orgCredits: 12,
+      revealCredits: Math.max(0, spent - 12),
+      peopleSearches: 0,
+      segmentIndex: defaultHarvestSegments().length,
+      stepIndex: 0,
+      page: 1,
+      perPage: 100,
+      pending: null,
+      segments: defaultHarvestSegments(),
+      rollovers: [],
+      skips: { sent: 0, dnc: 0, duplicate: 0, notBuyer: 0, noPerson: 0, outside: 0, claimed: 0 },
+      calls,
+      done: true,
+      stopReason: "budget",
+      error: "",
+      startedOn: "2026-12-16",
+      updatedAt: "",
+    }),
+  );
+}
+
+describe("pass 2 harvest", () => {
+  test("the pass 2 plan keeps 1224 credits and sends widened titles only on ca-bcorp", () => {
+    const plan = pass2Plan(576);
+    assert.equal(plan.budget, 1224);
+    assert.equal(plan.segments.reduce((sum, item) => sum + item.budget, 0), 1224);
+    assert.deepEqual(
+      plan.segments.map((item) => item.id),
+      ["energy-ab", "tech-roc", "ab-drive", "ca-bcorp", "tech-us"],
+    );
+    assert.deepEqual(
+      plan.segments.map((item) => item.budget),
+      [550, 300, 150, 50, 174],
+    );
+    assert.deepEqual(
+      plan.segments.filter((item) => item.widenedTitles).map((item) => item.id),
+      ["ca-bcorp"],
+    );
+    assert.deepEqual(plan.segments.find((item) => item.id === "ca-bcorp")?.keywords, ["b corp"]);
+    assert.equal(plan.segments.find((item) => item.id === "ca-bcorp")?.employeeRanges, null);
+    assert.deepEqual(plan.segments.find((item) => item.id === "energy-ab")?.keywords, []);
+    assert.equal(plan.segments.find((item) => item.id === "tech-us")?.acceptsRollover, false);
+    const canadian = pass2HarvestSegments();
+    canadian[1]!.spent = 1;
+    const rolled = rollPass2Remainder(canadian, 1);
+    assert.equal(canadian[0]?.rolledIn, 299);
+    assert.equal(canadian.find((item) => item.id === "tech-us")?.rolledIn, 0);
+    assert.equal(rolled.some((event) => event.reason === "us-share" && event.applied), false);
+    assert.equal(rolled.some((event) => event.to === "energy-ab" && event.applied && event.credits === 299), true);
+    const united = pass2HarvestSegments();
+    united[4]!.spent = 1;
+    rollPass2Remainder(united, 4);
+    assert.equal(united[0]?.rolledIn, 173);
+    assert.equal(united[4]?.rolledOut, 173);
+    assert.equal(segmentLedgerLeft({ budget: 100, rolledIn: 0, spent: 80, rolledOut: 40 }), 0);
+  });
+
+  test("a full apollo page with dropped rows continues, and the reported last page stops", async () => {
+    const pages: string[] = [];
+    const fetchImpl: ApolloFetch = async (url) => {
+      const parsed = new URL(url);
+      if (url.includes("mixed_companies")) {
+        const page = parsed.searchParams.get("page") ?? "1";
+        pages.push(page);
+        const count = page === "1" ? 100 : 20;
+        const organizations = Array.from({ length: count }, (_, index) => {
+          const id = `${page}-${index}`;
+          if (page === "1" && index >= 87) return { id, name: `Dropped ${id}` };
+          return org({ id, name: `Co ${id}`, domain: `co-${id}.example`, state: "Alberta", country: "Canada" });
+        });
+        return new Response(JSON.stringify({ organizations, pagination: { total_pages: 2, total_entries: 120 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("mixed_people")) return new Response(JSON.stringify({ people: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      throw new Error(parsed.pathname);
+    };
+    const logs: string[] = [];
+    const original = console.info;
+    console.info = (line?: unknown) => {
+      if (typeof line === "string") logs.push(line);
+    };
+    const clock = movingClock();
+    try {
+      await runHarvestChunk({
+        redis: memoryRedis(),
+        fetchImpl,
+        apiKey: "test-key",
+        today: "2026-12-17",
+        now: clock.now,
+        sleep: clock.sleep,
+        plan: { budget: 50, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 50, keywords: [] })] },
+      });
+    } finally {
+      console.info = original;
+    }
+    assert.deepEqual(pages, ["1", "2"]);
+    const pageLogs = logs
+      .map((line) => {
+        try {
+          return JSON.parse(line) as { harvest?: string; rawRows?: number; keptRows?: number; page?: number };
+        } catch {
+          return null;
+        }
+      })
+      .filter((item) => item?.harvest === "org-search-page");
+    assert.equal(pageLogs[0]?.rawRows, 100);
+    assert.equal(pageLogs[0]?.keptRows, 87);
+    assert.equal(pageLogs[1]?.rawRows, 20);
+  });
+
+  test("ten reveals keep spent plus remaining on the cap, and a resume does not reveal them again", async () => {
+    const redis = memoryRedis();
+    await seedPass1(redis, 576);
+    const people: Record<string, Person | null> = {};
+    const companies = Array.from({ length: 12 }, (_, index) => {
+      const domain = `n${index}.example`;
+      people[domain] = { ...buyer(domain, `p${index}`, `Co ${index}`), employees: 80 };
+      return org({ id: `o${index}`, name: `Co ${index}`, domain, state: "Alberta", country: "Canada", employees: 80, industry: "oil & energy" });
+    });
+    const mock = apolloMock({ "Alberta, Canada": companies }, people);
+    const plan = {
+      budget: 40,
+      segments: [
+        segment({
+          id: "energy-ab",
+          key: "brief:energy-ab",
+          budget: 40,
+          keywords: [],
+          industries: ["oil & energy"],
+          employeeRanges: ["11,20", "21,50", "51,100", "101,200", "201,500"],
+          steps: [{ locations: ["Alberta, Canada"], region: "Alberta" }],
+        }),
+      ],
+    };
+    const clock = movingClock();
+    const first = await runHarvestChunk({
+      redis,
+      fetchImpl: mock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      plan,
+      pass: 2,
+      maxPaidCalls: 11,
+    });
+    assert.equal(first.spent + first.remaining, 1800);
+    assert.equal(first.priorSpent, 576);
+    assert.equal(first.rows, 10);
+    assert.equal(first.done, false);
+    const matches = () => mock.calls.filter((url) => url.includes("people/match"));
+    assert.equal(matches().length, 10);
+    const second = await runHarvestChunk({
+      redis,
+      fetchImpl: mock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      plan,
+      pass: 2,
+    });
+    assert.equal(second.spent + second.remaining, 1800);
+    assert.equal(second.rows, 12);
+    assert.equal(matches().length, 12);
+    assert.equal(new Set(matches().map((url) => new URL(url).searchParams.get("id"))).size, 12);
+    const held = await redis.hget?.(HARVEST_ROWS_KEY, "n0.example");
+    const saved = JSON.parse(String(held)) as { row: HarvestRow };
+    assert.equal(saved.row.headcount, "80");
+    assert.equal(saved.row.industry, "oil & energy");
+    assert.equal(saved.row.pass, 2);
+    const third = await runHarvestChunk({
+      redis,
+      fetchImpl: mock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      plan,
+      pass: 2,
+    });
+    assert.equal(third.done, true);
+    assert.equal(third.spent, second.spent);
+    assert.equal(matches().length, 12);
+    const pass1 = JSON.parse(String(await redis.get(HARVEST_STATE_KEY))) as { spent: number };
+    assert.equal(pass1.spent, 576);
+  });
+
+  test("pass 2 reopens only ca-bcorp not-buyer claims and keeps the daily rule on other tranches", async () => {
+    const redis = memoryRedis();
+    await seedPass1(redis, 576, [{ kind: "people-search", credits: 0, segmentId: "ca-bcorp", domain: "legacy.example" }]);
+    const row: HarvestRow = {
+      company: "Kept",
+      domain: "kept.example",
+      campaign: "ca-bcorp",
+      region: "rest of Canada",
+      headcount: "40",
+      industry: "",
+      person: "Ada North",
+      title: "Head of People",
+      email: "ada@kept.example",
+      emailStatus: "verified",
+      revealDate: "2026-12-16",
+      apolloId: "kept-person",
+      creditsSpent: 1,
+      pass: 1,
+    };
+    await redis.hset?.(HARVEST_ROWS_KEY, {
+      "kept.example": JSON.stringify({ kind: "row", row }),
+      "skipped.example": JSON.stringify({ kind: "claim", reason: "notBuyer" }),
+      "empty.example": JSON.stringify({ kind: "claim", reason: "noPerson" }),
+      "legacy.example": JSON.stringify({ kind: "claim" }),
+    });
+    const people: Record<string, Person | null> = {
+      "skipped.example": { id: "skip", name: "Cam", title: "Culture Manager", email: "cam@skipped.example", domain: "skipped.example", org: "Skipped", employees: 40 },
+      "legacy.example": { id: "leg", name: "Pat", title: "CEO", email: "pat@legacy.example", domain: "legacy.example", org: "Legacy", employees: 80 },
+      "sales.example": { id: "sale", name: "Sal", title: "Sales Director", email: "sal@sales.example", domain: "sales.example", org: "Sales", employees: 40 },
+      "empty.example": { id: "none", name: "Nobody", title: "CEO", email: "x@empty.example", domain: "empty.example", org: "Empty", employees: 40 },
+      "kept.example": buyer("kept.example", "kept-person", "Kept"),
+    };
+    const companies = ["kept.example", "skipped.example", "empty.example", "legacy.example", "sales.example"].map((domain, index) =>
+      org({ id: `b${index}`, name: domain, domain, state: "Ontario", country: "Canada", employees: 80 }),
+    );
+    const mock = apolloMock({ Canada: companies }, people);
+    const clock = movingClock();
+    const result = await runHarvestChunk({
+      redis,
+      fetchImpl: mock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      pass: 2,
+      plan: {
+        budget: 20,
+        segments: [segment({ id: "ca-bcorp", key: "brief:ca-bcorp", budget: 20, keywords: ["b corp"], widenedTitles: true, employeeRanges: null })],
+      },
+    });
+    const matched = mock.calls.filter((url) => url.includes("people/match")).map((url) => new URL(url).searchParams.get("id"));
+    assert.deepEqual(matched.sort(), ["leg", "skip"]);
+    assert.equal(mock.calls.some((url) => url.includes("empty.example") && url.includes("mixed_people")), false);
+    assert.equal(mock.calls.some((url) => url.includes("kept.example") && url.includes("mixed_people")), false);
+    const sales = JSON.parse(String(await redis.hget?.(HARVEST_ROWS_KEY, "sales.example"))) as { kind: string; reason?: string };
+    assert.equal(sales.kind, "claim");
+    assert.equal(sales.reason, "notBuyer");
+    const kept = JSON.parse(String(await redis.hget?.(HARVEST_ROWS_KEY, "kept.example"))) as { row: HarvestRow };
+    assert.equal(kept.row.apolloId, "kept-person");
+    assert.equal(result.spent + result.remaining, 1800);
+
+    const energyRedis = memoryRedis();
+    await seedPass1(energyRedis, 576);
+    const energyPeople: Record<string, Person | null> = {
+      "culture.example": { id: "cul", name: "Cam", title: "Culture Manager", email: "cam@culture.example", domain: "culture.example", org: "Culture", employees: null },
+      "chief.example": { id: "ceo", name: "Pat", title: "CEO", email: "pat@chief.example", domain: "chief.example", org: "Chief", employees: null },
+    };
+    const energyMock = apolloMock(
+      {
+        "Alberta, Canada": [
+          org({ id: "c1", name: "Culture", domain: "culture.example", state: "Alberta", employees: 40 }),
+          org({ id: "c2", name: "Chief", domain: "chief.example", state: "Alberta", employees: 80 }),
+          org({ id: "c3", name: "Grindstone", domain: "grindstonepaving.com", state: "Alberta", employees: 80 }),
+        ],
+      },
+      energyPeople,
+    );
+    await runHarvestChunk({
+      redis: energyRedis,
+      fetchImpl: energyMock.fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      pass: 2,
+      plan: {
+        budget: 10,
+        segments: [
+          segment({
+            id: "energy-ab",
+            key: "brief:energy-ab",
+            budget: 10,
+            keywords: [],
+            industries: ["oil & energy"],
+            steps: [{ locations: ["Alberta, Canada"], region: "Alberta" }],
+          }),
+        ],
+      },
+    });
+    const energyMatches = energyMock.calls.filter((url) => url.includes("people/match")).map((url) => new URL(url).searchParams.get("id"));
+    assert.deepEqual(energyMatches, ["ceo"]);
+    assert.equal(energyMock.calls.some((url) => url.includes("grindstonepaving.com")), false);
+  });
+
+  test("a reveal saved before a 429 stays saved", async () => {
+    const redis = memoryRedis();
+    let peopleCalls = 0;
+    const mock = apolloMock(
+      { Canada: [org({ id: "1", name: "Alpha", domain: "a.example" }), org({ id: "2", name: "Beta", domain: "b.example" })] },
+      { "a.example": buyer("a.example", "p1", "Alpha"), "b.example": buyer("b.example", "p2", "Beta") },
+    );
+    const fetchImpl: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_people")) {
+        peopleCalls += 1;
+        if (peopleCalls > 1) return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
+      }
+      return mock.fetchImpl(url, init);
+    };
+    const result = await runHarvestChunk({
+      redis,
+      fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: () => Date.parse("2026-12-17T18:00:00Z"),
+      sleep: async () => {},
+      plan: { budget: 10, segments: [segment({ id: "ca-bcorp", key: "ca-bcorp", budget: 10, keywords: [] })] },
+    });
+    assert.equal(result.stopReason, "error");
+    assert.equal(result.error, "http-429");
+    const held = await redis.hget?.(HARVEST_ROWS_KEY, "a.example");
+    assert.match(String(held), /"kind":"row"/);
+  });
+
+  test("the csv lists a domain once when the order repeats it", async () => {
+    const redis = memoryRedis();
+    const row: HarvestRow = {
+      company: "Alpha",
+      domain: "a.example",
+      campaign: "ca-bcorp",
+      region: "Alberta",
+      headcount: "80",
+      industry: "oil & energy",
+      person: "Ada",
+      title: "Head of People",
+      email: "ada@a.example",
+      emailStatus: "verified",
+      revealDate: "2026-12-17",
+      apolloId: "p1",
+      creditsSpent: 1,
+    };
+    await redis.hset?.(HARVEST_ROWS_KEY, { "a.example": JSON.stringify({ kind: "row", row }) });
+    await redis.rpush?.(HARVEST_ORDER_KEY, "a.example");
+    await redis.rpush?.(HARVEST_ORDER_KEY, "a.example");
+    const csv = await handleApolloHarvest(new Request("https://unearth.test/api/hunter/staff/apollo-harvest?format=csv", { headers: { authorization: `Bearer ${TOKEN}` } }), {
+      redis,
+      apiKey: "test-key",
+      envBudget: "",
+    });
+    const lines = (await csv.text()).trim().split("\n");
+    assert.equal(lines.length, 2);
+    assert.match(lines[1] ?? "", /oil & energy/);
+  });
+
+  test("pass 2 is idempotent, leaves pass 1 spend, and sends explicit keywords", async () => {
+    const redis = memoryRedis();
+    await seedPass1(redis, 576);
+    const calls: string[] = [];
+    const fetchImpl: ApolloFetch = async (url) => {
+      calls.push(url);
+      if (url.includes("mixed_companies")) {
+        return new Response(JSON.stringify({ organizations: [], pagination: { total_pages: 1, total_entries: 0 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(url);
+    };
+    const deps = { redis, apiKey: "test-key", envBudget: "", fetchImpl, now: new Date("2026-12-17T18:00:00Z"), sleep: async () => {} };
+    const plain = await handleApolloHarvest(harvestPost({}), deps);
+    assert.equal(plain.status, 200);
+    const plainBody = (await plain.json()) as { spent: number; done: boolean; pass?: number };
+    assert.equal(plainBody.spent, 576);
+    assert.equal(plainBody.done, true);
+    assert.equal(calls.length, 0);
+    const first = await handleApolloHarvest(harvestPost({ pass: 2 }), deps);
+    assert.equal(first.status, 200);
+    const body = (await first.json()) as { spent: number; remaining: number; done: boolean; pass: number; priorSpent: number };
+    assert.equal(body.pass, 2);
+    assert.equal(body.priorSpent, 576);
+    assert.equal(body.done, true);
+    assert.equal(body.spent + body.remaining, 1800);
+    assert.equal(calls.length, 7);
+    const energy = calls.find((url) => url.includes("Alberta")) ?? "";
+    assert.equal(energy.includes("q_organization_keyword_tags"), false);
+    assert.equal(energy.includes("organization_num_employees_ranges"), true);
+    const bcorp = calls.find((url) => decodeURIComponent(url).includes("b corp")) ?? "";
+    assert.equal(bcorp.includes("organization_num_employees_ranges"), false);
+    const again = await handleApolloHarvest(harvestPost({ pass: 2 }), deps);
+    const second = (await again.json()) as { spent: number; remaining: number };
+    assert.equal(calls.length, 7);
+    assert.equal(second.spent, body.spent);
+    assert.equal(second.spent + second.remaining, 1800);
+    const pass1 = JSON.parse(String(await redis.get(HARVEST_STATE_KEY))) as { spent: number };
+    assert.equal(pass1.spent, 576);
+    assert.equal(await redis.get(HARVEST_PASS2_STATE_KEY) == null, false);
+  });
+
+  test("pass 2 without pass 1 does not call Apollo", async () => {
+    let called = false;
+    const missing = await handleApolloHarvest(harvestPost({ pass: 2 }), {
+      redis: memoryRedis(),
+      apiKey: "test-key",
+      envBudget: "",
+      fetchImpl: async () => {
+        called = true;
+        throw new Error("apollo was called");
+      },
+    });
+    assert.equal(missing.status, 409);
+    const body = (await missing.json()) as { error: string };
+    assert.equal(body.error, "pass1-missing");
+    assert.equal(called, false);
+    const bad = await handleApolloHarvest(harvestPost({ pass: 3 }), { redis: memoryRedis(), apiKey: "test-key", envBudget: "" });
+    assert.equal(bad.status, 400);
+    const replay = await handleApolloHarvest(harvestPost({ pass: 2, replay: ["ca-bcorp"] }), { redis: memoryRedis(), apiKey: "test-key", envBudget: "" });
+    assert.equal(replay.status, 400);
+  });
+
+  test("energy-ab resumes the next page after the other tranche, not page 1", async () => {
+    const redis = memoryRedis();
+    await seedPass1(redis, 576);
+    const seen: string[] = [];
+    const fetchImpl: ApolloFetch = async (url) => {
+      const parsed = new URL(url);
+      if (!url.includes("mixed_companies")) {
+        return new Response(JSON.stringify({ people: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      const page = parsed.searchParams.get("page") ?? "1";
+      const location = parsed.searchParams.getAll("organization_locations[]").join("|");
+      seen.push(`${location}#${page}`);
+      if (location.includes("Alberta") && page === "1") {
+        const organizations = Array.from({ length: 100 }, (_, index) => org({ id: `a${index}`, name: `A${index}`, domain: `a${index}.example`, state: "Alberta" }));
+        return new Response(JSON.stringify({ organizations, pagination: { total_pages: 3, total_entries: 250 } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (location.includes("Alberta")) {
+        return new Response(JSON.stringify({ organizations: [org({ id: "z", name: "Zed", domain: "z.example", state: "Alberta" })], pagination: { total_pages: 3, total_entries: 250 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ organizations: [], pagination: { total_pages: 1, total_entries: 0 } }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const clock = movingClock();
+    await runHarvestChunk({
+      redis,
+      fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      pass: 2,
+      plan: {
+        budget: 20,
+        segments: [
+          segment({
+            id: "energy-ab",
+            key: "brief:energy-ab",
+            budget: 8,
+            keywords: [],
+            maxPages: 1,
+            steps: [{ locations: ["Alberta, Canada"], region: "Alberta" }],
+          }),
+          segment({
+            id: "tech-us",
+            key: "brief:tech",
+            budget: 1,
+            keywords: [],
+            acceptsRollover: false,
+            share: "us",
+            steps: [{ locations: ["California, United States"], region: "United States" }],
+          }),
+        ],
+      },
+    });
+    assert.deepEqual(seen, ["Alberta, Canada#1", "California, United States#1", "Alberta, Canada#2"]);
+  });
+
+  test("energy-ab holds the unfinished page when its credits run out, then spends leftovers there", async () => {
+    const redis = memoryRedis();
+    await seedPass1(redis, 576);
+    const people: Record<string, Person | null> = {
+      "one.example": buyer("one.example", "p1", "One"),
+      "two.example": buyer("two.example", "p2", "Two"),
+      "three.example": buyer("three.example", "p3", "Three"),
+    };
+    const companies = ["one.example", "two.example", "three.example"].map((domain, index) =>
+      org({ id: `e${index}`, name: domain, domain, state: "Alberta", employees: 80 }),
+    );
+    const seen: string[] = [];
+    const mock = apolloMock({ "Alberta, Canada": companies }, people);
+    const fetchImpl: ApolloFetch = async (url, init) => {
+      if (url.includes("mixed_companies")) {
+        const parsed = new URL(url);
+        seen.push(`${parsed.searchParams.getAll("organization_locations[]").join("|")}#${parsed.searchParams.get("page") ?? "1"}`);
+        if (!url.includes("Alberta")) {
+          return new Response(JSON.stringify({ organizations: [], pagination: { total_pages: 1, total_entries: 0 } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      return mock.fetchImpl(url, init);
+    };
+    const clock = movingClock();
+    const result = await runHarvestChunk({
+      redis,
+      fetchImpl,
+      apiKey: "test-key",
+      today: "2026-12-17",
+      now: clock.now,
+      sleep: clock.sleep,
+      pass: 2,
+      plan: {
+        budget: 20,
+        segments: [
+          segment({
+            id: "energy-ab",
+            key: "brief:energy-ab",
+            budget: 2,
+            keywords: [],
+            steps: [{ locations: ["Alberta, Canada"], region: "Alberta" }],
+          }),
+          segment({
+            id: "tech-us",
+            key: "brief:tech",
+            budget: 3,
+            keywords: [],
+            acceptsRollover: false,
+            share: "us",
+            steps: [{ locations: ["California, United States"], region: "United States" }],
+          }),
+        ],
+      },
+    });
+    assert.deepEqual(seen, ["Alberta, Canada#1", "California, United States#1"]);
+    const matched = mock.calls.filter((url) => url.includes("people/match")).map((url) => new URL(url).searchParams.get("id"));
+    assert.deepEqual(matched, ["p1", "p2", "p3"]);
+    assert.equal(result.spent + result.remaining, 1800);
+    assert.equal(result.segments.find((item) => item.id === "tech-us")?.rolledIn, 0);
+    assert.ok((result.segments.find((item) => item.id === "energy-ab")?.rolledIn ?? 0) >= 2);
   });
 });
 

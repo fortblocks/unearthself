@@ -5,12 +5,10 @@
  * A Canadian slot is never filled from the United States.
  * Pure planning only. No Apollo call and no Redis write.
  *
- * Overlap: a company is tagged with the first lead it matches, then base, then `brief:open`.
- * Lead order is ca-bcorp, ab-drive, energy, prof, us-bcorp. Base is not ahead of the leads,
- * so a Canadian B Corp stays `brief:ca-bcorp` even when it is also a technology company.
- * ab-drive is any Alberta headquarters, so an Alberta company that is not a Canadian B Corp
- * is `brief:ab-drive`, including Alberta technology and Alberta energy. Base tech then fills
- * rest-of-Canada technology, US technology, and any Canadian slot those leads leave empty.
+ * Overlap follows Compass v2, 17 Dec 2026: energy-ab, ca-bcorp, base tech, then ab-drive.
+ * An Alberta energy company is `brief:energy-ab` even when it is also a B Corp.
+ * Alberta technology is base tech, not ab-drive. ab-drive is the remaining Alberta headquarters.
+ * prof, us-bcorp, and energy-roc stay defined and take no Pass 2 credits. They are not ahead of the primaries.
  */
 
 import { companySearchBody, type CompanySearchInput } from "./apollo.ts";
@@ -19,12 +17,15 @@ import { ALBERTA_LOCATIONS, REST_OF_CANADA_LOCATIONS, companyBuyerBlock } from "
 import { HUNTER_PEOPLE_EMPLOYEE_RANGES } from "./hunter-config.ts";
 import { normalizeDomain } from "./lead-score.ts";
 
-export const LEAD_ORDER = ["ca-bcorp", "ab-drive", "energy", "prof", "us-bcorp"] as const;
+/** Primaries first. prof and us-bcorp stay last so a later warm can still name them. Pass 2 gives them no credits. */
+export const LEAD_ORDER = ["energy-ab", "ca-bcorp", "ab-drive", "prof", "us-bcorp"] as const;
+export const HELD_CAMPAIGNS = ["prof", "us-bcorp", "energy-roc"] as const;
 export const BASE_CAMPAIGN_ID = "tech" as const;
 export const OPEN_LANE_ID = "open" as const;
 
 export type LeadCampaignId = (typeof LEAD_ORDER)[number];
-export type StagedCampaignId = LeadCampaignId | typeof BASE_CAMPAIGN_ID | typeof OPEN_LANE_ID;
+export type HeldCampaignId = (typeof HELD_CAMPAIGNS)[number];
+export type StagedCampaignId = LeadCampaignId | HeldCampaignId | typeof BASE_CAMPAIGN_ID | typeof OPEN_LANE_ID;
 export type StagedGeo = "AB" | "RoC" | "US";
 
 /** 16 Alberta, 22 rest of Canada, 10 United States. Unfilled slots do not carry over. */
@@ -133,20 +134,23 @@ const CAMPAIGN_GEOS: Record<StagedCampaignId, readonly StagedGeo[]> = {
   tech: ["AB", "RoC", "US"],
   "ca-bcorp": ["AB", "RoC"],
   "ab-drive": ["AB"],
-  energy: ["AB", "RoC"],
+  "energy-ab": ["AB"],
+  "energy-roc": ["RoC"],
   prof: ["AB", "RoC"],
   "us-bcorp": ["US"],
   open: ["AB", "RoC", "US"],
 };
 
-const OVERLAP_ORDER: readonly StagedCampaignId[] = [...LEAD_ORDER, BASE_CAMPAIGN_ID, OPEN_LANE_ID];
+/** Tagging order. Base tech is ahead of ab-drive, so Alberta technology is not swallowed by the drive-to list. */
+const OVERLAP_ORDER: readonly StagedCampaignId[] = ["energy-ab", "ca-bcorp", BASE_CAMPAIGN_ID, "ab-drive", "energy-roc", "prof", "us-bcorp", OPEN_LANE_ID];
 
 export function briefTag(campaignId: string) {
   return campaignId.startsWith("brief:") ? campaignId : `brief:${campaignId}`;
 }
 
 export function campaignSlug(campaignId: string) {
-  return campaignId.startsWith("brief:") ? campaignId.slice("brief:".length) : campaignId;
+  const slug = campaignId.startsWith("brief:") ? campaignId.slice("brief:".length) : campaignId;
+  return slug === "energy" ? "energy-ab" : slug;
 }
 
 export function isLeadCampaign(id: string): id is LeadCampaignId {
@@ -163,6 +167,8 @@ export function entryFilter(campaignId: string): EntryFilter | null {
     case "ab-drive":
       return { kind: "location", locations: [...ALBERTA_LOCATIONS] };
     case "energy":
+    case "energy-ab":
+    case "energy-roc":
       return { kind: "industry", industries: [ENERGY_INDUSTRY] };
     case "prof":
       return { kind: "industry", industries: [...PROFESSIONAL_INDUSTRIES] };
@@ -178,18 +184,18 @@ export function searchScopes(campaignId: string): SearchScope[] {
     case "tech":
       return [
         { campaignId: "tech", geos: ["AB"], locations: [...ALBERTA_LOCATIONS] },
-        { campaignId: "tech", geos: ["RoC"], locations: [...REST_OF_CANADA_LOCATIONS] },
-        { campaignId: "tech", geos: ["US"], locations: [...US_LOCATION] },
+        { campaignId: "tech", geos: ["RoC"], locations: ["British Columbia, Canada", "Ontario, Canada"] },
+        { campaignId: "tech", geos: ["US"], locations: ["California, United States", "Washington, United States"] },
       ];
     case "ca-bcorp":
       return [{ campaignId: "ca-bcorp", geos: ["AB", "RoC"], locations: [...CANADA_LOCATION] }];
     case "ab-drive":
       return [{ campaignId: "ab-drive", geos: ["AB"], locations: [...ALBERTA_LOCATIONS] }];
     case "energy":
-      return [
-        { campaignId: "energy", geos: ["AB"], locations: [...ALBERTA_LOCATIONS] },
-        { campaignId: "energy", geos: ["RoC"], locations: [...REST_OF_CANADA_LOCATIONS] },
-      ];
+    case "energy-ab":
+      return [{ campaignId: "energy-ab", geos: ["AB"], locations: [...ALBERTA_LOCATIONS] }];
+    case "energy-roc":
+      return [{ campaignId: "energy-roc", geos: ["RoC"], locations: [...REST_OF_CANADA_LOCATIONS] }];
     case "prof":
       return [{ campaignId: "prof", geos: ["AB", "RoC"], locations: [...CANADA_LOCATION] }];
     case "us-bcorp":
@@ -275,9 +281,10 @@ function isProf(candidate: StagedCandidate) {
 }
 
 const MATCHERS: Record<StagedCampaignId, (candidate: StagedCandidate) => boolean> = {
+  "energy-ab": (candidate) => candidate.geo === "AB" && isEnergy(candidate),
   "ca-bcorp": (candidate) => candidate.geo !== "US" && isBcorp(candidate),
   "ab-drive": (candidate) => candidate.geo === "AB",
-  energy: (candidate) => candidate.geo !== "US" && isEnergy(candidate),
+  "energy-roc": (candidate) => candidate.geo === "RoC" && isEnergy(candidate),
   prof: (candidate) => candidate.geo !== "US" && isProf(candidate),
   "us-bcorp": (candidate) => candidate.geo === "US" && isBcorp(candidate),
   tech: (candidate) => isTech(candidate),
