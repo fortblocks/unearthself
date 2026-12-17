@@ -478,7 +478,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const nowLetter = passingLetter(now);
     const nowLink = unsubscribeUrl(now.id);
     assert.ok(nowLink);
-    const all = company({ id: "main-draft-all", hook: undefined, signals: [] });
+    const all = company({ id: "main-draft-all", domain: "all.example", email: "ada@all.example", hook: undefined, signals: [] });
     const allLetter = passingLetter(all);
     const allLink = unsubscribeUrl(all.id);
     assert.ok(allLink);
@@ -1004,7 +1004,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(await redis.get(humanSendClaimKey(full.id, 1)), null);
 
     await redis.set(capKey, 47);
-    const room = company({ id: "cap-room", email: "bea@northwind.example" });
+    const room = company({ id: "cap-room", domain: "room.example", email: "bea@room.example" });
     await redis.set("unearth:leads:v1", {
       ...emptyBook(),
       companies: [full, room],
@@ -1170,7 +1170,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.ok(log.length >= 2);
   });
 
-  test("a Canadian consent record can send with or without every field, and a United States card still needs a state", async () => {
+  test("a complete Canadian consent record can send, a gap or a refusal is blocked, and a United States card still needs a state", async () => {
     assert.equal(HUMAN_SEND_MODE, "live");
     assert.equal(HUMAN_SEND_DAILY_CAP, 48);
     assert.equal(HUMAN_SEND_HALT_KEY, "unearth:hunter:send-halt:v1");
@@ -1261,9 +1261,10 @@ describe("human outreach send", { concurrency: 1 }, () => {
       assert.equal(consentDesk(card).lines.some((line) => line.text === gap), true);
       await seed(redis, card, passingLetter(card).body, passingLetter(card).subject);
       const sentGap = await sendReady(redis, card, mail);
-      assert.equal(sentGap.result.ok, true, sentGap.result.reason);
+      assert.equal(sentGap.result.ok, false);
+      assert.equal(sentGap.result.reason, "compliance");
     }
-    assert.equal(mail.sent.length, 8);
+    assert.equal(mail.sent.length, 4);
 
     const unsolicited = company({
       id: "statement-no",
@@ -1272,8 +1273,9 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await seed(redis, unsolicited, passingLetter(unsolicited).body, passingLetter(unsolicited).subject);
     const no = await sendReady(redis, unsolicited, mail);
     assert.equal(consentSendRefusal(unsolicited), "");
-    assert.equal(no.result.ok, true, no.result.reason);
-    assert.equal(mail.sent.length, 9);
+    assert.equal(no.result.ok, false);
+    assert.equal(no.result.reason, "compliance");
+    assert.equal(mail.sent.length, 4);
 
     const united = company({
       id: "us-ready",
@@ -1289,7 +1291,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await seed(redis, united, passingLetter(united).body, passingLetter(united).subject);
     const usSent = await sendReady(redis, united, mail);
     assert.equal(usSent.result.ok, true, usSent.result.reason);
-    assert.equal(mail.sent.length, 10);
+    assert.equal(mail.sent.length, 5);
 
     const usMissing = company({
       id: "us-missing",
@@ -1300,7 +1302,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await seed(redis, usMissing, passingLetter(usMissing).body, passingLetter(usMissing).subject);
     const usRefused = await sendReady(redis, usMissing, mail);
     assert.equal(usRefused.result.reason, "Missing: state");
-    assert.equal(mail.sent.length, 10);
+    assert.equal(mail.sent.length, 5);
 
     const unknown = company({ id: "unknown-country", place: "", city: "Elsewhere", consent: undefined });
     await seed(redis, unknown, passingLetter(unknown).body, passingLetter(unknown).subject);
@@ -1319,7 +1321,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const outsideResult = await sendReady(redis, outside, mail);
     assert.equal(outsideResult.result.reason, COUNTRY_HOLD_REASON);
     assert.equal(consentSendRefusal(outside), "This card is outside Canada and the United States.");
-    assert.equal(mail.sent.length, 10);
+    assert.equal(mail.sent.length, 5);
 
     const halted = company({ id: "halt-before-consent", consent: undefined });
     await seed(redis, halted, passingLetter(halted).body, passingLetter(halted).subject);
@@ -1339,7 +1341,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await seed(redis, drafted, passingLetter(drafted).body, passingLetter(drafted).subject);
     const coco = await sendReady(redis, drafted, mail);
     assert.equal(coco.result.reason, "coco-draft");
-    assert.equal(mail.sent.length, 10);
+    assert.equal(mail.sent.length, 5);
   });
 
   test("sendRaw is only called from the send chokepoint", () => {
@@ -2025,7 +2027,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(event?.consentHistoryIndex, 1);
     assert.equal(event?.consentHistoryRecordedAt, consent.recordedAt);
 
-    const currentCard = company({ id: "copy-current", consent });
+    const currentCard = company({ id: "copy-current", domain: "copy-current.example", email: "bea@copy-current.example", consent });
     const currentLetter = passingLetter(currentCard);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), currentCard] });
@@ -2237,7 +2239,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     }
     assert.equal(fullCopy.copy.includes("undefined"), false);
 
-    const partial = company({ id: "evidence-partial", consent: partialConsent });
+    const partial = company({ id: "evidence-partial", domain: "partial.example", email: "bea@partial.example", consent: partialConsent });
     const partialLetter = passingLetter(partial);
     const book = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(book?.companies ?? []), partial] });
@@ -2272,7 +2274,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(partialCopy.parsed.evidence?.roleFit, "none");
     assert.equal(partialCopy.copy.includes("undefined"), false);
 
-    const bare = company({ id: "evidence-none", consent: bareConsent });
+    const bare = company({ id: "evidence-none", domain: "bare.example", email: "cy@bare.example", consent: bareConsent });
     const bareLetter = passingLetter(bare);
     const withBare = await redis.get<{ companies: Company[] }>(LEADS_KEY);
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [...(withBare?.companies ?? []), bare] });
@@ -2374,7 +2376,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.equal(mail.sent.length, 0);
   });
 
-  test("a Canadian Apollo card with no consent stamp sends, and opt-out, DNC, suppression, bounce, reply, and rule 7 still block", async () => {
+  test("a Canadian Apollo card with no consent stamp is not sent, and opt-out, DNC, suppression, bounce, reply, and rule 7 still block", async () => {
     const redis = memoryRedis();
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const open = company({
@@ -2394,16 +2396,9 @@ describe("human outreach send", { concurrency: 1 }, () => {
     await seed(redis, open, openLetter.body, openLetter.subject);
     const mail = sender();
     const sent = await sendReady(redis, open, mail);
-    assert.equal(sent.result.ok, true, sent.result.reason);
-    assert.equal(sent.result.reason, "");
-    assert.equal(mail.sent.length, 1);
-    assert.equal(decodePart(mail.sent[0] ?? "", "text/plain").includes(OUTREACH_SOLICITATION_LINE), true);
-    const sentLog = JSON.parse((await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1)).at(-1) ?? "{}") as {
-      gates?: { consent?: boolean; cocoDraft?: boolean; cap?: boolean };
-    };
-    assert.equal(sentLog.gates?.consent, true);
-    assert.equal(sentLog.gates?.cocoDraft, true);
-    assert.equal(sentLog.gates?.cap, true);
+    assert.equal(sent.result.ok, false);
+    assert.equal(sent.result.reason, "compliance");
+    assert.equal(mail.sent.length, 0);
 
     const blank = company({
       id: "apollo-blank",
@@ -2420,8 +2415,9 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const blankLetter = passingLetter(blank);
     await seed(redis, blank, blankLetter.body, blankLetter.subject);
     const blankSent = await sendReady(redis, blank, mail);
-    assert.equal(blankSent.result.ok, true, blankSent.result.reason);
-    assert.equal(mail.sent.length, 2);
+    assert.equal(blankSent.result.ok, false);
+    assert.equal(blankSent.result.reason, "compliance");
+    assert.equal(mail.sent.length, 0);
 
     async function refuse(card: Company, prepare: () => Promise<void>) {
       const letter = passingLetter(card);
@@ -2553,7 +2549,7 @@ describe("human outreach send", { concurrency: 1 }, () => {
     const rule7 = await refuse(quiet, async () => undefined);
     assert.equal(rule7.reason, "qualifying");
     assert.equal(rule7.rules.includes("no-unsolicited"), true);
-    assert.equal(mail.sent.length, 2);
+    assert.equal(mail.sent.length, 0);
   });
 
   test("a differing finding refuses Send, and a resolve then allows it", async () => {

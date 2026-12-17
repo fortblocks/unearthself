@@ -35,6 +35,7 @@ import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
 import { approvedVariantCheck, isApprovedVariantId, isNoHookVariantId } from "./coco-variants.ts";
 import { draftTrackingFields, type PerformanceTags } from "./campaign-tracking.ts";
+import { logCompliance, routeCompliance } from "./compliance-route.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
@@ -1476,6 +1477,23 @@ async function applyCocoEvent(
     if (prior.claim && claimLive(prior.claim, now) && prior.claim.eventId !== event.eventId && !record.events.some((item) => item.eventId === prior.claim?.eventId && item.type === "drafting")) {
       return reject("claimed");
     }
+    const loadedBook = await loadBook();
+    if (loadedBook.storage !== "redis") {
+      logCompliance("draft", { draft: false, reason: "compliance check failed", dedupe: "held" });
+      return { ok: false, status: 409, error: "compliance", reasons: ["compliance check failed"] };
+    }
+    const decision = routeCompliance({
+      company,
+      companies: loadedBook.book.companies,
+      dnc,
+      optOuts: record.optedOutAt
+        ? [{ domain: company.domain, email: record.optOutScope === "company" ? "" : company.email }]
+        : [],
+      point: "drafted",
+      on: today,
+    });
+    logCompliance("draft", decision);
+    if (!decision.draft) return { ok: false, status: 409, error: "compliance", reasons: [decision.reason] };
     const link = unsubscribeUrl(company.id);
     if (!link) return reject("no-unsubscribe");
     const body = event.body ?? "";

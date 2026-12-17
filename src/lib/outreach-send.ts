@@ -47,6 +47,7 @@ import {
   openConflicts,
 } from "./consent-conflict.ts";
 import { consentSendRefusal } from "./lead-consent.ts";
+import { logCompliance, routeCompliance } from "./compliance-route.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -357,7 +358,8 @@ export async function assessOutreachSend(input: {
     return { ok: false, reason: "unavailable", rules: [], recipient: "", subject: "" };
   }
   const loaded = await loadBook();
-  const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
+  const bookCompanies = loaded.storage === "redis" ? loaded.book.companies : [];
+  const company = loaded.storage === "redis" ? bookCompanies.find((item) => item.id === input.cardId) : undefined;
   if (!company) return { ok: false, reason: "unknown-card", rules: [], recipient: "", subject: "" };
   const recipient = mailbox(company.email);
   if (countryHoldReason(company)) {
@@ -520,6 +522,21 @@ export async function assessOutreachSend(input: {
     return { ok: false, reason: "sender-account", rules: [], recipient, subject: copy.subject };
   }
   input.gates.account = true;
+  const compliance = routeCompliance({
+    company,
+    companies: bookCompanies,
+    dnc,
+    optOuts: record?.optedOutAt
+      ? [{ domain: company.domain, email: record.optOutScope === "company" ? "" : company.email }]
+      : [],
+    point: "pre_send",
+    on: today,
+  });
+  logCompliance("pre-send", compliance);
+  if (!compliance.draft) {
+    input.gates.consent = false;
+    return { ok: false, reason: "compliance", rules: [compliance.reason], recipient, subject: copy.subject };
+  }
   return {
     ok: true,
     reason: "",

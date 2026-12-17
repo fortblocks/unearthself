@@ -183,6 +183,18 @@ function company(partial: Partial<Company> & { id: string }): Company {
     pipeline: partial.pipeline ?? "",
     signals: partial.signals,
     profileHits: partial.profileHits,
+    consent:
+      "consent" in partial
+        ? partial.consent
+        : {
+            country: "Canada",
+            publishedEmailUrl: "https://northwind.example/contact",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People Lead, checked 2026-12-01",
+            recordedAt: "2026-12-01T12:00:00.000Z",
+            writer: "Chris",
+          },
   };
 }
 
