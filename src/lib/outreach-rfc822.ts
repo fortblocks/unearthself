@@ -4,6 +4,7 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { isApprovedVariantId, linkVariantBrand } from "./coco-variants.ts";
 import {
   FROM_ADDRESS,
   letterBodyForSend,
@@ -33,6 +34,8 @@ export type OutreachRfc822Input = {
   /** Ignored. From is always HUMAN_SEND_FROM. */
   from?: string;
   date?: Date;
+  /** Approved variant id. The first "Unearth Self" in the letter is linked from VARIANT_SITE_URL. */
+  variantId?: string;
 };
 
 export type RenderedOutreach = {
@@ -58,12 +61,21 @@ function linkBrand(escaped: string) {
   return escaped.replace(/(?<![/\w@.-])Unearth\s*self(?!\.[\w-])/gi, (match) => `<a href="https://unearthself.xyz">${match}</a>`);
 }
 
-function letterHtml(letter: string, footerHtml: string) {
+function letterHtml(letter: string, footerHtml: string, variantBrand: boolean) {
+  let brandLinked = false;
   const paragraphs = letter
     .split(/\n{2,}/)
     .map((part) => part.trim())
     .filter(Boolean)
-    .map((part) => `<p>${linkBrand(escapeHtml(part)).replace(/\n/g, "<br>\n")}</p>`);
+    .map((part) => {
+      const escaped = escapeHtml(part);
+      let linked = linkBrand(escaped);
+      if (variantBrand) {
+        linked = brandLinked ? escaped : linkVariantBrand(escaped, "html");
+        if (linked !== escaped) brandLinked = true;
+      }
+      return `<p>${linked.replace(/\n/g, "<br>\n")}</p>`;
+    });
   const footer = footerHtml
     .split("<br><br>")
     .map((part) => part.trim())
@@ -92,16 +104,20 @@ function encodeSubject(value: string) {
  * HTML and plain text for a letter. The solicitation line and the unsubscribe link are in both.
  * OUTREACH_SEND_ENABLED is not consulted.
  */
-export function renderOutreachParts(input: Pick<OutreachRfc822Input, "to" | "subject" | "letter" | "unsubscribeUrl">): RenderedOutreach | null {
+export function renderOutreachParts(
+  input: Pick<OutreachRfc822Input, "to" | "subject" | "letter" | "unsubscribeUrl" | "variantId">,
+): RenderedOutreach | null {
   const link = input.unsubscribeUrl.trim();
   if (!link.startsWith("https://") || /[\s<>]/.test(link)) return null;
-  const letter = letterBodyForSend(input.letter, link);
+  const variantBrand = isApprovedVariantId(input.variantId ?? "");
+  const storedLetter = letterBodyForSend(input.letter, link);
   const htmlFooter = unsubscribeHtml(link);
   const textFooter = unsubscribePlain(link);
   if (!htmlFooter.includes(OUTREACH_SOLICITATION_LINE) || !textFooter.includes(OUTREACH_SOLICITATION_LINE)) return null;
   if (!textFooter.includes(link) || !htmlFooter.includes(escapeHtml(link))) return null;
+  const letter = variantBrand ? linkVariantBrand(storedLetter, "plain") : storedLetter;
   const text = letter ? `${letter}\n\n${textFooter}` : textFooter;
-  const html = letterHtml(letter, htmlFooter);
+  const html = letterHtml(storedLetter, htmlFooter, variantBrand);
   if (!html.includes(OUTREACH_SOLICITATION_LINE) || !text.includes(OUTREACH_SOLICITATION_LINE)) return null;
   if (!text.includes(link) || !html.includes(escapeHtml(link))) return null;
   const subject = cleanHeader(input.subject);

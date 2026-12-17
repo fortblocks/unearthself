@@ -32,6 +32,7 @@ export default defineConfig(({ command, isPreview }) => ({
             vercel: {
               functionRules: {
                 "/api/cron/leads-hunter": { maxDuration: 300 },
+                "/api/hunter/staff/apollo-harvest": { maxDuration: 300 },
               },
               config: {
                 crons: [

@@ -27,11 +27,14 @@ import {
   letterSpecifics,
   letterVoiceReference,
   NEEDS_RESEARCH_REASON,
+  usableFirstName,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { normalizeIntro, normalizeSignOff } from "./letter-wording.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
+import { approvedVariantCheck, isApprovedVariantId, isNoHookVariantId } from "./coco-variants.ts";
+import { draftTrackingFields, type PerformanceTags } from "./campaign-tracking.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
 import {
@@ -249,6 +252,12 @@ type OutreachDraft = {
   editedBody?: string;
   variantId?: string;
   experimentId?: string;
+  /** Staged-campaign tags. Set by the server when a draft is stored with tracking. Not a webhook field. */
+  campaignId?: string;
+  segment?: string;
+  geoBucket?: string;
+  headcountBand?: string;
+  hookQuality?: string;
   draftedAt?: string;
   problems?: string[];
   claim?: DraftClaim;
@@ -1904,6 +1913,8 @@ export type CocoJoin = {
   letterSignal?: string;
   /** Set for a no-hook letter. The desk checks this sentence instead of a hook. */
   voiceReference?: LetterReference;
+  /** Approved variant id on the stored draft. The desk humanizer uses it for the values exception. */
+  variantId?: string;
 };
 
 function shownDraftSources(draft: OutreachDraft | undefined): DraftSource[] {
@@ -1948,7 +1959,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
   const reference = letterVoiceReference(company, draft);
-  const voice = humanizerCheck(shownSubject, body, reference, company);
+  const voice = humanizerCheck(shownSubject, body, reference, company, draft?.variantId);
   const voiceReference = "hookText" in reference ? undefined : reference;
   const letterCheck = hasDraft ? draftRejectionCheck(shownSubject, body, company.org) : null;
   const greetingNote = body.startsWith("Hello,") ? "No usable first name. The greeting is Hello." : "";
@@ -1982,6 +1993,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     cardHook: company.hook?.text?.trim() ?? "",
     letterSignal: specifics.signalNote,
     voiceReference,
+    variantId: draft?.variantId,
   };
 }
 
@@ -2287,6 +2299,37 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
     const draft = record.drafts[key];
     if (!draft) return;
     const copy = activeDraftCopy(draft);
+    if (draft.variantId && isApprovedVariantId(draft.variantId)) {
+      const variant = approvedVariantCheck({
+        variantId: draft.variantId,
+        subject: copy.subject,
+        body: copy.body,
+        company: company.org,
+        firstName: usableFirstName(company.buyerName),
+        hook: company.hook?.text,
+      });
+      if (!variant.ok) {
+        draft.humanizerPass = false;
+        draft.humanizerNotes = variant.reasons;
+        record.draftRejected = { at: new Date().toISOString(), check: "variant-template" };
+        record.drafts = { ...record.drafts, [key]: draft };
+        await writeOutreachRecord(redis, record);
+        checked = false;
+        return;
+      }
+      const reference = isNoHookVariantId(draft.variantId)
+        ? { sourcedFact: company.org.trim() }
+        : { hookText: (company.hook?.text ?? "").replace(/\u2014/g, ",").trim() };
+      const voice = draftHumanizer(copy.subject, copy.body, reference, company, draft.variantId);
+      draft.humanizerPass = voice.pass;
+      draft.humanizerNotes = voice.notes;
+      if (voice.pass) delete record.draftRejected;
+      else record.draftRejected = { at: new Date().toISOString(), check: "humanizer" };
+      record.drafts = { ...record.drafts, [key]: draft };
+      await writeOutreachRecord(redis, record);
+      checked = voice.pass;
+      return;
+    }
     if (draft.noHook === true && noHookSlotsAllowPreClear(company)) {
       const match = noHookTemplateMatches(company, copy.subject, copy.body, link);
       if (match) delete record.draftRejected;
@@ -2362,6 +2405,8 @@ export async function storeBackgroundDraft(input: {
   body: string;
   /** Marks a no-hook predraft. Ignored while the slot is empty. */
   noHook?: boolean;
+  /** Campaign, geography, headcount, hook quality, and variant id. Omitted leaves the draft unchanged. */
+  tracking?: PerformanceTags;
 }): Promise<"ready" | "flagged" | "skipped" | "unavailable"> {
   const redis = await getRedisClient();
   if (!redis) return "unavailable";
@@ -2379,7 +2424,12 @@ export async function storeBackgroundDraft(input: {
       fresh.draftRejected = { at: now, check: check ?? "no-unsubscribe" };
       fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
       const drafts = { ...(fresh.drafts ?? {}) };
-      drafts["1"] = { subject: input.subject, body, draftedAt: now };
+      drafts["1"] = {
+        subject: input.subject,
+        body,
+        draftedAt: now,
+        ...(input.tracking ? draftTrackingFields(input.tracking) : {}),
+      };
       fresh.drafts = drafts;
       await writeOutreachRecord(redis, fresh);
       return "flagged" as const;
@@ -2387,6 +2437,7 @@ export async function storeBackgroundDraft(input: {
     fresh.queue = fresh.queue ?? { queuedAt: now, queuedBy: COCO_PREDRAFT_BY };
     const drafts = { ...(fresh.drafts ?? {}) };
     const noHook = input.noHook === true && noHookSlotFilled();
+    const tracking = input.tracking ? draftTrackingFields(input.tracking) : {};
     drafts["1"] = {
       subject: input.subject,
       body,
@@ -2395,6 +2446,7 @@ export async function storeBackgroundDraft(input: {
       humanizerPass: false,
       humanizerNotes: [],
       ...(noHook ? { noHook: true } : {}),
+      ...tracking,
     };
     fresh.drafts = drafts;
     delete fresh.draftRejected;

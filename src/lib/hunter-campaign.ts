@@ -411,17 +411,18 @@ export function recoverStuckCampaign(state: CampaignState, today: string): Campa
   return retireStaleQueue(state, today);
 }
 
-/** The page cap is per Edmonton week. A new Monday clears exhausted flags and the week's page counts. */
+/** The page cap is per Edmonton week. A new Monday clears exhausted flags, the week's page counts, and rewinds every queue to page 1. */
 export function resetCampaignWeek(state: CampaignState, today: string): CampaignState {
   const start = weekStartMonday(today);
   if (state.weekStart === start) return state;
   return {
     ...state,
     weekStart: start,
+    nextPage: { cities: 1, canada: 1, us: 1 },
     pagesPulled: { cities: 0, canada: 0, us: 0 },
     exhausted: { cities: false, canada: false, us: false },
     suggestionReason: "",
-    planNote: `${state.planNote} New week ${start}. The weekly page cap and exhausted flags are reset.`,
+    planNote: `${state.planNote} New week ${start}. The weekly page cap, exhausted flags, and page numbers are reset.`,
   };
 }
 
@@ -918,6 +919,11 @@ export function acceptPage(
   totalPages?: number,
   /** People-array length from Apollo, before local filtering or dedupe. Omitted keeps the organization-list check. */
   rawRows?: number,
+  /**
+   * Domains already on the book, already sent, or on the do-not-contact list.
+   * They count as seen and are not queued. A page of only these domains is not an empty page.
+   */
+  excludedDomains?: ReadonlySet<string>,
 ): PageAccept {
   const seenIds = new Set(state.seenIds);
   let seen = 0;
@@ -925,8 +931,10 @@ export function acceptPage(
   let rerouted = 0;
   const byQueue: Record<CampaignQueue, ApolloOrganization[]> = { cities: [], canada: [], us: [] };
   for (const org of organizations) {
-    if (seenIds.has(org.id)) {
+    const domain = normalizeDomain(org.domain ?? "");
+    if (seenIds.has(org.id) || (domain && excludedDomains?.has(domain))) {
       seen += 1;
+      if (org.id) seenIds.add(org.id);
       continue;
     }
     seenIds.add(org.id);

@@ -273,10 +273,35 @@ function firstText(...values: unknown[]) {
   return "";
 }
 
-function positiveNumber(...values: unknown[]) {
+/** A comma number, a plain count, or the high end of an Apollo employee range. */
+function employeeCountFromText(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d{1,3}(,\d{3})+$/.test(trimmed)) {
+    const n = Number(trimmed.replace(/,/g, ""));
+    return n > 0 ? Math.floor(n) : null;
+  }
+  const range = trimmed.match(/^(\d+)\s*[,–-]\s*(\d+)$/);
+  if (range) {
+    const high = Number(range[2]);
+    return high > 0 ? Math.floor(high) : null;
+  }
+  const n = Number(trimmed.replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+function employeeCount(...values: unknown[]): number | null {
   for (const value of values) {
-    const n = numberOrNull(value);
-    if (n != null && n > 0) return n;
+    if (Array.isArray(value)) {
+      const fromList = employeeCount(...value);
+      if (fromList != null) return fromList;
+      continue;
+    }
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.floor(value);
+    if (typeof value === "string") {
+      const parsed = employeeCountFromText(value);
+      if (parsed != null) return parsed;
+    }
   }
   return null;
 }
@@ -295,7 +320,7 @@ export function organizationDetail(row: Record<string, unknown> | null) {
     || namedValues(row?.industry_tag_hash)[0]
     || namedValues(nested?.industry_tag_hash)[0]
     || "";
-  const employees = positiveNumber(
+  const employees = employeeCount(
     row?.estimated_num_employees,
     row?.num_employees,
     row?.employee_count,
@@ -303,6 +328,9 @@ export function organizationDetail(row: Record<string, unknown> | null) {
     nested?.estimated_num_employees,
     nested?.num_employees,
     nested?.employee_count,
+    nested?.organization_estimated_num_employees,
+    row?.organization_num_employees_ranges,
+    nested?.organization_num_employees_ranges,
   );
   const keywords = [...new Set([
     ...namedValues(row?.keywords),
@@ -983,6 +1011,34 @@ export function parseOrganizationSearch(body: unknown, searchedCountry?: "Canada
   };
 }
 
+/** Apollo's total_pages when it sent a positive number. Missing, zero, and blank stay missing. */
+export function reportedOrganizationPages(body: unknown): number | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const pagination = asRecord((body as Record<string, unknown>).pagination);
+  const reported = finiteCount(pagination?.total_pages);
+  if (reported == null || reported <= 0) return null;
+  return Math.floor(reported);
+}
+
+/**
+ * Company-search page count for Hunter's acceptPage check.
+ * A short or empty page is the last page, even when Apollo reports more pages.
+ * A full page with a missing total_pages, or a reported total of 1, is not the last page.
+ * A reported total above 1 is kept, including a one-row size lookup.
+ */
+export function companySearchTotalPages(input: {
+  page: number;
+  perPage: number;
+  rawRows: number;
+  reportedPages: number | null;
+}): number {
+  const page = input.page > 0 ? Math.floor(input.page) : 1;
+  const perPage = input.perPage > 0 ? Math.floor(input.perPage) : 0;
+  if (perPage > 0 && input.rawRows < perPage) return page;
+  if (input.reportedPages != null && input.reportedPages > 1) return Math.floor(input.reportedPages);
+  return page + 1;
+}
+
 /** Keep the fuller row when the same company is in both organizations and accounts. */
 function mergeOrganizations(rows: ApolloOrganization[]): ApolloOrganization[] {
   const byDomain = new Map<string, ApolloOrganization>();
@@ -1146,8 +1202,15 @@ export async function searchApolloCompanies(input: CompanySearchInput & {
   const parsed = parseOrganizationSearch(body, searchedCountryFor(input));
   if ("failure" in parsed) return parsed;
   const read = readOrganizationSearch(body);
+  const totalPages = companySearchTotalPages({
+    page: input.page,
+    perPage: input.perPage,
+    rawRows: read.rawRows,
+    reportedPages: reportedOrganizationPages(body),
+  });
   return {
     ...parsed,
+    totalPages,
     credits: 1,
     rawRows: read.rawRows,
     keptRows: parsed.organizations.length,
@@ -1362,4 +1425,80 @@ export async function searchApolloPeople(input: {
     firstRowKeys: read.firstRowKeys,
     firstOrgKeys: read.firstOrgKeys,
   };
+}
+
+/** One person from the free domain search. No email is copied. */
+export type DomainPerson = {
+  id: string;
+  name: string;
+  title: string;
+  headcount: string;
+};
+
+/**
+ * Free people search for one company. Same request as the Hunter reveal path.
+ * Credits stay 0. The email is not read off this response.
+ */
+export async function searchPeopleAtDomain(input: {
+  domain: string;
+  org: string;
+  apiKey: string;
+  fetchImpl?: ApolloFetch;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+}): Promise<{ failure: string } | { people: DomainPerson[]; credits: 0 }> {
+  const called = await apolloCall(
+    input.fetchImpl ?? fetch,
+    apolloRequestUrl("mixed_people/api_search", apolloSearchParams({ domain: input.domain, org: input.org })),
+    input.apiKey,
+    input.maxRetries ?? 1,
+    input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    input.timeoutMs ?? 8_000,
+  );
+  if ("failure" in called) return { failure: called.failure };
+  const { body } = await readJson(called.response, input.apiKey);
+  const searchClass = classifyApolloSearch(called.response.status, body, called.response.headers);
+  if ("failure" in searchClass) return { failure: searchClass.failure };
+  if (searchClass.empty) return { people: [], credits: 0 };
+  const record = asRecord(body);
+  const people = Array.isArray(record?.people) ? record.people : [];
+  const parsed: DomainPerson[] = [];
+  for (const item of people) {
+    const row = asRecord(item);
+    const id = text(row?.id);
+    if (!row || !id) continue;
+    const name = text(row.name) || [text(row.first_name), text(row.last_name)].filter(Boolean).join(" ");
+    const facts = searchPersonFacts(body, id);
+    parsed.push({ id, name, title: text(row.title), headcount: facts.headcount });
+  }
+  return { people: parsed, credits: 0 };
+}
+
+/**
+ * One paid people/match. Phone, personal email, and waterfall stay off.
+ * A completed 2xx costs 1 credit, including an empty person.
+ * A transport failure or a non-2xx costs 0 here. The caller decides whether to retry.
+ */
+export async function revealApolloPerson(input: {
+  personId: string;
+  apiKey: string;
+  fetchImpl?: ApolloFetch;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+}): Promise<{ failure: string; credits: 0 } | { person: ApolloReveal | null; credits: 1; empty: boolean }> {
+  const called = await apolloCall(
+    input.fetchImpl ?? fetch,
+    apolloRequestUrl("people/match", apolloRevealParams(input.personId)),
+    input.apiKey,
+    input.maxRetries ?? 1,
+    input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    input.timeoutMs ?? 12_000,
+  );
+  if ("failure" in called) return { failure: called.failure, credits: 0 };
+  const { body } = await readJson(called.response, input.apiKey);
+  const revealClass = classifyApolloReveal(called.response.status, body, called.response.headers);
+  if ("failure" in revealClass) return { failure: revealClass.failure, credits: 0 };
+  return { person: revealClass.empty ? null : readApolloReveal(body), credits: 1, empty: revealClass.empty };
 }

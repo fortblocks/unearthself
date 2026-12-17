@@ -18,8 +18,10 @@ import {
   clearLeakedDrafts,
   clearUnsourcedSitePredrafts,
   cocoBlockReasons,
+  clearNeedsResearch,
   markNeedsResearch,
   noteArcherWoken,
+  noteResearchedNoFact,
   readOutreachMap,
   replaceUnsentNoHookDraft,
   settleStaleNoHookDraft,
@@ -568,6 +570,20 @@ export async function predraftFiledLeads(options?: {
         if (marked) needsResearch.push(company.id);
         continue;
       }
+      if (!isSourcedFact(company)) {
+        const packed = (await readOutreachMap(redis)).get(company.id);
+        if (!packed?.researchedNoFact) {
+          await noteResearchedNoFact(company.id, {
+            reason: "No sourced fact on the card.",
+            checkedOn: today,
+          });
+        }
+        const stamped = (await readOutreachMap(redis)).get(company.id);
+        if (!stamped?.researchedNoFact) {
+          await redis.decr(predraftCounterKey(today));
+          continue;
+        }
+      }
       const outcome = await storeBackgroundDraft({
         company,
         subject: letter.subject,
@@ -588,6 +604,8 @@ export async function predraftFiledLeads(options?: {
       }
       drafted.push(company.id);
       if (!isSourcedFact(company) && !noHookSlotFilled()) continue;
+      const ready = isSourcedFact(company) || Boolean((await readOutreachMap(redis)).get(company.id)?.researchedNoFact);
+      if (!ready) continue;
       const woken = await wake.wake(company.id, options?.fetchImpl);
       if (woken.called && woken.status >= 200 && woken.status < 300) cocoWoken += 1;
     }
@@ -611,12 +629,19 @@ export async function predraftFiledLeads(options?: {
       const marked = await markNeedsResearch(company.id);
       if (marked) needsResearch.push(company.id);
       const woken = await archerPredraftWake.wake(company.id, options?.fetchImpl);
+      if (woken.called) await noteArcherWoken(company.id);
       if (!woken.called || woken.status < 200 || woken.status >= 300) {
         await redis.decr(predraftCounterKey(today));
+        if (woken.called) {
+          await noteResearchedNoFact(company.id, {
+            reason: "Research wake did not return a pack.",
+            checkedOn: today,
+          });
+          await clearNeedsResearch(company.id);
+        }
         continue;
       }
       archerWoken += 1;
-      await noteArcherWoken(company.id);
     }
   }
   if (options?.funnel) {
