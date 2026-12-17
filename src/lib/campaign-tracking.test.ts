@@ -76,7 +76,7 @@ test("tags record campaign, geography, headcount band, hook quality, and the var
   assert.equal(hookQuality({}), "none");
 });
 
-test("variants rotate evenly inside a campaign and geography, and no-hook stays out", () => {
+test("variants rotate evenly inside a campaign and geography, and no-hook uses the -nh set", () => {
   const rows = assignCopyVariants([
     { campaignId: "brief:tech", geoBucket: "US", hookQuality: "strong" as const },
     { campaignId: "brief:tech", geoBucket: "US", hookQuality: "none" as const },
@@ -84,10 +84,11 @@ test("variants rotate evenly inside a campaign and geography, and no-hook stays 
     { campaignId: "brief:tech", geoBucket: "US", hookQuality: "strong" as const },
     { campaignId: "brief:tech", geoBucket: "AB", hookQuality: "strong" as const },
     { campaignId: "brief:ca-bcorp", geoBucket: "US", hookQuality: "strong" as const },
+    { campaignId: "brief:tech", geoBucket: "US", hookQuality: "none" as const },
   ]);
   assert.deepEqual(
     rows.map((row) => row.copyVariantId),
-    ["us-v1-values", "no-hook", "us-v2-direct", "us-v3-question", "us-v1-values", "us-v1-values"],
+    ["us-v1-values", "us-v1-values-nh", "us-v2-direct", "us-v3-question", "us-v1-values", "us-v1-values", "us-v2-direct-nh"],
   );
 });
 

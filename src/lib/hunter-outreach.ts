@@ -27,12 +27,13 @@ import {
   letterSpecifics,
   letterVoiceReference,
   NEEDS_RESEARCH_REASON,
+  usableFirstName,
 } from "./coco-letter.ts";
 import { setCocoDraftStatus } from "./coco-draft-server.ts";
 import { normalizeIntro, normalizeSignOff } from "./letter-wording.ts";
 import { noteCocoWakeFailure } from "./coco-wake.ts";
 import { humanizerCheck, type LetterReference } from "./humanizer.ts";
-import { isStyleVariantId, styleVariantTemplateCheck } from "./coco-variants.ts";
+import { approvedVariantCheck, isApprovedVariantId, isNoHookVariantId } from "./coco-variants.ts";
 import { draftTrackingFields, type PerformanceTags } from "./campaign-tracking.ts";
 import { NO_HOOK_DRIFT_CHECK, noHookDriftCheck, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import { draftHasPrice, draftProblems } from "./lead-copy.ts";
@@ -1912,6 +1913,8 @@ export type CocoJoin = {
   letterSignal?: string;
   /** Set for a no-hook letter. The desk checks this sentence instead of a hook. */
   voiceReference?: LetterReference;
+  /** Approved variant id on the stored draft. The desk humanizer uses it for the values exception. */
+  variantId?: string;
 };
 
 function shownDraftSources(draft: OutreachDraft | undefined): DraftSource[] {
@@ -1956,7 +1959,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
   const hasDraft = Boolean(draft?.subject || draft?.body || draft?.editedBody);
   const specifics = letterSpecifics(company);
   const reference = letterVoiceReference(company, draft);
-  const voice = humanizerCheck(shownSubject, body, reference, company);
+  const voice = humanizerCheck(shownSubject, body, reference, company, draft?.variantId);
   const voiceReference = "hookText" in reference ? undefined : reference;
   const letterCheck = hasDraft ? draftRejectionCheck(shownSubject, body, company.org) : null;
   const greetingNote = body.startsWith("Hello,") ? "No usable first name. The greeting is Hello." : "";
@@ -1990,6 +1993,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     cardHook: company.hook?.text?.trim() ?? "",
     letterSignal: specifics.signalNote,
     voiceReference,
+    variantId: draft?.variantId,
   };
 }
 
@@ -2295,11 +2299,13 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
     const draft = record.drafts[key];
     if (!draft) return;
     const copy = activeDraftCopy(draft);
-    if (draft.variantId && isStyleVariantId(draft.variantId) && draft.noHook !== true) {
-      const variant = styleVariantTemplateCheck({
+    if (draft.variantId && isApprovedVariantId(draft.variantId)) {
+      const variant = approvedVariantCheck({
         variantId: draft.variantId,
         subject: copy.subject,
         body: copy.body,
+        company: company.org,
+        firstName: usableFirstName(company.buyerName),
         hook: company.hook?.text,
       });
       if (!variant.ok) {
@@ -2311,6 +2317,18 @@ export async function applyDraftVoiceCheck(company: Company, touch: number) {
         checked = false;
         return;
       }
+      const reference = isNoHookVariantId(draft.variantId)
+        ? { sourcedFact: company.org.trim() }
+        : { hookText: (company.hook?.text ?? "").replace(/\u2014/g, ",").trim() };
+      const voice = draftHumanizer(copy.subject, copy.body, reference, company, draft.variantId);
+      draft.humanizerPass = voice.pass;
+      draft.humanizerNotes = voice.notes;
+      if (voice.pass) delete record.draftRejected;
+      else record.draftRejected = { at: new Date().toISOString(), check: "humanizer" };
+      record.drafts = { ...record.drafts, [key]: draft };
+      await writeOutreachRecord(redis, record);
+      checked = voice.pass;
+      return;
     }
     if (draft.noHook === true && noHookSlotsAllowPreClear(company)) {
       const match = noHookTemplateMatches(company, copy.subject, copy.body, link);

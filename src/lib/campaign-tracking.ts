@@ -6,7 +6,7 @@
  */
 
 import { companyCountry } from "../data/hunter-profile.ts";
-import { NO_HOOK_VARIANT_ID, styleVariantAt, type StyleVariantId } from "./coco-variants.ts";
+import { isStyleVariantId, styleVariantAt, type ApprovedVariantId } from "./coco-variants.ts";
 
 export const HEADCOUNT_BANDS = ["<11", "11-50", "51-200", "201-500", "501-2000", ">2000", "unknown"] as const;
 export type HeadcountBand = (typeof HEADCOUNT_BANDS)[number];
@@ -111,15 +111,15 @@ export type VariantAssignment = {
   hookQuality: HookQuality;
 };
 
-/** Even rotation inside each campaign, geography, and hook-quality band. `none` is always `no-hook`. */
-export function assignCopyVariants<T extends VariantAssignment>(rows: readonly T[]): (T & { copyVariantId: StyleVariantId | typeof NO_HOOK_VARIANT_ID })[] {
+/** Even rotation inside each campaign, geography, and hook-quality band. No hook rotates the -nh ids. */
+export function assignCopyVariants<T extends VariantAssignment>(rows: readonly T[]): (T & { copyVariantId: ApprovedVariantId })[] {
   const counts = new Map<string, number>();
   return rows.map((row) => {
-    if (row.hookQuality === "none") return { ...row, copyVariantId: NO_HOOK_VARIANT_ID };
-    const key = `${row.campaignId}|${row.geoBucket}|${row.hookQuality}`;
+    const hooked = row.hookQuality !== "none";
+    const key = `${row.campaignId}|${row.geoBucket}|${hooked ? row.hookQuality : "none"}`;
     const index = counts.get(key) ?? 0;
     counts.set(key, index + 1);
-    return { ...row, copyVariantId: styleVariantAt(index) };
+    return { ...row, copyVariantId: styleVariantAt(index, hooked) };
   });
 }
 
@@ -246,7 +246,11 @@ export function performanceReadout(rows: readonly TrackedCompany[]): Performance
 }
 
 function variantNotes(campaignId: string, variants: readonly PerformanceSlice[]) {
-  const mine = variants.filter((slice) => slice.key.startsWith(`${campaignId}|`) && !slice.key.endsWith(`|${NO_HOOK_VARIANT_ID}`));
+  const mine = variants.filter((slice) => {
+    if (!slice.key.startsWith(`${campaignId}|`)) return false;
+    const variantId = slice.key.slice(campaignId.length + 1);
+    return isStyleVariantId(variantId);
+  });
   if (mine.length === 0) return [];
   if (mine.some((slice) => slice.sent < VARIANT_COMPARE_SENDS)) {
     return [`${campaignId} variants are not compared until each has ${VARIANT_COMPARE_SENDS} sends.`];

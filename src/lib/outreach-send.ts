@@ -11,6 +11,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { letterVoiceReference } from "./coco-letter.ts";
+import { isApprovedVariantId, isNoHookVariantId } from "./coco-variants.ts";
 import { storedFooterReason, STORED_FOOTER_REASON } from "./footer-scan.ts";
 import { NO_HOOK_TEMPLATE_DRIFT, noHookSlotsAllowPreClear, noHookTemplateMatches } from "./no-hook-match.ts";
 import type { GmailSender } from "./gmail-sender.ts";
@@ -197,7 +198,7 @@ function failureKind(error: unknown): { result: "failed" | "unknown"; reason: st
   return { result: "unknown", reason: "unknown" };
 }
 
-type StoredCopy = { subject: string; body: string; draft: { noHook?: boolean } | undefined };
+type StoredCopy = { subject: string; body: string; draft: { noHook?: boolean; variantId?: string } | undefined };
 
 function storedCopy(record: OutreachRecord | null, touch: number): StoredCopy | null {
   if (touch !== 1 && touch !== 2 && touch !== 3) return null;
@@ -313,6 +314,7 @@ async function loadSendable(cardId: string, touch: number) {
     subject: copy.subject,
     letter: copy.body,
     unsubscribeUrl: link,
+    variantId: copy.draft?.variantId,
   });
   if (!rendered || !rendered.text.includes(link) || !rendered.html.includes(link)) {
     throw new OutreachPreviewError("unsubscribe");
@@ -415,7 +417,13 @@ export async function assessOutreachSend(input: {
   }
   const link = unsubscribeUrl(company.id);
   const letter = letterBodyForSend(copy.body, link);
-  const voice = humanizerCheck(copy.subject, letter, letterVoiceReference(company, copy.draft), company);
+  const variantId = copy.draft?.variantId ?? "";
+  const reference = !isApprovedVariantId(variantId)
+    ? letterVoiceReference(company, copy.draft)
+    : isNoHookVariantId(variantId)
+      ? { sourcedFact: company.org.trim() }
+      : { hookText: (company.hook?.text ?? "").replace(/\u2014/g, ",").trim() };
+  const voice = humanizerCheck(copy.subject, letter, reference, company, variantId);
   if (!voice.pass) {
     input.gates.humanizer = false;
     return { ok: false, reason: "humanizer", rules: voice.notes, recipient, subject: copy.subject };
@@ -481,6 +489,7 @@ export async function assessOutreachSend(input: {
     subject: copy.subject,
     letter: copy.body,
     unsubscribeUrl: link,
+    variantId: copy.draft?.variantId,
   });
   if (!rendered || !rendered.text.includes(link) || !rendered.html.includes(link)) {
     input.gates.unsubscribe = false;
