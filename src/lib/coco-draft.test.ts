@@ -53,6 +53,19 @@ function card(partial: Partial<Company> & { id: string }): Company {
     buyerTitle: "People Lead",
     email: partial.email ?? `ada@${partial.id}.example.com`,
     emailSource: "https://example.com/contact",
+    place: partial.place ?? "Calgary, Alberta, Canada",
+    consent:
+      "consent" in partial
+        ? partial.consent
+        : {
+            country: "Canada",
+            publishedEmailUrl: "https://example.com/contact",
+            checkedOn: "2026-12-01",
+            noUnsolicitedStatement: "yes",
+            roleFit: "People lead for the team a retreat is offered to.",
+            recordedAt: "2026-12-02T15:00:00.000Z",
+            writer: "desk@unearthself.xyz",
+          },
     timingNote: "",
     timingScore: 0,
     status: "watch",

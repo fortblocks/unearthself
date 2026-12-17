@@ -209,7 +209,7 @@ function chrisCard(id: string, org: string) {
 
 async function readyCards(redis: ReturnType<typeof memoryRedis>, specs: Array<{ id: string; org: string; email?: string }>) {
   const cards = specs.map((spec) => {
-    const card = spec.email ? company({ ...chrisCard(spec.id, spec.org), email: spec.email }) : chrisCard(spec.id, spec.org);
+    const card = company({ ...chrisCard(spec.id, spec.org), email: spec.email ?? `ada@${spec.id}.example` });
     const letter = passingLetter(card);
     return { card, body: letter.body, subject: letter.subject };
   });
@@ -587,8 +587,8 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.equal(issued.ok, true);
     if (!issued.ok) return;
     await storeGrant(redis, new Date(GRANTED).toISOString());
-    const first = chrisCard("copy-one", "Copy One");
-    const second = chrisCard("copy-two", "Copy Two");
+    const first = { ...chrisCard("copy-one", "Copy One"), email: "ada@copy-one.example" };
+    const second = { ...chrisCard("copy-two", "Copy Two"), email: "ada@copy-two.example" };
     const refused = company({
       id: "copy-refused",
       org: "Copy Refused",
@@ -724,7 +724,7 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     await storeGrant(redis, new Date(GRANTED).toISOString());
     const [other, allowed] = await readyCards(redis, [
       { id: "other-to", org: "Other Recipient", email: "ada@northwind.example" },
-      { id: "chris-to", org: "Chris Recipient" },
+      { id: "chris-to", org: "Chris Recipient", email: HUMAN_SEND_ACCOUNT },
     ]);
     assert.ok(other && allowed);
     const mixed = await withStaff(cookie, ORIGIN, () =>
@@ -967,6 +967,68 @@ describe("desk preview and send", { concurrency: 1 }, () => {
     assert.deepEqual(bulk.blockedIds, [legacy.id]);
     assert.equal(bulk.results.find((item) => item.cardId === legacy.id)?.reason, CONSENT_LEGACY_UNSTAMPED);
     assert.equal(bulk.results.find((item) => item.cardId === clear.id)?.ok, true);
+    assert.equal(gmailPosts.length, 1);
+  });
+
+  test("Send All stops after an unknown send and continues after a compliance refusal", async () => {
+    setHumanSendModeForTests("live");
+    const cookie = await staffCookie();
+    const issued = await withStaff(cookie, ORIGIN, () => issueGoogleCsrfToken());
+    assert.equal(issued.ok, true);
+    if (!issued.ok) return;
+    await storeGrant(redis, new Date(GRANTED).toISOString());
+    const [first, second] = await readyCards(redis, [
+      { id: "unknown-one", org: "Unknown One" },
+      { id: "unknown-two", org: "Unknown Two" },
+    ]);
+    assert.ok(first && second);
+    let calls = 0;
+    useGoogleFetchForTests(async () => {
+      calls += 1;
+      return Response.json({ error: "rejected" }, { status: 500 });
+    });
+    const stopped = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [first.id, second.id], csrfToken: issued.token }),
+    );
+    assert.equal(stopped.results[0]?.result, "unknown");
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.stopReason, "unknown");
+    assert.equal(stopped.results[1]?.result, "stopped");
+    assert.equal(stopped.results[1]?.reason, "unknown");
+    assert.equal(calls, 1);
+
+    useGoogleFetchForTests(async (input, init) => {
+      const url = String(input);
+      if (url !== GMAIL_SEND) throw new Error(`unexpected fetch ${url}`);
+      const body = typeof init?.body === "string" ? init.body : "";
+      const raw = JSON.parse(body) as { raw?: string };
+      gmailPosts.push(Buffer.from(raw.raw ?? "", "base64url").toString("utf8"));
+      return Response.json({ id: `msg-${gmailPosts.length}`, threadId: "thread-1" });
+    });
+    gmailPosts.length = 0;
+    const suite = company({
+      id: "suite-bulk",
+      org: "Suite Co",
+      domain: "grindstonepaving.com",
+      email: HUMAN_SEND_ACCOUNT,
+      sourceUrl: "https://grindstonepaving.com/about",
+      emailSource: "https://grindstonepaving.com/contact",
+      whySources: [{ url: "https://grindstonepaving.com/about", label: "About" }],
+    });
+    const clear = chrisCard("after-suite", "After Suite");
+    const suiteLetter = passingLetter(suite);
+    const clearLetter = passingLetter(clear);
+    await seedBook(redis, [
+      { card: suite, body: suiteLetter.body, subject: suiteLetter.subject },
+      { card: clear, body: clearLetter.body, subject: clearLetter.subject },
+    ]);
+    const continued = await withStaff(cookie, ORIGIN, () =>
+      runSendDeskOutreachAll({ cardIds: [suite.id, clear.id], csrfToken: issued.token }),
+    );
+    assert.equal(continued.results[0]?.reason, "compliance");
+    assert.equal(continued.results[0]?.result, "refused");
+    assert.equal(continued.stopped, false);
+    assert.equal(continued.results[1]?.ok, true, continued.results[1]?.reason);
     assert.equal(gmailPosts.length, 1);
   });
 });

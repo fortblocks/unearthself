@@ -262,6 +262,15 @@ describe("staff test card", { concurrency: 1 }, () => {
     useRedisClientForTests(redis as unknown as LeadsRedis);
     const today = edmontonToday();
     const real = eligible({ id: "real-card", filedOn: today, email: "ada@example.com", domain: "real.example.com", hunterScore: 10, cocoDraft: "pending" });
+    real.consent = {
+      country: "Canada",
+      publishedEmailUrl: "https://example.com/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-01T12:00:00.000Z",
+      writer: "Chris",
+    };
     await redis.set(LEADS_KEY, { ...emptyBook(), companies: [real] });
     await redis.set(HUNTER_KEY, { filedOn: today, filedToday: 3, callsOn: today, callsToday: 1 });
     const response = await post("staff-test@example.com", WRITE);
@@ -387,6 +396,15 @@ describe("staff test card", { concurrency: 1 }, () => {
       },
       { hook: false },
     );
+    unsourcedReal.consent = {
+      country: "Canada",
+      publishedEmailUrl: "https://example.com/team",
+      checkedOn: "2026-12-01",
+      noUnsolicitedStatement: "yes",
+      roleFit: "People Lead books team offsites.",
+      recordedAt: "2026-12-01T12:00:00.000Z",
+      writer: "Chris",
+    };
     const archerUrl = process.env[ARCHER_WAKE_ENV.url];
     const archerKey = process.env[ARCHER_WAKE_ENV.key];
     const archerHeader = process.env[ARCHER_WAKE_ENV.header];

@@ -7,7 +7,7 @@
 
 import { applyCountryHold, companyCountry, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
 import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
-import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies, searchApolloPeople, type ApolloOrganization, type ApolloPersonHit } from "./apollo.ts";
+import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies, searchApolloPeople, type ApolloOrganization, type ApolloPersonHit, type CompanySearchInput } from "./apollo.ts";
 import { applyHunterApolloEmail, applyHunterOrgState, clearHunterEmailConsent, commitHunterConsent } from "./hunter-consent.ts";
 import {
   acceptPage,
@@ -55,6 +55,7 @@ import {
 } from "./hunter-cap.ts";
 import { apolloLogNote, appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
+import { logCompliance, routeCompliance } from "./compliance-route.ts";
 import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
 import { hunterPullKnownDomains } from "./leads-purge.ts";
 import {
@@ -1002,6 +1003,23 @@ function logFiling(entry: { id: string; domain: string; reason: string; matchedI
  * Existing nightly fields (why, buyer, batch, source) stay as they were.
  * A card that is not newly filed records a named drop.
  */
+function reserveStamp(
+  company: Company,
+  companies: Company[],
+  opts: { today: string; dnc?: { domain: string; email?: string }[] },
+): Company {
+  const decision = routeCompliance({
+    company,
+    companies,
+    dnc: opts.dnc ?? [],
+    point: "reserved",
+    on: opts.today,
+    prior: company.complianceStamps,
+  });
+  logCompliance("reserved", decision);
+  return { ...company, complianceStamps: decision.stamps };
+}
+
 export function fileHunterCards(
   companies: Company[],
   cards: HunterCard[],
@@ -1077,6 +1095,7 @@ export function fileHunterCards(
         applyCountryHold(assignEnrichment(blankCompany({ ...card, domain }, id, opts.today, opts.segmentMap), opts.today)),
       );
       next.unshift(filedCard);
+      next[0] = reserveStamp(next[0] ?? filedCard, next, opts);
       if (collision) {
         noteDrop("id-collision");
         collisionDomains.push(domain);
@@ -1133,6 +1152,7 @@ export function fileHunterCards(
         })
       : mergedCard;
     const changed = JSON.stringify(existing) !== JSON.stringify(next[index]);
+    if (next[index]) next[index] = reserveStamp(next[index], next, opts);
     noteDrop("merged-existing");
     logFiling({ id: existing.id, domain, reason: "merged-existing", matchedId: existing.id, changed });
     updated += 1;
@@ -2164,6 +2184,8 @@ function otherCanadaQueue(queue: CampaignQueue): "cities" | "canada" | null {
   return null;
 }
 
+type StageSearch = (input: { segmentId: string; queue: CampaignQueue; page: number; perPage: number }) => CompanySearchInput | null;
+
 async function prepareCampaignDrafts(
   redis: { get<T>(key: string): Promise<T | null>; set(key: string, value: unknown): Promise<unknown>; incrby?: (key: string, amount: number) => Promise<number> },
   input: {
@@ -2173,6 +2195,8 @@ async function prepareCampaignDrafts(
     excludedDomains: ReadonlySet<string>;
     companies: Company[];
     timeLeft: () => number;
+    /** When set, the company-page search uses this input. Null means that page is not searched. */
+    stageSearch?: StageSearch;
   },
 ): Promise<{
   drafts: HunterDraft[];
@@ -2242,15 +2266,26 @@ async function prepareCampaignDrafts(
     for (const regionName of ["canada", "us"] as const) {
       const sizeKey = regionName === "canada" ? "canadaSize" : "usSize";
       if (state[sizeKey] != null) continue;
+      const stagedSize = input.stageSearch?.({
+        segmentId: segment.id,
+        queue: regionName,
+        page: 1,
+        perPage: 1,
+      });
+      if (input.stageSearch && !stagedSize) {
+        console.info(JSON.stringify({ hunter: "staged-search", result: "blocked", reason: "no-entry-filter" }));
+        continue;
+      }
       const sized = await searchCompanies({
-        ...campaignCompanySearchInput({
-          queue: regionName,
-          industries: segment.industries,
-          employeeRange: state.employeeRange,
-          page: 1,
-          perPage: 1,
-          countryOnly: true,
-        }),
+        ...(stagedSize ??
+          campaignCompanySearchInput({
+            queue: regionName,
+            industries: segment.industries,
+            employeeRange: state.employeeRange,
+            page: 1,
+            perPage: 1,
+            countryOnly: true,
+          })),
         apiKey: key,
         sleep: async () => {},
         timeoutMs: Math.min(12_000, input.timeLeft()),
@@ -2279,6 +2314,17 @@ async function prepareCampaignDrafts(
     taken = collected.taken;
     let pulledThis = false;
     if (taken.length === 0 && needsAnotherPage(state, queue) && key && input.timeLeft() > 5_000) {
+      const staged = input.stageSearch?.({
+        segmentId: segment.id,
+        queue,
+        page: state.nextPage[queue],
+        perPage: 100,
+      });
+      if (input.stageSearch && !peopleFirst && !staged) {
+        console.info(JSON.stringify({ hunter: "staged-search", result: "blocked", reason: "no-entry-filter" }));
+        return null;
+      }
+      if (staged) console.info(JSON.stringify({ hunter: "staged-search", result: "clear", segment: segment.id, queue }));
       const searched = peopleFirst
         ? await searchApolloPeople({
             locations: target.locations,
@@ -2289,13 +2335,14 @@ async function prepareCampaignDrafts(
             timeoutMs: Math.min(20_000, input.timeLeft()),
           })
         : await searchCompanies({
-            ...campaignCompanySearchInput({
-              queue,
-              industries: segment.industries,
-              employeeRange: state.employeeRange,
-              page: state.nextPage[queue],
-              perPage: 100,
-            }),
+            ...(staged ??
+              campaignCompanySearchInput({
+                queue,
+                industries: segment.industries,
+                employeeRange: state.employeeRange,
+                page: state.nextPage[queue],
+                perPage: 100,
+              })),
             apiKey: key,
             sleep: async () => {},
             timeoutMs: Math.min(20_000, input.timeLeft()),
@@ -2481,6 +2528,8 @@ export async function runHunterBatch(
       verifiedEmail: number;
       contactReady: number;
     };
+    /** Live cron passes the staged planner. Other callers keep the signed-segment search. */
+    stageSearch?: StageSearch;
   },
 ): Promise<
   | { ok: true; skipped: "paused" | "cards" | "busy" | "killed" | "hours"; callsToday: number; filedToday: number }
@@ -2722,6 +2771,7 @@ export async function runHunterBatch(
           excludedDomains,
           companies,
           timeLeft: () => runClock.clip(20_000),
+          stageSearch: hooks?.stageSearch,
         });
         const drawn = batch.drafts.length;
         drafts = batch.drafts.filter((draft) => {

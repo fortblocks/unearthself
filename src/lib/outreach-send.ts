@@ -31,6 +31,7 @@ import {
   letterBodyForSend,
   OUTREACH_SENDER_IDENTIFICATION_PLACEHOLDER,
   qualifyingFailures,
+  readOutreachMap,
   readOutreachRecord,
   recordHumanOutreachSend,
   unsubscribeUrl,
@@ -47,7 +48,8 @@ import {
   openConflicts,
 } from "./consent-conflict.ts";
 import { consentSendRefusal } from "./lead-consent.ts";
-import { edmontonToday, type Company } from "./lead-score.ts";
+import { logCompliance, routeCompliance, storeComplianceStamps } from "./compliance-route.ts";
+import { edmontonToday, normalizeDomain, type Company } from "./lead-score.ts";
 import { getRedisClient, loadBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
 import { buildOutreachRfc822, HUMAN_SEND_FROM, outreachMessageId, renderOutreachParts } from "./outreach-rfc822.ts";
@@ -357,7 +359,8 @@ export async function assessOutreachSend(input: {
     return { ok: false, reason: "unavailable", rules: [], recipient: "", subject: "" };
   }
   const loaded = await loadBook();
-  const company = loaded.storage === "redis" ? loaded.book.companies.find((item) => item.id === input.cardId) : undefined;
+  const bookCompanies = loaded.storage === "redis" ? loaded.book.companies : [];
+  const company = loaded.storage === "redis" ? bookCompanies.find((item) => item.id === input.cardId) : undefined;
   if (!company) return { ok: false, reason: "unknown-card", rules: [], recipient: "", subject: "" };
   const recipient = mailbox(company.email);
   if (countryHoldReason(company)) {
@@ -520,6 +523,41 @@ export async function assessOutreachSend(input: {
     return { ok: false, reason: "sender-account", rules: [], recipient, subject: copy.subject };
   }
   input.gates.account = true;
+  if (!redis.hgetall) {
+    logCompliance("pre-send", { draft: false, reason: "compliance check failed", dedupe: "held" });
+    input.gates.consent = false;
+    return { ok: false, reason: "compliance", rules: ["compliance check failed"], recipient, subject: copy.subject };
+  }
+  let records: Map<string, OutreachRecord>;
+  try {
+    records = await readOutreachMap(redis);
+  } catch {
+    logCompliance("pre-send", { draft: false, reason: "compliance check failed", dedupe: "held" });
+    input.gates.consent = false;
+    return { ok: false, reason: "compliance", rules: ["compliance check failed"], recipient, subject: copy.subject };
+  }
+  const compliance = routeCompliance({
+    company,
+    companies: bookCompanies,
+    dnc,
+    records,
+    optOuts: record?.optedOutAt
+      ? [{ domain: company.domain, email: record.optOutScope === "company" ? "" : company.email }]
+      : [],
+    point: "pre_send",
+    on: today,
+    prior: company.complianceStamps,
+  });
+  logCompliance("pre-send", compliance);
+  const stamped = await storeComplianceStamps(company.id, compliance.stamps);
+  if (!compliance.draft) {
+    input.gates.consent = false;
+    return { ok: false, reason: "compliance", rules: [compliance.reason], recipient, subject: copy.subject };
+  }
+  if (stamped !== "stored") {
+    input.gates.consent = false;
+    return { ok: false, reason: "compliance", rules: ["compliance check failed"], recipient, subject: copy.subject };
+  }
   return {
     ok: true,
     reason: "",
@@ -703,24 +741,69 @@ export async function sendOutreachNow(input: {
   }
 
   if (beforeSendRaw) await beforeSendRaw();
-  let sendingCompany = company;
-  try {
-    const freshBook = await loadBook();
-    const fresh =
-      freshBook.storage === "redis" ? freshBook.book.companies.find((item) => item.id === input.cardId) : undefined;
-    if (!fresh || openConflicts(consentConflictsForSend(fresh)).length > 0) {
-      gates.consent = false;
-      await releaseCap(redis, capKey);
-      await releaseClaim(redis, claimKey);
-      return finish("refused", CONSENT_CONFLICT_OPEN);
-    }
-    sendingCompany = fresh;
-  } catch {
+  const domainLock = normalizeDomain(company.domain);
+  const lockKey = `unearth:compliance:domain-lock:v1:${domainLock}`;
+  if (!domainLock || !redis.hgetall) {
     gates.consent = false;
     await releaseCap(redis, capKey);
     await releaseClaim(redis, claimKey);
-    return finish("refused", CONSENT_CONFLICT_OPEN);
+    return finish("refused", "compliance", ["compliance check failed"]);
   }
+  const locked = await redis.set(lockKey, input.cardId, { nx: true, ex: 120 });
+  if (locked !== "OK") {
+    gates.consent = false;
+    await releaseCap(redis, capKey);
+    await releaseClaim(redis, claimKey);
+    return finish("refused", "compliance", ["one person per company"]);
+  }
+  let sendingCompany = company;
+  try {
+    try {
+      const freshBook = await loadBook();
+      const fresh =
+        freshBook.storage === "redis" ? freshBook.book.companies.find((item) => item.id === input.cardId) : undefined;
+      if (!fresh || openConflicts(consentConflictsForSend(fresh)).length > 0) {
+        gates.consent = false;
+        await releaseCap(redis, capKey);
+        await releaseClaim(redis, claimKey);
+        return await finish("refused", CONSENT_CONFLICT_OPEN);
+      }
+      const freshDnc = await loadDoNotContact(redis);
+      const freshRecords = await readOutreachMap(redis);
+      const freshRecord = freshRecords.get(input.cardId) ?? null;
+      const again = routeCompliance({
+        company: fresh,
+        companies: freshBook.book.companies,
+        dnc: freshDnc,
+        records: freshRecords,
+        optOuts: freshRecord?.optedOutAt
+          ? [{ domain: fresh.domain, email: freshRecord.optOutScope === "company" ? "" : fresh.email }]
+          : [],
+        point: "pre_send",
+        on: today,
+        prior: fresh.complianceStamps,
+      });
+      logCompliance("pre-send", again);
+      const stamped = await storeComplianceStamps(fresh.id, again.stamps);
+      if (!again.draft) {
+        gates.consent = false;
+        await releaseCap(redis, capKey);
+        await releaseClaim(redis, claimKey);
+        return await finish("refused", "compliance", [again.reason]);
+      }
+      if (stamped !== "stored") {
+        gates.consent = false;
+        await releaseCap(redis, capKey);
+        await releaseClaim(redis, claimKey);
+        return await finish("refused", "compliance", ["compliance check failed"]);
+      }
+      sendingCompany = fresh;
+    } catch {
+      gates.consent = false;
+      await releaseCap(redis, capKey);
+      await releaseClaim(redis, claimKey);
+      return await finish("refused", CONSENT_CONFLICT_OPEN);
+    }
 
   let sent: { id: string; threadId: string };
   try {
@@ -768,6 +851,9 @@ export async function sendOutreachNow(input: {
     conflictOpen,
     consentCard,
   });
-  if (!recorded.ok) return finish("sent", `record:${recorded.error}`);
-  return finish("sent", "");
+  if (!recorded.ok) return await finish("sent", `record:${recorded.error}`);
+  return await finish("sent", "");
+  } finally {
+    await redis.del?.(lockKey);
+  }
 }

@@ -219,14 +219,21 @@ function searchInput(scope: SearchScope, page: number, perPage: number): Company
   };
 }
 
+/** The company-search input for one scope. Null when that scope does not exist. */
+export function stagedSearchInput(campaignId: string, scopeIndex = 0, page = 1, perPage = 100): CompanySearchInput | null {
+  const scope = searchScopes(campaignId)[scopeIndex];
+  if (!scope) return null;
+  return searchInput(scope, page, perPage);
+}
+
 /**
  * The Apollo company-search body for one scope.
  * Keywords are always set: an empty list, or only "b corp". Omitting them would send the six default fit tags.
  */
 export function apolloEntryQuery(campaignId: string, scopeIndex = 0, page = 1, perPage = 100) {
-  const scope = searchScopes(campaignId)[scopeIndex];
-  if (!scope) return null;
-  return companySearchBody(searchInput(scope, page, perPage));
+  const input = stagedSearchInput(campaignId, scopeIndex, page, perPage);
+  if (!input) return null;
+  return companySearchBody(input);
 }
 
 /** Headquarters bucket. Null is outside Canada and the United States. */

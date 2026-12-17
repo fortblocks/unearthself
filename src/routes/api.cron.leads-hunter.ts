@@ -5,6 +5,7 @@ import { emptyHunterPredraftFunnel, logHunterPredraftFunnel } from "@/lib/hunter
 import { clearLeakedDrafts, clearUnsourcedSitePredrafts } from "@/lib/hunter-outreach";
 import { edmontonToday } from "@/lib/lead-score";
 import { runHunterBatch } from "@/lib/leads-hunter";
+import { stageCronSearch } from "@/lib/staged-search";
 
 /**
  * Vercel cron hits this with Authorization: Bearer $CRON_SECRET.
@@ -40,7 +41,7 @@ export const Route = createFileRoute("/api/cron/leads-hunter")({
           } catch {
             console.info(JSON.stringify({ coco: "rewake", error: "failed" }));
           }
-          const result = await runHunterBatch(now, { hunterGates: funnel });
+          const result = await runHunterBatch(now, { hunterGates: funnel, stageSearch: stageCronSearch });
           if (predraftFollowsHunter(result)) {
             try {
               await predraftFiledLeads({ funnel });

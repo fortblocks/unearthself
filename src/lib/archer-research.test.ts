@@ -170,8 +170,25 @@ function use(redis: ReturnType<typeof memoryRedis>) {
   return redis;
 }
 
+const DRAFT_CONSENT: NonNullable<Company["consent"]> = {
+  country: "Canada",
+  publishedEmailUrl: "https://northwind.example/team",
+  checkedOn: "2026-12-01",
+  noUnsolicitedStatement: "yes",
+  roleFit: "People Lead books team offsites.",
+  recordedAt: "2026-12-01T12:00:00.000Z",
+  writer: "Chris",
+};
+
 async function seed(redis: ReturnType<typeof memoryRedis>, companies: Company[]) {
   await redis.set(LEADS_KEY, { ...emptyBook(), companies });
+}
+
+async function seedReady(redis: ReturnType<typeof memoryRedis>, companies: Company[]) {
+  await seed(
+    redis,
+    companies.map((card) => (card.consent ? card : { ...card, consent: DRAFT_CONSENT })),
+  );
 }
 
 function openCountryCard(over: Partial<Company> & { id: string }): Company {
@@ -333,7 +350,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(needsArcherResearch(plain), false);
     assert.equal(needsArcherResearch(sourced), false);
     const redis = use(memoryRedis());
-    await seed(redis, [verified, fresh, plain, sourced, stale]);
+    await seedReady(redis, [verified, fresh, plain, sourced, stale]);
     await redis.hset(HUNTER_OUTREACH_KEY, { verified: skipped("verified"), plain: skipped("plain") });
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
@@ -405,7 +422,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
   test("a 401 research wake is recorded once and the card is marked noFact", async () => {
     const redis = use(memoryRedis());
     const verified = company({ id: "verified", filedOn: TODAY, hunterScore: 80 });
-    await seed(redis, [verified]);
+    await seedReady(redis, [verified]);
     await redis.hset(HUNTER_OUTREACH_KEY, { verified: skipped("verified") });
     process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
     process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
@@ -440,7 +457,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const redis = use(memoryRedis());
     const todayCard = company({ id: "today-card", filedOn: TODAY, hunterScore: 10 });
     const older = company({ id: "older-card", filedOn: shiftDay(TODAY, -1), hunterScore: 99 });
-    await seed(redis, [older, todayCard]);
+    await seedReady(redis, [older, todayCard]);
     await redis.set(predraftCounterKey(TODAY), HUNTER_DAILY_CARD_TARGET - 1);
     process.env[ARCHER_WAKE_ENV.url] = "https://hooks.example/archer";
     process.env[ARCHER_WAKE_ENV.key] = "archer-secret";
@@ -474,7 +491,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const redis = use(memoryRedis());
     const hooked = company({ id: "hooked", filedOn: TODAY });
     const signalled = company({ id: "signalled", filedOn: TODAY, org: "Harbor Example" });
-    await seed(redis, [hooked, signalled]);
+    await seedReady(redis, [hooked, signalled]);
     const marked = await predraftFiledLeads({ today: TODAY, fetchImpl: async () => ({ status: 200 }) });
     assert.deepEqual(marked.drafted.sort(), ["hooked", "signalled"]);
     assert.equal(readRecord(redis, "hooked")?.drafts?.["1"]?.noHook, true);
@@ -563,7 +580,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
   test("a fact pack with no sourced fact leaves the card ineligible for a hooked letter", async () => {
     const redis = use(memoryRedis());
     const card = company({ id: "notes-only", filedOn: TODAY });
-    await seed(redis, [card]);
+    await seedReady(redis, [card]);
     await predraftFiledLeads({ today: TODAY, fetchImpl: async () => ({ status: 200 }) });
     assert.equal(readRecord(redis, "notes-only")?.drafts?.["1"]?.noHook, true);
     assert.equal((readRecord(redis, "notes-only")?.drafts?.["1"]?.body ?? "").includes("I came across Northwind Example while looking for teams who might like a few days away from the office"), true);
@@ -660,7 +677,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const redis = use(memoryRedis());
     const meta = company({ id: "meta", filedOn: TODAY, hunterScore: 80 });
     const plain = company({ id: "plain-meta", filedOn: TODAY, org: "Harbor Example", hunterScore: 70 });
-    await seed(redis, [meta, plain]);
+    await seedReady(redis, [meta, plain]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.HUNTER_READ_TOKEN = "r".repeat(32);
     const posted = await handleArcherFacts(
@@ -728,7 +745,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(OUTREACH_SEND_ENABLED, true);
     const redis = use(memoryRedis());
     const quiet = company({ id: "quiet", filedOn: TODAY, buyerName: "Ada North", industry: "energy" });
-    await seed(redis, [quiet]);
+    await seedReady(redis, [quiet]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     const posted = await handleArcherFacts(
       new Request("https://www.unearthself.xyz/api/hunter/archer", {
@@ -769,7 +786,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     const redis = use(memoryRedis());
     const quiet = company({ id: "quiet", filedOn: TODAY, hunterScore: 40 });
     const sibling = company({ id: "sibling", filedOn: TODAY, org: "Harbor Example", hunterScore: 90 });
-    await seed(redis, [quiet, sibling]);
+    await seedReady(redis, [quiet, sibling]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     const badDate = await handleArcherFacts(
       new Request("https://www.unearthself.xyz/api/hunter/archer", {
@@ -1827,7 +1844,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
       apolloOrgId: "org-harbour",
     });
     assert.equal(leadOnDesk(card), false);
-    await seed(redis, [card]);
+    await seedReady(redis, [card]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
     process.env.COCO_DRAFT_WEBHOOK_KEY = "secret-key";
@@ -1981,7 +1998,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(card.hook, undefined);
     assert.equal(card.signals, undefined);
     assert.equal(card.facts, undefined);
-    await seed(redis, [card]);
+    await seedReady(redis, [card]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     let letter = "";
     const lines = await withInfo(async () => {
@@ -2027,6 +2044,12 @@ describe("archer predraft", { concurrency: 1 }, () => {
     });
     assert.equal(leadOnDesk(card), false);
     assert.equal(leadInPhaseOne(card), false);
+    card.consent = {
+      country: "United States",
+      state: "Colorado",
+      recordedAt: "2026-12-01T12:00:00.000Z",
+      writer: "Chris",
+    };
     await seed(redis, [card]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";
@@ -2090,6 +2113,12 @@ describe("archer predraft", { concurrency: 1 }, () => {
       apolloCountry: "",
       lineage: searchQueueLineage("us"),
     });
+    card.consent = {
+      country: "United States",
+      state: "Colorado",
+      recordedAt: "2026-12-01T12:00:00.000Z",
+      writer: "Chris",
+    };
     await seed(redis, [card]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     let letter = "";

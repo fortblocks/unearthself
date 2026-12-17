@@ -70,6 +70,11 @@ export function useRedisClientForTests(client: LeadsRedis | null) {
   testRedis = client;
 }
 
+/** True only while a test has installed the fake Redis. Production never has one. */
+export function complianceUsesTestBook() {
+  return testRedis != null;
+}
+
 /** Tests force the browser storage path. Production never sets this. */
 export function useNoRedisForTests(disabled: boolean) {
   noRedisForTests = disabled;

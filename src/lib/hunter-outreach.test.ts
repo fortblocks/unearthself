@@ -405,7 +405,20 @@ describe("coco lead book routes", { concurrency: 1 }, () => {
       { id: "other-booked", body: { type: "booked" } },
       { id: "other-skipped", body: { type: "draft_skipped", touch: 1, reason: "No retreat fit" } },
     ];
-    const draft = company({ id: "other-draft", domain: "draft.example", email: "ada@draft.example" });
+    const draft = company({
+      id: "other-draft",
+      domain: "draft.example",
+      email: "ada@draft.example",
+      consent: {
+        country: "Canada",
+        publishedEmailUrl: "https://draft.example/team",
+        checkedOn: "2026-12-01",
+        noUnsolicitedStatement: "yes",
+        roleFit: "People lead for the team a retreat is offered to.",
+        recordedAt: "2026-12-02T15:00:00.000Z",
+        writer: "desk@unearthself.xyz",
+      },
+    });
     await seed(redis, [
       ...cards,
       kept,
