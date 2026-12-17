@@ -784,12 +784,18 @@ export async function sendOutreachNow(input: {
         prior: fresh.complianceStamps,
       });
       logCompliance("pre-send", again);
-      await storeComplianceStamps(fresh.id, again.stamps);
+      const stamped = await storeComplianceStamps(fresh.id, again.stamps);
       if (!again.draft) {
         gates.consent = false;
         await releaseCap(redis, capKey);
         await releaseClaim(redis, claimKey);
         return await finish("refused", "compliance", [again.reason]);
+      }
+      if (stamped !== "stored") {
+        gates.consent = false;
+        await releaseCap(redis, capKey);
+        await releaseClaim(redis, claimKey);
+        return await finish("refused", "compliance", ["compliance check failed"]);
       }
       sendingCompany = fresh;
     } catch {

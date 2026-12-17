@@ -17,7 +17,7 @@ import {
   type ListedContact,
   type SuppressionStamps,
 } from "./compliance-gate.ts";
-import { complianceUsesTestBook, getRedisClient, LEADS_KEY, loadBook } from "./leads-book.ts";
+import { complianceUsesTestBook, loadBook, updateBookUnderLock } from "./leads-book.ts";
 import type { Company } from "./lead-score.ts";
 
 type BookRow = {
@@ -252,6 +252,9 @@ export function logCompliance(
 
 /**
  * Writes the stamp onto the card already in the book.
+ * The unlocked read is only to see that Redis holds the book. The write takes the
+ * same lock as saveBook, re-reads, and changes that card's stamp fields alone.
+ * A consent write, filing, or removal that landed after the unlocked read stays.
  * This does not read or write the outreach, do-not-contact, or send-log keys.
  * Returns stored, missing when the card is not in the book, or failed when the write did not land.
  */
@@ -262,17 +265,19 @@ export async function storeComplianceStamps(
   try {
     const loaded = await loadBook();
     if (loaded.storage !== "redis") return "failed";
-    const redis = await getRedisClient();
-    if (!redis) return "failed";
     let found = false;
-    const companies = loaded.book.companies.map((company) => {
-      if (company.id !== companyId) return company;
+    const result = await updateBookUnderLock((book) => {
+      if (!book.companies.some((company) => company.id === companyId)) return null;
       found = true;
-      return { ...company, complianceStamps: stamps };
+      return {
+        ...book,
+        companies: book.companies.map((company) =>
+          company.id === companyId ? { ...company, complianceStamps: stamps } : company,
+        ),
+      };
     });
-    if (!found) return "missing";
-    await redis.set(LEADS_KEY, { ...loaded.book, companies });
-    return "stored";
+    if (!found) return result ? "missing" : "failed";
+    return result?.wrote ? "stored" : "failed";
   } catch {
     return "failed";
   }

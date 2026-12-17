@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PRESERVED_SENT_CARD_IDS } from "./compliance-gate.ts";
-import { routeCompliance } from "./compliance-route.ts";
+import { routeCompliance, storeComplianceStamps } from "./compliance-route.ts";
 import { HUNTER_DNC_KEY } from "./hunter-config.ts";
 import { dncField, makeDncEntry } from "./hunter-phase.ts";
 import { HUNTER_OUTREACH_KEY, storeBackgroundDraft } from "./hunter-outreach.ts";
 import { fileHunterCards, type HunterCard } from "./leads-hunter.ts";
-import { LEADS_KEY, emptyBook, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
+import {
+  LEADS_KEY,
+  acquireBookLock,
+  emptyBook,
+  releaseBookLock,
+  useBookLockAttemptsForTests,
+  useRedisClientForTests,
+  type LeadsRedis,
+} from "./leads-book.ts";
 import { cocoLetter, noHookLetter } from "./coco-letter.ts";
 import {
   HUMAN_SEND_ACCOUNT,
@@ -338,6 +346,106 @@ test("a do-not-contact entry written after the first check and before sendRaw is
     assert.equal(result.reason, "compliance");
     assert.equal(sent.length, 0);
   } finally {
+    useBeforeOutreachSendRawForTests(null);
+    setHumanSendModeForTests(null);
+    useRedisClientForTests(null);
+    if (previous == null) delete process.env.HUNTER_WRITE_TOKEN;
+    else process.env.HUNTER_WRITE_TOKEN = previous;
+  }
+});
+
+test("a consent change made during a stamp write survives", async () => {
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  const subject = card({ id: "stamp-card", domain: "stamp.example", email: "ada@stamp.example" });
+  const other = card({ id: "other-card", domain: "other.example", email: "bea@other.example" });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [subject, other] });
+  const originalGet = redis.get.bind(redis);
+  let planted = false;
+  redis.get = async <T>(key: string): Promise<T | null> => {
+    const value = await originalGet<T>(key);
+    if (key !== LEADS_KEY || planted || !value || typeof value !== "object") return value;
+    planted = true;
+    const stale = structuredClone(value);
+    const live = structuredClone(value) as unknown as { companies: Company[] };
+    live.companies = live.companies.filter((company) => company.id !== other.id);
+    const row = live.companies.find((company) => company.id === subject.id);
+    if (row?.consent?.country === "Canada") {
+      row.consent = {
+        ...row.consent,
+        roleFit: "People Lead booked the consent during the stamp.",
+        recordedAt: "2026-12-17T18:00:00.000Z",
+      };
+    }
+    live.companies.push(card({ id: "filed-during", domain: "filed.example", email: "cam@filed.example" }));
+    await redis.set(LEADS_KEY, live);
+    return stale;
+  };
+  try {
+    const result = await storeComplianceStamps(subject.id, {
+      suppression_check_reserved: "2026-12-17 clear",
+      suppression_check_drafted: "2026-12-17 clear",
+      suppression_check_pre_send: "2026-12-17 clear",
+    });
+    assert.equal(result, "stored");
+    const stored = await redis.get<{ companies: Company[] }>(LEADS_KEY);
+    const row = stored?.companies.find((company) => company.id === subject.id);
+    assert.equal(row?.consent?.country === "Canada" ? row.consent.roleFit : "", "People Lead booked the consent during the stamp.");
+    assert.equal(row?.consent?.country === "Canada" ? row.consent.recordedAt : "", "2026-12-17T18:00:00.000Z");
+    assert.equal(row?.complianceStamps?.suppression_check_pre_send, "2026-12-17 clear");
+    assert.equal(stored?.companies.some((company) => company.id === other.id), false);
+    assert.equal(stored?.companies.some((company) => company.id === "filed-during"), true);
+  } finally {
+    useRedisClientForTests(null);
+  }
+});
+
+test("a pre-send re-check that cannot store its stamp is not sent", async () => {
+  const previous = process.env.HUNTER_WRITE_TOKEN;
+  process.env.HUNTER_WRITE_TOKEN = "w".repeat(32);
+  const redis = memoryRedis();
+  useRedisClientForTests(redis as unknown as LeadsRedis);
+  setHumanSendModeForTests("live");
+  const ready = card({ id: "unstamped", domain: "unstamped.example", email: "ada@unstamped.example" });
+  const letter = noHookLetter(ready) ?? cocoLetter(ready);
+  assert.ok(letter);
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [{ ...ready, cocoDraft: "checked" }] });
+  await redis.hset(HUNTER_OUTREACH_KEY, {
+    [ready.id]: JSON.stringify({
+      cardId: ready.id,
+      touches: 0,
+      events: [],
+      drafts: { "1": { subject: letter.subject, body: letter.body, experimentId: "exp-1", variantId: "var-a" } },
+    }),
+  });
+  const sent: string[] = [];
+  const mailbox: GmailSender = {
+    accountEmail: HUMAN_SEND_ACCOUNT,
+    googleSub: "google-sub-1",
+    async sendRaw(raw: string) {
+      sent.push(raw);
+      return { id: "m-1", threadId: "thread-1" };
+    },
+  };
+  useBeforeOutreachSendRawForTests(async () => {
+    useBookLockAttemptsForTests(1);
+    assert.equal(await acquireBookLock(redis as unknown as LeadsRedis, "stamp-held"), true);
+  });
+  try {
+    const preview = await previewOutreach(ready.id, 1);
+    const result = await sendOutreachNow({
+      cardId: ready.id,
+      touch: 1,
+      contentHash: preview.contentHash,
+      sender: mailbox,
+      actor: "chris@unearthself.xyz",
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "compliance");
+    assert.equal(sent.length, 0);
+  } finally {
+    await releaseBookLock(redis as unknown as LeadsRedis, "stamp-held");
+    useBookLockAttemptsForTests(null);
     useBeforeOutreachSendRawForTests(null);
     setHumanSendModeForTests(null);
     useRedisClientForTests(null);
