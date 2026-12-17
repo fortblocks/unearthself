@@ -56,6 +56,7 @@ import {
 import { apolloLogNote, appendHunterRun, clearRunStarted, HUNTER_DAY_RUN_WINDOW, hunterRunEntry, logHunterRunLine, markRunStarted, newCardsFiledOnDay, readHunterRuns, readUnfinishedRun, type HunterPassStage, type HunterRunOutcome, type HunterRunStages } from "./hunter-runs.ts";
 import { cardSource } from "./card-source.ts";
 import { commitEmailMxPatches, getRedisClient, loadBook, saveBook, type EmailMxPatch } from "./leads-book.ts";
+import { hunterPullKnownDomains } from "./leads-purge.ts";
 import {
   asLeadCompany,
   coerceIndustry,
@@ -124,6 +125,7 @@ import { acquireHunterLock, releaseHunterLock } from "./hunter-lock.ts";
 import {
   addDays,
   addDrop,
+  alarmWebhookBody,
   alarmWebhookTargets,
   alarmsWithin,
   apolloCaslBasis,
@@ -1698,7 +1700,7 @@ async function publishAlarms(redis: HunterRedis, alarms: string[], at: string, r
     targets,
     authorization: process.env.HUNTER_ALARM_WEBHOOK_KEY,
     timeoutFor,
-    body: JSON.stringify({
+    body: alarmWebhookBody({
       what: alarms,
       when: edmontonWhen(new Date(at)),
       run,
@@ -2164,7 +2166,14 @@ function otherCanadaQueue(queue: CampaignQueue): "cities" | "canada" | null {
 
 async function prepareCampaignDrafts(
   redis: { get<T>(key: string): Promise<T | null>; set(key: string, value: unknown): Promise<unknown>; incrby?: (key: string, amount: number) => Promise<number> },
-  input: { today: string; known: Set<string>; companies: Company[]; timeLeft: () => number },
+  input: {
+    today: string;
+    known: Set<string>;
+    /** Book domains plus sent cards and do-not-contact. Applied when a new Apollo page is accepted. */
+    excludedDomains: ReadonlySet<string>;
+    companies: Company[];
+    timeLeft: () => number;
+  },
 ): Promise<{
   drafts: HunterDraft[];
   query: string;
@@ -2310,6 +2319,7 @@ async function prepareCampaignDrafts(
         input.today,
         searched.totalPages,
         peoplePage ? peoplePage.rawRows : undefined,
+        input.excludedDomains,
       );
       state = accepted.state;
       pulledThis = true;
@@ -2605,7 +2615,6 @@ export async function runHunterBatch(
     const expiredIds = reviewExpiryIds(loadedCompanies, expired.companies);
     let companies = expired.companies;
     let consentStampsSkipped = 0;
-    const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
     const startedAt = now.toISOString();
     const funnel = emptyFunnel();
     const held: string[] = [];
@@ -2626,6 +2635,8 @@ export async function runHunterBatch(
     const campaignFailures: Record<string, number> = {};
     const campaignFailureNotes: string[] = [];
     const dnc = await loadDoNotContact(redis);
+    const known = new Set(companies.map((company) => normalizeDomain(company.domain)));
+    const excludedDomains = hunterPullKnownDomains(companies, dnc);
     const passes = hunterCallsPerRun();
     const retries = hunterMaxRetries();
     const month = today.slice(0, 7);
@@ -2708,6 +2719,7 @@ export async function runHunterBatch(
         const batch = await prepareCampaignDrafts(redis, {
           today,
           known,
+          excludedDomains,
           companies,
           timeLeft: () => runClock.clip(20_000),
         });
@@ -2757,7 +2769,7 @@ export async function runHunterBatch(
         const research = await searchWithRetries({
           system:
             "You research public web pages and return JSON. You never invent names, emails, dates, or companies. Every claim needs a source URL. This search is only for Unearth Self.",
-          prompt: hunterPrompt(picked.slot, [...known]),
+          prompt: hunterPrompt(picked.slot, [...excludedDomains]),
           timeoutMs: 90_000,
           maxRetries: retries,
           beforeAttempt: async () => {
