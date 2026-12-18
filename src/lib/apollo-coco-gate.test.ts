@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apolloLegalLines, reconciledApolloCasl } from "./apollo-consent.ts";
+import { reconciledApolloCasl } from "./apollo-consent.ts";
 import { buyerCheckInput, buyerJudgmentPrompt } from "./buyer-judgment.ts";
 import { PRESERVED_SENT_CARD_IDS, assessCompliance, type ComplianceLists } from "./compliance-gate.ts";
 import { contactFromCompany } from "./compliance-route.ts";
@@ -76,37 +76,77 @@ function card(over: Partial<Company> = {}): Company {
   };
 }
 
+const PAGE = "https://clearoute.com/privacy";
+const CHECKED = "2026-12-01";
+
 function decision(company: Company) {
   return assessCompliance(contactFromCompany(company), lists(), "drafted", ON);
 }
 
-test("Apollo people titles pass roleFit, and the stored basis fills the three legal lines", () => {
+function pageChecked(title: string, over: Partial<Company> = {}): Company {
+  const roleFit = `${title} is a people, HR, culture, events, or workplace role.`;
+  const proof = { pageUrl: PAGE, checkedOn: CHECKED };
+  return card({
+    buyerTitle: title,
+    casl: apolloCaslBasis(PULLED, title),
+    consent: {
+      country: "Canada",
+      emailSource: "Apollo",
+      apolloId: "person-hr",
+      source: "person-hr",
+      pulledOn: PULLED,
+      checkedOn: CHECKED,
+      noUnsolicitedStatement: "yes",
+      roleFit,
+      recordedAt: "2026-12-18T12:00:00.000Z",
+      writer: "archer",
+      wrote: ["checkedOn", "noUnsolicitedStatement", "roleFit"],
+      evidence: { checkedOn: proof, noUnsolicitedStatement: proof, roleFit: proof },
+    },
+    ...over,
+  });
+}
+
+test("Apollo people titles pass roleFit, and a Hunter stamp never writes the three Canadian lines", () => {
   for (const title of ["Head of HR", "HR Manager", "VP People & Culture", "Chief People Officer", "Office Manager"]) {
     const company = card({ buyerTitle: title, casl: apolloCaslBasis(PULLED, title) });
     assert.equal(titleFitsBuyerRole(title), true, title);
     assert.equal(reconciledApolloCasl(company)?.roleFit, true, title);
-    const lines = apolloLegalLines(company);
-    assert.equal(lines.checkedOn, PULLED, title);
-    assert.equal(lines.noUnsolicitedStatement, "yes", title);
-    assert.match(lines.roleFit, new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), title);
-    const desk = consentDesk(company);
-    assert.equal(desk.lines.filter((line) => line.missing).map((line) => line.label).join(), "", title);
-    const gate = decision(company);
-    assert.equal(gate.draft, true, title);
-    assert.equal(gate.fields.email_source, "Apollo", title);
-    assert.equal(gate.fields.email_source_date, PULLED, title);
-    assert.equal(gate.fields.no_refusal_check, "no statement found", title);
+    const stamped = applyHunterApolloEmail(company, "2026-12-18T12:00:00.000Z");
+    assert.equal(stamped.consent?.country, "Canada");
+    if (stamped.consent?.country !== "Canada") continue;
+    assert.equal(stamped.consent.emailSource, "Apollo");
+    assert.equal(stamped.consent.apolloId, "person-hr");
+    assert.equal(stamped.consent.pulledOn, PULLED);
+    assert.equal(stamped.consent.checkedOn, undefined, title);
+    assert.equal(stamped.consent.noUnsolicitedStatement, undefined, title);
+    assert.equal(stamped.consent.roleFit, undefined, title);
+    assert.equal(stamped.consent.wrote?.join(), "emailSource", title);
+    const gate = decision(stamped);
+    assert.equal(gate.draft, false, title);
+    assert.equal(gate.reason, "consent record missing email_source_date, no_refusal_check, role_relevance_note", title);
+    assert.equal(
+      consentDesk(stamped).lines.filter((line) => line.missing).map((line) => line.label).join(),
+      "checkedOn,noUnsolicitedStatement,roleFit",
+      title,
+    );
   }
 });
 
-test("a no-fact Apollo card is eligible for the no-hook letter, and a hooked card stays on the hooked path", () => {
-  const quiet = card({ hook: undefined, signals: [] });
+test("a real page check lets a no-fact card take the no-hook letter and a hooked card stay on the hooked path", () => {
+  for (const title of ["Head of HR", "HR Manager", "VP People & Culture", "Chief People Officer", "Office Manager"]) {
+    const checked = pageChecked(title);
+    assert.equal(checked.consent?.country === "Canada" ? checked.consent.evidence?.checkedOn?.pageUrl : "", PAGE, title);
+    assert.equal(decision(checked).draft, true, title);
+  }
+
+  const quiet = pageChecked("Head of HR", { hook: undefined, signals: [] });
   assert.equal(isSourcedFact(quiet), false);
   assert.ok(noHookLetter(quiet));
   assert.ok(approvableLetter(quiet));
   assert.equal(decision(quiet).draft, true);
 
-  const hooked = card({
+  const hooked = pageChecked("Head of HR", {
     hook: {
       text: "The team met in Banff for a planning offsite.",
       sourceUrl: "https://clearoute.com/about",
@@ -119,49 +159,44 @@ test("a no-fact Apollo card is eligible for the no-hook letter, and a hooked car
   assert.equal(decision(hooked).draft, true);
 });
 
-test("a missing pull date, a prohibition, a non-matching role, and a person's blank stay blocked", () => {
-  const undated = card({
-    casl: { ...apolloCaslBasis("", "Head of HR"), pulledOn: "" },
-    contactRetrievedOn: "",
-    apolloPulledOn: "",
+test("an Apollo-only card, a prohibition, a non-matching role, and a blank role line stay blocked", () => {
+  const apolloOnly = card();
+  const gate = decision(apolloOnly);
+  assert.equal(gate.draft, false);
+  assert.equal(gate.reason, "consent record missing email_source_date, no_refusal_check, role_relevance_note");
+  assert.equal(gate.fields.email_source_date, "");
+  assert.equal(gate.fields.no_refusal_check, "");
+  assert.equal(gate.fields.role_relevance_note, "");
+
+  const refused = pageChecked("Head of HR", {
     consent: {
+      ...pageChecked("Head of HR").consent,
       country: "Canada",
-      emailSource: "Apollo",
-      apolloId: "person-hr",
-      source: "person-hr",
-      recordedAt: "2026-12-17T15:00:00.000Z",
-      writer: "hunter",
-      wrote: ["emailSource"],
+      noUnsolicitedStatement: "no",
     },
   });
-  assert.equal(apolloLegalLines(undated).noUnsolicitedStatement, "");
-  assert.equal(decision(undated).draft, false);
-  assert.match(decision(undated).reason, /email_source_date/);
-
-  const refused = card({ casl: { ...apolloCaslBasis(PULLED, "Head of HR"), noUnsolicitedNotice: false } });
-  assert.equal(apolloLegalLines(refused).noUnsolicitedStatement, "no");
   assert.equal(decision(refused).draft, false);
   assert.equal(decision(refused).reason, "no unsolicited email");
 
   for (const title of ["Account Executive", "Software Engineer"]) {
-    const company = card({ buyerTitle: title, casl: apolloCaslBasis(PULLED, title) });
+    const company = pageChecked(title);
     assert.equal(titleFitsBuyerRole(title), false, title);
     assert.equal(reconciledApolloCasl(company)?.roleFit, false, title);
-    assert.equal(apolloLegalLines(company).roleFit, "");
-    const gate = decision(company);
-    assert.equal(gate.draft, false, title);
-    assert.equal(gate.reason, "role not relevant", title);
+    const blocked = decision(company);
+    assert.equal(blocked.draft, false, title);
+    assert.equal(blocked.reason, "role not relevant", title);
   }
 
   const staff = card({
     consent: {
       country: "Canada",
       emailSource: "Apollo",
-      checkedOn: PULLED,
+      checkedOn: CHECKED,
       noUnsolicitedStatement: "yes",
       recordedAt: "2026-12-17T15:00:00.000Z",
       writer: "ada@example.com",
       wrote: ["emailSource", "checkedOn", "noUnsolicitedStatement"],
+      evidence: { checkedOn: { pageUrl: PAGE, checkedOn: CHECKED } },
     },
   });
   assert.equal(consentDesk(staff).lines.some((line) => line.text === "Missing: role fit"), true);
@@ -169,13 +204,12 @@ test("a missing pull date, a prohibition, a non-matching role, and a person's bl
   assert.match(decision(staff).reason, /role_relevance_note/);
 });
 
-test("a hunter stamp fills blank Apollo lines and a second stamp of the same contact does not rewrite them", () => {
-  const stored = card({ casl: apolloCaslBasis(PULLED, "Head of HR") });
-  const stamped = applyHunterApolloEmail(stored, "2026-12-18T12:00:00.000Z");
-  assert.equal(stamped.consent?.country === "Canada" ? stamped.consent.checkedOn : "", PULLED);
-  assert.equal(stamped.consent?.country === "Canada" ? stamped.consent.noUnsolicitedStatement : "", "yes");
-  assert.match(stamped.consent?.country === "Canada" ? stamped.consent.roleFit ?? "" : "", /Head of HR/);
+test("a second Hunter stamp of the same Apollo contact still does not write the three Canadian lines", () => {
+  const stamped = applyHunterApolloEmail(card(), "2026-12-18T12:00:00.000Z");
   const again = applyHunterApolloEmail(stamped, "2026-12-18T13:00:00.000Z");
+  assert.equal(again.consent?.country === "Canada" ? again.consent.checkedOn : "set", undefined);
+  assert.equal(again.consent?.country === "Canada" ? again.consent.noUnsolicitedStatement : "set", undefined);
+  assert.equal(again.consent?.country === "Canada" ? again.consent.roleFit : "set", undefined);
   assert.equal(again.consent?.recordedAt, stamped.consent?.recordedAt);
   assert.equal(again.consent?.history?.length, stamped.consent?.history?.length);
 });

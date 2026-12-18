@@ -5,7 +5,6 @@
  */
 
 import { companyCountry } from "../data/hunter-profile.ts";
-import { projectedCanadaConsent } from "./apollo-consent.ts";
 import {
   PRESERVED_SENT_CARD_IDS,
   assessCompliance,
@@ -117,7 +116,7 @@ export function contactFromCompany(company: Company): ContactRow {
   const named = companyCountry(company);
   const country = named === "Canada" || named === "United States" ? named : named === "other" ? "other" : "";
   const consent = company.consent;
-  const canada = named === "Canada" ? projectedCanadaConsent(company) : consent?.country === "Canada" ? consent : undefined;
+  const canada = consent?.country === "Canada" ? consent : undefined;
   const united = consent?.country === "United States" ? consent : undefined;
   const emailSource = (canada?.emailSource || canada?.publishedEmailUrl || "").trim();
   const page = (canada?.publishedEmailUrl || "").trim() || (/^https?:\/\//i.test(emailSource) ? emailSource : "");

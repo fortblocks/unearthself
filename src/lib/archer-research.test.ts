@@ -1679,17 +1679,16 @@ describe("archer predraft", { concurrency: 1 }, () => {
     assert.equal(revealed.emailSource, "Apollo");
     assert.equal(revealed.consent, undefined);
     assert.equal(consentSendRefusal(revealed), "");
-    assert.equal(consentDesk(revealed).lines.some((line) => line.text === "Missing: no unsolicited statement"), false);
-    assert.equal(consentDesk(revealed).lines.some((line) => line.text === "Missing: role fit"), false);
-    assert.equal(consentDesk(revealed).lines.some((line) => line.text.startsWith("No unsolicited statement: yes")), true);
+    assert.equal(consentDesk(revealed).lines.some((line) => line.text === "Missing: no unsolicited statement"), true);
+    assert.equal(consentDesk(revealed).lines.some((line) => line.text === "Missing: role fit"), true);
     const hunter = applyHunterApolloEmail({ ...revealed, id: "apollo-hunter" });
-    assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.noUnsolicitedStatement : "", "yes");
-    assert.equal(
-      hunter.consent?.country === "Canada" ? hunter.consent.roleFit : "",
-      "Head of People is a people, HR, culture, events, or workplace role.",
-    );
+    assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.noUnsolicitedStatement : "set", undefined);
+    assert.equal(hunter.consent?.country === "Canada" ? hunter.consent.roleFit : "set", undefined);
     assert.equal(consentSendRefusal(hunter), "");
-    assert.equal(consentDesk(hunter).lines.filter((line) => line.missing).map((line) => line.label).join(), "");
+    assert.equal(
+      consentDesk(hunter).lines.filter((line) => line.missing).map((line) => line.label).join(),
+      "checkedOn,noUnsolicitedStatement,roleFit",
+    );
     const dateOnly = { ...revealed, id: "apollo-date" };
     await seed(redis, [revealed, hunter, dateOnly]);
     const evidence = { pageUrl: "https://unearthself.xyz/privacy", checkedOn: "2026-12-01" };

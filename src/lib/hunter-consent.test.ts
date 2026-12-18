@@ -298,7 +298,7 @@ test("a person-row state is not the organization state", () => {
   assert.equal(blankCountry.cardFlags?.includes(APOLLO_STATE_UNKNOWN), true);
 });
 
-test("a Canadian Apollo email records the source, the id, the pull date, and the three legal lines", () => {
+test("a Canadian Apollo email records the source, the id, and the pull date apart from the three Archer lines", () => {
   useConsentClockForTests(() => NOW);
   const card = applyHunterApolloEmail(applyApolloContact(
     company({ id: "C-200", city: "Calgary", place: "Calgary, Alberta, Canada", org: "Acme Alpine", domain: "acme.example" }),
@@ -323,30 +323,25 @@ test("a Canadian Apollo email records the source, the id, the pull date, and the
   assert.equal(card.consent.source, "person-9");
   assert.equal(card.consent.pulledOn, PULLED);
   assert.equal(card.consent.writer, "hunter");
-  assert.equal(card.consent.checkedOn, PULLED);
-  assert.equal(card.consent.noUnsolicitedStatement, "yes");
-  assert.equal(card.consent.roleFit, "Head of People is a people, HR, culture, events, or workplace role.");
-  assert.equal(card.consent.wrote?.join(), "emailSource,checkedOn,noUnsolicitedStatement,roleFit");
-  assert.equal(card.consent.evidence?.checkedOn?.apolloId, "person-9");
-  assert.equal(card.consent.evidence?.checkedOn?.pulledOn, PULLED);
+  assert.equal(card.consent.checkedOn, undefined);
+  assert.equal(card.consent.noUnsolicitedStatement, undefined);
+  assert.equal(card.consent.roleFit, undefined);
+  assert.equal(card.consent.wrote?.join(), "emailSource");
   assert.equal(JSON.stringify(card.consent).includes("noUnsolicitedNotice"), false);
   assert.equal(card.casl?.noUnsolicitedNotice, true);
-  assert.equal(card.casl?.roleFit, true);
   assert.equal(consentSendRefusal(card), "");
   const html = renderConsent(card);
   assert.equal(html.includes("Email source: Apollo (risk accepted by Chris, 1 Dec)"), true);
   for (const line of ["Missing: date checked", "Missing: no unsolicited statement", "Missing: role fit"]) {
-    assert.equal(html.includes(line), false);
+    assert.equal(html.includes(line), true);
   }
-  assert.equal(html.includes(`Date checked: ${PULLED}`), true);
-  assert.equal(html.includes("No unsolicited statement: yes"), true);
   const tags = html.match(/<p\b[^>]*>/g) ?? [];
   for (const label of ["checkedOn", "noUnsolicitedStatement", "roleFit"]) {
     const tag = tags.find((item) => item.includes(`data-consent-line="${label}"`)) ?? "";
-    assert.equal(tag.includes('data-consent-missing="true"'), false);
+    assert.match(tag, /data-consent-missing="true"/);
     assert.equal(html.includes('data-consent="record"'), true);
   }
-  assert.equal(consentDesk(card).lines.filter((line) => line.missing).map((line) => line.label).join(), "");
+  assert.equal(consentDesk(card).lines.filter((line) => line.missing).map((line) => line.label).join(), "checkedOn,noUnsolicitedStatement,roleFit");
 });
 
 test("Archer can add the three Canadian fields when Hunter already stored the email source", async () => {
@@ -393,9 +388,10 @@ test("Archer can add the three Canadian fields when Hunter already stored the em
   assert.equal(consent.noUnsolicitedStatement, "yes");
   assert.equal(consent.roleFit, "People Lead books team offsites.");
   assert.equal(consentFieldOwner(consent, "emailSource"), "hunter");
-  assert.equal(consentFieldOwner(consent, "checkedOn"), "hunter");
+  assert.equal(consentFieldOwner(consent, "checkedOn"), "archer");
   assert.equal(consentFieldOwner(consent, "roleFit"), "archer");
-  assert.equal(consent.evidence?.checkedOn, undefined);
+  assert.equal(consent.evidence?.checkedOn?.pageUrl, "https://unearthself.xyz/privacy");
+  assert.equal(consent.evidence?.checkedOn?.checkedOn, PULLED);
   assert.equal(consent.evidence?.roleFit?.pageUrl, "https://unearthself.xyz/privacy");
   assert.equal(consent.evidence?.emailSource, undefined);
   assert.equal(consent.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
@@ -448,8 +444,7 @@ test("an Archer re-send of an unchanged Apollo emailSource keeps Hunter's Apollo
   assert.equal(consentFieldStamp(consent, "emailSource")?.evidence?.apolloId, "person-9");
   assert.equal(consentFieldStamp(consent, "emailSource")?.evidence?.pageUrl, undefined);
   assert.equal(consent.evidence?.emailSource, undefined);
-  assert.equal(consent.evidence?.checkedOn, undefined);
-  assert.equal(consent.evidence?.roleFit?.pageUrl, "https://unearthself.xyz/privacy");
+  assert.equal(consent.evidence?.checkedOn?.pageUrl, "https://unearthself.xyz/privacy");
   assert.equal(consent.history?.[0]?.evidence?.emailSource?.apolloId, "person-9");
 });
 

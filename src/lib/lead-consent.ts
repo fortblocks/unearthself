@@ -19,8 +19,6 @@
  */
 
 import { companyCountry, type PhaseOneCountry } from "../data/hunter-profile.ts";
-import { projectedCanadaConsent } from "./apollo-consent.ts";
-import type { CaslBasis } from "./hunter-phase.ts";
 import {
   edmontonToday,
   type CanadaConsent,
@@ -198,9 +196,6 @@ export type ConsentCard = {
   cardFlags?: readonly string[] | null;
   /** Company email source. An Apollo-sourced card can adopt this when consent has no source yet. */
   emailSource?: string | null;
-  contactSource?: "Apollo" | "Public page" | null;
-  buyerTitle?: string | null;
-  casl?: CaslBasis | null;
   apolloPersonId?: string | null;
   contactRetrievedOn?: string | null;
   apolloPulledOn?: string | null;
@@ -380,7 +375,7 @@ export function consentDesk(company: ConsentCard): ConsentDesk {
 
 function consentView(company: ConsentCard): Pick<ConsentDesk, "country" | "lines"> {
   const country = companyCountry(company);
-  if (country === "Canada") return { country, lines: canadaLines(projectedCanadaConsent(company) ?? company.consent) };
+  if (country === "Canada") return { country, lines: canadaLines(company.consent) };
   if (country === "United States") return { country, lines: [unitedStatesLine(company.consent, company.cardFlags ?? [])] };
   const text = country === "unknown" ? CONSENT_UNKNOWN_COUNTRY : CONSENT_OUTSIDE_COUNTRY;
   return { country, lines: [{ label: "country", text, missing: true }] };
@@ -396,9 +391,7 @@ function consentRefusal(view: Pick<ConsentDesk, "country" | "lines">, company: C
   const missing = view.lines.filter((line) => line.missing);
   if (missing.length) return `Missing: ${missing.map((line) => line.text.slice("Missing: ".length)).join(", ")}`;
   if (view.country === "Canada") {
-    const stored = company.consent?.country === "Canada" ? company.consent.noUnsolicitedStatement : "";
-    const projected = projectedCanadaConsent(company)?.noUnsolicitedStatement ?? "";
-    const statement = stored || projected;
+    const statement = company.consent?.country === "Canada" ? company.consent.noUnsolicitedStatement : "";
     if (statement !== "yes") return CONSENT_UNSOLICITED;
   }
   if (company.consent && (!company.consent.recordedAt || !company.consent.writer)) return CONSENT_LEGACY_UNSTAMPED;
