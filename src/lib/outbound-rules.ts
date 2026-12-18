@@ -5,6 +5,8 @@
  * This file does not send mail and does not call a bot.
  */
 
+import { coerceIndustry } from "./lead-score.ts";
+
 /** The only From address for Unearth Self outreach. */
 export const PROJECT_SENDER = "chris@badlandsbootcamp.com";
 
@@ -19,12 +21,78 @@ export const APPROVED_VARIANT_IDS = [...HOOKED_VARIANT_IDS, ...NO_HOOK_VARIANT_I
 export type ApprovedVariantId = (typeof APPROVED_VARIANT_IDS)[number];
 
 /**
- * Segments Hunter may file. Mirrors the campaign catalogue:
- * tech, energy, professional, healthcare, plus the staged ids energy-ab and ca-bcorp.
+ * Segments a checked Unearth Self draft may name.
+ * Campaign catalogue: tech, energy, professional, healthcare.
+ * Staged campaign ids: energy-ab, ca-bcorp, ab-drive, prof, us-bcorp, energy-roc, open.
+ * Segment map: ab-drive, tech, growth, distributed, energy, plus purpose and outdoor.
  */
-export const APPROVED_SEGMENTS = ["tech", "energy", "professional", "healthcare", "energy-ab", "ca-bcorp"] as const;
+export const APPROVED_SEGMENTS = [
+  "tech",
+  "energy",
+  "professional",
+  "healthcare",
+  "energy-ab",
+  "ca-bcorp",
+  "ab-drive",
+  "prof",
+  "us-bcorp",
+  "energy-roc",
+  "open",
+  "growth",
+  "distributed",
+  "purpose",
+  "outdoor",
+] as const;
 
 export type ApprovedSegment = (typeof APPROVED_SEGMENTS)[number];
+
+/**
+ * Labels stored on cards filed before the slug was the only form.
+ * Keys are folded (lowercase, single spaces). Values are approved ids.
+ * Full catalogue labels are the strings in hunter-campaign.ts.
+ */
+const LEGACY_SEGMENT_LABELS: Record<string, ApprovedSegment> = {
+  technology: "tech",
+  "technology companies": "tech",
+  "technology companies, canada and the united states, 11 to 500 staff": "tech",
+  "energy companies": "energy",
+  "energy companies, canada and the united states, 11 to 500 staff": "energy",
+  "professional services": "professional",
+  "professional services, canada and the united states, 11 to 500 staff": "professional",
+  "healthcare companies": "healthcare",
+  "healthcare companies, canada and the united states, 11 to 500 staff": "healthcare",
+  "alberta energy": "energy-ab",
+  "canadian b corps": "ca-bcorp",
+  "canadian b corp": "ca-bcorp",
+};
+
+function foldSegment(value: string) {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function asApproved(value: string): ApprovedSegment | null {
+  return (APPROVED_SEGMENTS as readonly string[]).includes(value) ? (value as ApprovedSegment) : null;
+}
+
+/**
+ * An approved id, a legacy label, a brief:/campaign: prefix, or an industry phrase
+ * that coerces to a catalogue sector. Anything else, including unassigned, is null.
+ */
+export function canonicalApprovedSegment(value: string | null | undefined): ApprovedSegment | null {
+  let text = foldSegment(value ?? "");
+  if (!text || text === "unassigned" || text === "unknown") return null;
+  const prefixed = /^(?:brief|campaign):([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(text);
+  if (prefixed?.[1]) text = prefixed[1];
+  const direct = asApproved(text);
+  if (direct) return direct;
+  const label = LEGACY_SEGMENT_LABELS[text];
+  if (label) return label;
+  if (/[\s&]/.test(text)) {
+    const industry = coerceIndustry(text, "other");
+    if (industry !== "other") return asApproved(industry);
+  }
+  return null;
+}
 
 /** A hook older than this many days does not pass Q4. The check date itself still passes. */
 export const HOOK_MAX_AGE_DAYS = 365;

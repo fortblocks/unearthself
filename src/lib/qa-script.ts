@@ -17,8 +17,8 @@ import { QA_LOG_KEY } from "./hunter-config.ts";
 import { daysBetween, type LeadConsent } from "./lead-score.ts";
 import { UNSUBSCRIBE_NOTICE, unsubscribePlain } from "./outreach-desk.ts";
 import {
-  APPROVED_SEGMENTS,
   APPROVED_VARIANT_IDS,
+  canonicalApprovedSegment,
   BANNED_PHRASES,
   BOT_SEND_EVENT_TYPES,
   CENTRIC_DOMAIN,
@@ -73,6 +73,16 @@ export type QaCheckInput = {
   variantId: string;
   experimentId: string;
   segment: string;
+  /** `brief:` id, or the card's own segment slug. Null on a pre-#171 card with no brief tag. */
+  briefSegment?: string | null;
+  /** Lineage query. `campaign:` and `brief:` are read when the segment tag is missing or legacy. */
+  lineageQuery?: string | null;
+  /** Tracking segment stored on the draft, separate from the card's segment tag. */
+  draftSegment?: string | null;
+  /** Short score industry, or a legacy industry phrase. Used when no segment tag is stored. */
+  industry?: string | null;
+  /** Apollo industry text. Used when no segment tag is stored. */
+  apolloIndustry?: string | null;
   companyName: string;
   domain: string;
   email: string;
@@ -262,6 +272,40 @@ function ruleReady(rules: readonly ConfirmedOutboundRule[] | undefined): { ok: t
   return { ok: true, rules: list };
 }
 
+function segmentToken(value: string | null | undefined) {
+  const text = (value ?? "").trim();
+  if (!text || text.toLowerCase() === "unassigned") return "";
+  return text;
+}
+
+function queryToken(query: string | null | undefined, key: "campaign" | "brief") {
+  const raw = new RegExp(`(?:^|\\|)(?:${key}):([^|\\s]+)`, "i").exec(query ?? "")?.[1]?.trim() ?? "";
+  return raw;
+}
+
+/**
+ * Approved when any campaign identity resolves: brief, staged id, legacy label, or segment-map id.
+ * An explicit segment that does not resolve holds, even when industry would.
+ * Industry and Apollo industry are the fallback for a card with no segment tag.
+ */
+export function qaSegmentStatus(input: Pick<QaCheckInput, "segment" | "briefSegment" | "lineageQuery" | "draftSegment" | "industry" | "apolloIndustry">): "ok" | "missing" | "unapproved" {
+  const primary = [
+    input.briefSegment,
+    queryToken(input.lineageQuery, "brief"),
+    queryToken(input.lineageQuery, "campaign"),
+    input.draftSegment,
+    input.segment,
+  ]
+    .map(segmentToken)
+    .filter(Boolean);
+  if (primary.some((value) => canonicalApprovedSegment(value))) return "ok";
+  if (primary.length > 0) return "unapproved";
+  const industry = [input.industry, input.apolloIndustry].map(segmentToken).filter(Boolean);
+  if (industry.some((value) => canonicalApprovedSegment(value))) return "ok";
+  if (industry.length > 0 || (input.segment ?? "").trim()) return "unapproved";
+  return "missing";
+}
+
 function finish(reasons: QaReason[], checkedAt: string): QaResult {
   const unique: QaReason[] = [];
   for (const item of reasons) {
@@ -348,10 +392,10 @@ export function runQaScript(input: QaCheckInput): QaResult {
     add("Q4", "A no-hook variant is allowed only when the card is marked no usable fact.");
   }
 
-  const segment = input.segment.trim();
   const experimentId = input.experimentId.trim();
-  if (!segment) add("Q5", "Segment is missing.");
-  else if (!(APPROVED_SEGMENTS as readonly string[]).includes(segment)) add("Q5", "Segment is not an approved Unearth Self segment.");
+  const segmentStatus = qaSegmentStatus(input);
+  if (segmentStatus === "missing") add("Q5", "Segment is missing.");
+  else if (segmentStatus === "unapproved") add("Q5", "Segment is not an approved Unearth Self segment.");
   if (!experimentId) add("Q5", "experimentId is missing.");
   if (!variantId) add("Q5", "variantId is missing.");
   else if (!approvedVariant) add("Q5", "variantId is not an approved Unearth Self variant.");

@@ -5,8 +5,8 @@
  */
 
 import { cameAcrossOutsideNoHookTemplate } from "./coco-no-hook.ts";
-import { draftLeaksInternal, emDashOutsideQuotes } from "./coco-letter.ts";
-import { VALUES_VARIANT_ID } from "./coco-variants.ts";
+import { draftLeaksInternal, emDashOutsideQuotes, usableFirstName } from "./coco-letter.ts";
+import { fillApprovedVariant, isStyleVariantId, VALUES_VARIANT_ID } from "./coco-variants.ts";
 import { draftHasPrice, draftSellsCanyon, letterForWordCount, wordCount } from "./lead-copy.ts";
 
 export type HumanizerResult = {
@@ -95,6 +95,9 @@ function hasSpecificReference(body: string, reference?: LetterReference) {
  */
 export type HookCard = {
   hook?: { text?: string; staffPost?: boolean } | null;
+  /** Used only to recognise an exact approved variant. Absent on a freeform letter. */
+  org?: string;
+  buyerName?: string;
 };
 
 const FIRST_PERSON = /\b(?:we|our|us|my|me)\b/i;
@@ -134,6 +137,31 @@ function isFirstPersonSentence(sentence: string) {
  */
 function hookIsStaffPost(card?: HookCard) {
   return card?.hook?.staffPost === true;
+}
+
+/**
+ * The approved hooked templates insert the source sentence unquoted, then Chris comments on it.
+ * That exact letter is the variant. A first-person hook anywhere else is still the letter's own voice.
+ */
+function exactApprovedHookedLetter(
+  subject: string,
+  body: string,
+  reference: LetterReference | undefined,
+  card: HookCard | undefined,
+  variantId: string | undefined,
+) {
+  if (!variantId || !isStyleVariantId(variantId)) return false;
+  const company = card?.org?.trim() ?? "";
+  if (!company) return false;
+  const hook = hookSource(reference, card);
+  if (!hook) return false;
+  const filled = fillApprovedVariant(variantId, {
+    company,
+    firstName: usableFirstName(card?.buyerName ?? ""),
+    hook,
+  });
+  if (!filled) return false;
+  return subject.replace(/\r\n/g, "\n").trim() === filled.subject && body.replace(/\r\n/g, "\n").trim() === filled.body;
 }
 
 /**
@@ -185,7 +213,10 @@ export function humanizerCheck(
     notes.push("The letter should be from Chris, in the first person.");
   }
   if (draftLeaksInternal(text)) notes.push("The draft has internal notes or an unfilled slot.");
-  if (hookSpokenAsOwnVoice(body, reference, card)) {
+  if (
+    !exactApprovedHookedLetter(subject, body, reference, card, variantId) &&
+    hookSpokenAsOwnVoice(body, reference, card)
+  ) {
     notes.push("The letter uses a hook sentence in the first person, outside quote marks.");
   }
   if (/\bI saw a post from someone at\b/i.test(text) && !hookIsStaffPost(card)) {
