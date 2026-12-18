@@ -1,11 +1,13 @@
 /**
  * Hunter's consent write at filing.
  * A US organization state is stamped only from Apollo's organization object.
- * A Canadian Apollo email stamps emailSource and nothing Archer attests.
- * A field a person already wrote is left as it is. A different Apollo value is a conflict.
+ * A Canadian Apollo email stamps the email source and, when the Apollo basis supports them,
+ * the pull date, the no-prohibition line, and one legal role line. Blanks only.
+ * A field a person or Archer already wrote is left as it is. A different Apollo value is a conflict.
  */
 
 import { companyCountry } from "../data/hunter-profile.ts";
+import { apolloLegalLines } from "./apollo-consent.ts";
 import {
   appendConfirmation,
   appendConflict,
@@ -30,7 +32,7 @@ import {
   parseBook,
   releaseBookLock,
 } from "./leads-book.ts";
-import type { CanadaConsent, Company, ConsentEvidence, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
+import type { CanadaConsent, Company, ConsentEvidence, ConsentEvidenceMap, ConsentPendingReview, LeadConsent, UnitedStatesConsent } from "./lead-score.ts";
 
 export const APOLLO_ONLY_FLAG = "Apollo only";
 /** Appended when a Hunter-only email stamp is cleared because the mailbox is gone. */
@@ -222,9 +224,46 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
   return { ...next, consent: stampConsentRecord(proposed, next.consent, recordedAt, HUNTER_CONSENT_WRITER) };
 }
 
+type ApolloAttestation = {
+  fields: Pick<CanadaConsent, "checkedOn" | "noUnsolicitedStatement" | "roleFit">;
+  wrote: Array<"checkedOn" | "noUnsolicitedStatement" | "roleFit">;
+};
+
+/** Blank Canadian lines the Apollo basis can fill. A stored value is not replaced. */
+function apolloAttestation(company: Company, previous: CanadaConsent | undefined): ApolloAttestation {
+  const lines = apolloLegalLines(company);
+  const fields: ApolloAttestation["fields"] = {};
+  const wrote: ApolloAttestation["wrote"] = [];
+  if (!previous?.checkedOn && lines.checkedOn) {
+    fields.checkedOn = lines.checkedOn;
+    wrote.push("checkedOn");
+  }
+  if (!previous?.noUnsolicitedStatement && lines.noUnsolicitedStatement) {
+    fields.noUnsolicitedStatement = lines.noUnsolicitedStatement;
+    wrote.push("noUnsolicitedStatement");
+  }
+  if (!previous?.roleFit && lines.roleFit) {
+    fields.roleFit = lines.roleFit;
+    wrote.push("roleFit");
+  }
+  return { fields, wrote };
+}
+
+function evidenceForWrote(wrote: readonly string[], proof: ConsentEvidence, base?: ConsentEvidenceMap): ConsentEvidenceMap {
+  const evidence: ConsentEvidenceMap = { ...(base ?? {}) };
+  for (const field of wrote) {
+    if (field === "checkedOn" || field === "noUnsolicitedStatement" || field === "roleFit" || field === "emailSource") {
+      evidence[field] = proof;
+    }
+  }
+  return evidence;
+}
+
 /**
- * Canadian Apollo email. Writes emailSource only.
- * checkedOn, noUnsolicitedStatement, and roleFit stay absent until Archer or a person writes them.
+ * Canadian Apollo email.
+ * Writes emailSource, and the three legal lines when the Apollo pull is the basis.
+ * A second call that finds those lines already stored does not stamp again.
+ * A person or Archer who already wrote a line keeps it.
  */
 export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso()): Company {
   if (companyCountry(company) !== "Canada") return company;
@@ -237,7 +276,23 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
   const storedId = stored?.apolloId || stored?.source || "";
   const contactChanged =
     current === APOLLO_EMAIL_SOURCE && personId !== "" && (personId !== storedId || pulledOn !== (stored?.pulledOn || ""));
-  if (current === APOLLO_EMAIL_SOURCE && !contactChanged) return withFlag(company, APOLLO_ONLY_FLAG);
+  if (current === APOLLO_EMAIL_SOURCE && !contactChanged) {
+    const flagged = withFlag(company, APOLLO_ONLY_FLAG);
+    if (!stored || stored.writer !== HUNTER_CONSENT_WRITER) return flagged;
+    const proof = hunterEvidence(personId, pulledOn);
+    if (!proof) return flagged;
+    const added = apolloAttestation(flagged, stored);
+    if (added.wrote.length === 0) return flagged;
+    const proposed: CanadaConsent = {
+      ...stored,
+      ...added.fields,
+      country: "Canada",
+      wrote: added.wrote,
+      evidence: evidenceForWrote(added.wrote, proof, stored.evidence),
+    };
+    const recordedAt = nextRecordedAt(stored.recordedAt, nowIso);
+    return { ...flagged, consent: stampConsentRecord(proposed, stored, recordedAt, HUNTER_CONSENT_WRITER) };
+  }
   if (protectedOwner(company.consent, owner, "Canada")) {
     // Apollo still marks an open basis. Drop the flag only when staff already hold an https page.
     const kept = current.startsWith("https://") ? withoutFlag(company, APOLLO_ONLY_FLAG) : company;
@@ -266,17 +321,19 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
     return flagged;
   }
   const previous = flagged.consent?.country === "Canada" ? flagged.consent : undefined;
+  const added = apolloAttestation(flagged, previous);
   const proposed: CanadaConsent = {
     country: "Canada",
     emailSource: APOLLO_EMAIL_SOURCE,
     ...(previous?.checkedOn ? { checkedOn: previous.checkedOn } : {}),
     ...(previous?.noUnsolicitedStatement ? { noUnsolicitedStatement: previous.noUnsolicitedStatement } : {}),
     ...(previous?.roleFit ? { roleFit: previous.roleFit } : {}),
+    ...added.fields,
     source: personId,
     apolloId: personId,
     ...(pulledOn ? { pulledOn } : {}),
-    wrote: ["emailSource"],
-    evidence: { emailSource: proof },
+    wrote: ["emailSource", ...added.wrote],
+    evidence: evidenceForWrote(["emailSource", ...added.wrote], proof, previous?.evidence),
   };
   const recordedAt = nextRecordedAt(previous?.recordedAt, nowIso);
   return { ...flagged, consent: stampConsentRecord(proposed, previous, recordedAt, HUNTER_CONSENT_WRITER) };
@@ -289,7 +346,8 @@ export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso(
 export function clearHunterEmailConsent(company: Company, nowIso = consentNowIso()): Company {
   const consent = company.consent;
   if (!consent || consent.country !== "Canada" || consent.writer !== HUNTER_CONSENT_WRITER) return company;
-  if (consent.checkedOn || consent.noUnsolicitedStatement || consent.roleFit) return company;
+  // Hunter's own Apollo lines are not an Archer attestation. A missing mailbox still clears the email source.
+  // The lines stay in history. Archer's record is left alone because its writer is not hunter.
   const next = withoutFlag(company, APOLLO_ONLY_FLAG);
   if (consent.reason === HUNTER_MAILBOX_CLEARED && !canadaEmailSource(consent)) return next;
   const recordedAt = nextRecordedAt(consent.recordedAt, nowIso);

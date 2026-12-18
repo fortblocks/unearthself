@@ -1,7 +1,8 @@
 /**
- * Nightly feed from the held backlog to Archer.
- * Canada first, then the United States, newest capture date first.
- * A blank or unknown country stays held. A .ca domain is not a country.
+ * Nightly feed to Archer.
+ * Unresearched contact-ready cards go first. Review stays unreviewed and fedOn marks the night.
+ * The held backlog follows, Canada then the United States, newest capture date first.
+ * A blank or unknown country stays off the feed. A .ca domain is not a country.
  * Card rule 7 (clearEmailWhenUnsolicited) is not used here and is not changed.
  */
 
@@ -162,7 +163,12 @@ export function fillCountryFromApollo(
   extraRows: readonly ApolloOrgRow[] = [],
   options?: { usSearchQueue?: boolean },
 ): { company: Company; fill: CountryFill | null } {
-  if (feedCountry(company) || companyCountry(company) === "other") return { company, fill: null };
+  // A printed place already decides. Apollo's country still fills a blank place, even though
+  // companyCountry can read that country before the place string is rewritten.
+  const tagged = company.segmentTags?.country?.trim() ?? "";
+  if (tagged === "Canada" || tagged === "United States") return { company, fill: null };
+  const printed = companyCountry({ place: company.place, city: company.city });
+  if (printed === "Canada" || printed === "United States" || printed === "other") return { company, fill: null };
   const rows: ApolloOrgRow[] = [
     { id: company.apolloOrgId || company.id, domain: company.domain, country: company.apolloCountry },
     ...extraRows,
@@ -229,6 +235,23 @@ function canFeed(company: Company, today: string, staleDays: number) {
 }
 
 /**
+ * A contact-ready card that still has no sourced fact for Coco.
+ * Held cards stay on the held backlog. Research, skipped, and expired cards are not picked again.
+ * fedOn keeps the same card off the rest of tonight's runs. Review stays unreviewed so predraft can still draft it.
+ */
+function awaitingResearch(company: Company, today: string, staleDays: number) {
+  if (isTestCard(company)) return false;
+  if (company.review === "held" || company.review === "research" || company.review === "skipped" || company.review === "expired-unreviewed") {
+    return false;
+  }
+  if (company.fedOn === today) return false;
+  if (!isContactReady(company) || isSourcedFact(company)) return false;
+  const country = feedCountry(company);
+  if (country !== "Canada" && country !== "United States") return false;
+  return staleRevealStillValid(company, today, staleDays);
+}
+
+/**
  * Held backlog, cards already fed tonight, and the gap against the nightly total.
  * Canada has no separate quota: every Canadian card is taken first.
  * The gap is what the United States fill could not supply, so it is reported on unitedStates.
@@ -265,6 +288,10 @@ function markFed(company: Company, today: string): Company {
   };
 }
 
+function markResearchFed(company: Company, today: string): Company {
+  return { ...company, fedOn: today };
+}
+
 export function planArcherFeed(input: {
   companies: Company[];
   today: string;
@@ -283,10 +310,18 @@ export function planArcherFeed(input: {
   });
   const before = describeFeed(filled, input.today, input.nightly, staleDays);
   const room = Math.max(0, input.nightly - before.fedTonight.total);
-  const take = Math.max(0, Math.min(input.perRun, room, before.eligible.length));
-  const taken = before.eligible.slice(0, take);
-  const ids = new Set(taken.map((company) => company.id));
-  const companies = filled.map((company) => (ids.has(company.id) ? markFed(company, input.today) : company));
+  const take = Math.max(0, Math.min(input.perRun, room));
+  const research = filled.filter((company) => awaitingResearch(company, input.today, staleDays)).sort(byNewest);
+  const researchTake = research.slice(0, take);
+  const heldTake = before.eligible.slice(0, Math.max(0, take - researchTake.length));
+  const taken = [...researchTake, ...heldTake];
+  const researchIds = new Set(researchTake.map((company) => company.id));
+  const heldIds = new Set(heldTake.map((company) => company.id));
+  const companies = filled.map((company) => {
+    if (researchIds.has(company.id)) return markResearchFed(company, input.today);
+    if (heldIds.has(company.id)) return markFed(company, input.today);
+    return company;
+  });
   const after = describeFeed(companies, input.today, input.nightly, staleDays);
   const cards: FeedCard[] = taken.map((company) => ({
     id: company.id,

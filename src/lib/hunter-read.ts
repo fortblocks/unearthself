@@ -18,7 +18,7 @@ import { countsForToday, isContactReady } from "./hunter-cap.ts";
 import { HUNTER_DAY_RUN_WINDOW, newCardsFiledOnDay, readHunterRuns, type HunterRunEntry } from "./hunter-runs.ts";
 import { addDays, capSpend, methodStats, monthSpendFromCounts, spendCounterKey, spendEstimateKey, spendTicksKey } from "./hunter-phase.ts";
 import { HUNTER_CAMPAIGN_KEY, loadCampaignState, segmentById, weekStartMonday } from "./hunter-campaign.ts";
-import { briefSegmentFromQuery, briefSegmentLabel, hunterUsesPeopleSearch, loadHunterState } from "./leads-hunter.ts";
+import { briefSegmentFromQuery, briefSegmentLabel, cardBriefSegment, hunterUsesPeopleSearch, loadHunterState } from "./leads-hunter.ts";
 import { countExpiredBook } from "./expired-book.ts";
 import { describeFeed } from "./hunter-feed.ts";
 import { explicitDailyRevealLowers, hunterCycleAllowance, hunterCyclePushEnd, hunterCycleResetDay, hunterFeedNightly, hunterRevealCapCeiling, hunterWeekdayCapCeiling } from "./hunter-config.ts";
@@ -498,7 +498,7 @@ function readCardFields(company: Company) {
     fitBand: company.fitRating?.band ?? "",
     segment: segmentIdFromQuery(query),
     queue: queueFromQuery(query),
-    briefSegment: briefSegmentFromQuery(query),
+    briefSegment: cardBriefSegment(company),
     profileHits: profileHitIds(company),
     contactStatus: contactStatus(company),
     scoreParts: company.hunterBreak ?? null,
@@ -587,7 +587,7 @@ export function tallyOutcomeCards(cards: Company[], start: string, end: string) 
     if (!dateInRange(on, start, end)) continue;
     addOutcome(counts, card);
     const segment = segmentIdFromQuery(card.lineage?.query ?? "") || "unassigned";
-    const brief = briefSegmentFromQuery(card.lineage?.query ?? "") || "unassigned";
+    const brief = cardBriefSegment(card) || "unassigned";
     const industry = card.industry?.trim() || "unknown";
     const segmentRow = bySegment.get(segment) ?? emptyCounts();
     addOutcome(segmentRow, card);

@@ -11,6 +11,7 @@ import { createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEq
 import { getRedisClient, loadBook, saveBook, type LeadsRedis } from "./leads-book.ts";
 import { bearerConfigured } from "./hunter-read.ts";
 import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } from "./lead-consent-evidence.ts";
+import { reconciledApolloCasl } from "./apollo-consent.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
   appendDoNotContact,
@@ -1807,7 +1808,7 @@ function cocoCard(company: Company, record: OutreachRecord | null, dnc: DncEntry
     score100: scored.total,
     band: scored.band,
     contactReady: isContactReady(company),
-    casl: company.casl ?? null,
+    casl: reconciledApolloCasl(company) ?? null,
     caslCheck: caslCheck(company),
     caslStatus: company.caslStatus ?? "",
     review: company.review ?? "unreviewed",

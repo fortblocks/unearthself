@@ -352,6 +352,90 @@ const OTHER_PLACE_TERMS = [
 ];
 
 const PLACE_ABBREV = /,\s*(ab|bc|sk|mb|qc|ns|nb|pe|nl|yt|nt|nu|al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|ia|ks|ky|la|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy|dc)\b/;
+const CANADA_PROVINCE_TOKEN = /(?:^|,\s*)(?:ab|bc|sk|mb|qc|ns|nb|pe|nl|yt|nt|nu|on)(?:\s*,|\s*$)/;
+const CANADA_REGION = new Set([
+  "ab",
+  "bc",
+  "sk",
+  "mb",
+  "qc",
+  "ns",
+  "nb",
+  "pe",
+  "nl",
+  "yt",
+  "nt",
+  "nu",
+  "on",
+  "alberta",
+  "british columbia",
+  "saskatchewan",
+  "manitoba",
+  "ontario",
+  "quebec",
+  "québec",
+  "nova scotia",
+  "new brunswick",
+  "prince edward island",
+  "newfoundland",
+  "newfoundland and labrador",
+  "yukon",
+  "northwest territories",
+  "nunavut",
+]);
+const US_REGION = new Set([
+  ...US_PLACE_TERMS,
+  "al",
+  "ak",
+  "az",
+  "ar",
+  "ca",
+  "co",
+  "ct",
+  "de",
+  "fl",
+  "ga",
+  "hi",
+  "id",
+  "il",
+  "in",
+  "ia",
+  "ks",
+  "ky",
+  "la",
+  "md",
+  "ma",
+  "mi",
+  "mn",
+  "ms",
+  "mo",
+  "mt",
+  "ne",
+  "nv",
+  "nh",
+  "nj",
+  "nm",
+  "ny",
+  "nc",
+  "nd",
+  "oh",
+  "ok",
+  "or",
+  "pa",
+  "ri",
+  "sc",
+  "sd",
+  "tn",
+  "tx",
+  "ut",
+  "vt",
+  "va",
+  "wa",
+  "wv",
+  "wi",
+  "wy",
+  "dc",
+]);
 
 function hasTerm(hay: string, terms: readonly string[]) {
   return terms.some((term) => {
@@ -360,7 +444,7 @@ function hasTerm(hay: string, terms: readonly string[]) {
   });
 }
 
-/** Country named by a place string. Unknown when the text does not say. */
+/** Country named by a place string. Unknown when the text does not say. A bare "CA" stays unknown. */
 export function countryFromPlace(place: string): PhaseOneCountry {
   const hay = place.toLowerCase();
   if (!hay.trim()) return "unknown";
@@ -369,14 +453,53 @@ export function countryFromPlace(place: string): PhaseOneCountry {
   if (/\b(united states|usa|u\.s\.a|u\.s\.)\b/.test(hay)) return "United States";
   if (/\bnew mexico\b/.test(hay)) return "United States";
   if (/\blondon\b/.test(hay) && /\b(ontario|canada)\b/.test(hay)) return "Canada";
+  // "London, ON" is Ontario. The city name is not read as London, England once the province is there.
+  if (CANADA_PROVINCE_TOKEN.test(hay)) return "Canada";
   if (hasTerm(hay, OTHER_PLACE_TERMS)) return "other";
   if (hasTerm(hay, CANADA_PLACE_TERMS) || PLACE_ABBREV.test(hay)) {
-    if (/\b(ns|nb|nl|yt|nt|nu|ab|bc|sk|mb|qc|pe)\b/.test(hay) || hasTerm(hay, CANADA_PLACE_TERMS)) return "Canada";
+    if (/\b(ns|nb|nl|yt|nt|nu|ab|bc|sk|mb|qc|pe|on)\b/.test(hay) || hasTerm(hay, CANADA_PLACE_TERMS)) return "Canada";
   }
   if (hasTerm(hay, US_PLACE_TERMS)) return "United States";
   if (PLACE_ABBREV.test(hay)) return "United States";
   if (hay === "calgary" || hay === "edmonton" || hay === "red deer" || hay === "alberta") return "Canada";
   return "unknown";
+}
+
+export type CountryInput = {
+  place?: string | null;
+  city?: string | null;
+  page?: string | null;
+  /** Stored country, including an Apollo country code. "CA" here is Canada. */
+  country?: string | null;
+  apolloCountry?: string | null;
+  orgCountry?: string | null;
+  /** Province or state. "ON" is Ontario. "CA" here is California. */
+  state?: string | null;
+  apolloState?: string | null;
+};
+
+function countryCode(value: string | null | undefined): PhaseOneCountry | null {
+  const text = (value ?? "").trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, " ");
+  if (!text) return null;
+  if (text === "ca" || text === "can" || text === "canada" || text === "canadian") return "Canada";
+  if (text === "us" || text === "usa" || text === "u s" || text === "u s a" || text === "united states" || text === "united states of america") {
+    return "United States";
+  }
+  return null;
+}
+
+function regionCountry(value: string | null | undefined): PhaseOneCountry | null {
+  const text = (value ?? "").trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, " ");
+  if (!text) return null;
+  if (CANADA_REGION.has(text)) return "Canada";
+  if (US_REGION.has(text)) return "United States";
+  return null;
+}
+
+function namedOther(value: string | null | undefined) {
+  const text = (value ?? "").trim();
+  if (!text || countryCode(text)) return false;
+  return countryFromPlace(text) === "other";
 }
 
 /** Headquarters or location sentence, when the place field is blank. */
@@ -385,11 +508,7 @@ export function headquartersText(page: string) {
   return match?.[1]?.trim() ?? "";
 }
 
-/**
- * Canada or the United States, or other, or unknown.
- * Place text first, then the stored city, then a headquarters sentence on the page.
- */
-export function companyCountry(input: { place?: string | null; city?: string | null; page?: string | null }): PhaseOneCountry {
+function printedCountry(input: CountryInput): PhaseOneCountry {
   const fromPlace = countryFromPlace(input.place ?? "");
   if (fromPlace !== "unknown") return fromPlace;
   const city = (input.city ?? "").trim();
@@ -401,7 +520,39 @@ export function companyCountry(input: { place?: string | null; city?: string | n
   return "unknown";
 }
 
-export function isPhaseOneCompany(input: { place?: string | null; city?: string | null; page?: string | null }) {
+/**
+ * Canada or the United States, or other, or unknown.
+ * A place that already names Canada or the United States wins, so a US organization country
+ * does not pull a Calgary card out of Canada.
+ * A province or state is next, so "London" plus "ON" is Ontario and "CA" as a state is California.
+ * A stored country, including Apollo's "CA", fills a blank place. "CA" as a country is Canada.
+ * A named other country, such as Germany, is outside. A place of only "CA" stays unknown.
+ */
+export function companyCountry(input: CountryInput): PhaseOneCountry {
+  const printed = printedCountry(input);
+  if (printed === "Canada" || printed === "United States") return printed;
+  const region = regionCountry(input.state) ?? regionCountry(input.apolloState);
+  if (region) return region;
+  const coded = countryCode(input.country) ?? countryCode(input.apolloCountry) ?? countryCode(input.orgCountry);
+  if (coded) return coded;
+  if (namedOther(input.country) || namedOther(input.apolloCountry) || namedOther(input.orgCountry)) return "other";
+  return printed;
+}
+
+/** The country sentence the fit scorer should see. Blank when the card does not state one. */
+export function statedCountry(input: CountryInput): string {
+  const named = companyCountry(input);
+  if (named === "Canada" || named === "United States") return named;
+  if (named === "other") {
+    const raw = [input.country, input.apolloCountry, input.orgCountry, input.place]
+      .map((value) => (value ?? "").trim())
+      .find(Boolean);
+    return raw ?? "";
+  }
+  return "";
+}
+
+export function isPhaseOneCompany(input: CountryInput) {
   const country = companyCountry(input);
   return country === "Canada" || country === "United States";
 }
@@ -415,13 +566,13 @@ export type CountryHoldReason = typeof COUNTRY_HOLD_REASON;
  * Blank, unknown, or any country other than Canada or the United States.
  * The search that found the company is not a country.
  */
-export function countryHoldReason(input: { place?: string | null; city?: string | null; page?: string | null }): CountryHoldReason | null {
+export function countryHoldReason(input: CountryInput): CountryHoldReason | null {
   if (isPhaseOneCompany(input)) return null;
   return COUNTRY_HOLD_REASON;
 }
 
 /** Writes the hold onto a card, or clears it once the card's own country is Canada or the United States. */
-export function applyCountryHold<T extends { place?: string | null; city?: string | null; page?: string | null; holdReason?: string | null }>(company: T): T {
+export function applyCountryHold<T extends CountryInput & { holdReason?: string | null }>(company: T): T {
   const reason = countryHoldReason(company);
   if (reason) return { ...company, holdReason: reason };
   if (company.holdReason === COUNTRY_HOLD_REASON) {

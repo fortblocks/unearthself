@@ -518,6 +518,18 @@ export async function predraftFiledLeads(options?: {
   console.info(JSON.stringify({ predraft: "apollo-unverified", ...apolloUnverified }));
   const freshRecords = await readOutreachMap(redis);
   const wake = options?.wake ?? predraftWakeTarget();
+  // An Apollo card marked needs-research before the legal lines projected can now take the -nh letter.
+  // A page-sourced card keeps the mark and still wakes Archer.
+  for (const company of book.companies) {
+    if (isTestCard(company)) continue;
+    const apolloCard =
+      company.contactSource === "Apollo" || company.emailSource === "Apollo" || company.casl?.provider === "Apollo";
+    if (!apolloCard) continue;
+    const record = freshRecords.get(company.id);
+    if (record?.draftSkipped?.reason !== NEEDS_RESEARCH_REASON) continue;
+    if (!approvableLetter(company)) continue;
+    await clearNeedsResearch(company.id);
+  }
   for (const company of book.companies) {
     if (isTestCard(company)) continue;
     const settled = await settleStaleNoHookDraft(company, { requeue: true });
