@@ -1741,6 +1741,17 @@ async function storeDraftQa(cardId: string, touch: number, eventId: string, qa: 
   return stored;
 }
 
+/** API shape. `passed` mirrors status. The stored draft keeps the original QA result. */
+function publishedQa(qa: QaResult) {
+  return {
+    status: qa.status,
+    passed: qa.status === "PASS",
+    failedRules: qa.failedRules,
+    reasons: qa.reasons,
+    checkedAt: qa.checkedAt,
+  };
+}
+
 function qaHold(reason: string): QaResult {
   return {
     status: "HOLD",
@@ -1888,12 +1899,15 @@ export async function handleOutreach(request: Request) {
     }
     const liftedBook = await loadBook();
     const lifted = liftedBook.book.companies.find((item) => item.id === outcome.company.id) ?? outcome.company;
+    const cocoDraft = lifted.cocoDraft ?? null;
     return finish(200, {
       ok: true,
       duplicate: outcome.applied.duplicate,
       outreach: outreachRecord,
       pipeline: pipelineFor(lifted, outreachRecord),
-      ...(qa ? { qa } : {}),
+      checked: cocoDraft === "checked",
+      cocoDraft,
+      ...(qa ? { qa: publishedQa(qa) } : {}),
     });
   } catch {
     return finish(503, { error: "Unavailable", retryable: true });
@@ -2376,7 +2390,20 @@ export async function handleCardRead(url: URL) {
       const freshBook = await loadBook();
       const freshCompany = freshBook.book.companies.find((item) => item.id === id) ?? company;
       const freshRecord = (await readOutreachRecord(redis, id)) ?? records.get(id) ?? null;
-      return json({ view, card: cocoCard(freshCompany, freshRecord, dnc, today) }, 200);
+      const touch = nextTouchNumber(freshRecord);
+      const storedQa = touch == null ? undefined : readStoredQa(draftAt(freshRecord, touch)?.qa);
+      return json(
+        {
+          view,
+          card: {
+            ...cocoCard(freshCompany, freshRecord, dnc, today),
+            cocoDraft: freshCompany.cocoDraft ?? null,
+            checked: freshCompany.cocoDraft === "checked",
+            qa: storedQa ? publishedQa(storedQa) : null,
+          },
+        },
+        200,
+      );
     }
     if (view === "qualifying") {
       const heldNoEmail = countHeldNoEmail(loaded.book.companies);
@@ -2555,7 +2582,8 @@ function activeDraftCopy(draft: OutreachDraft | undefined) {
  * An exact no-hook template is checked and does not call the humanizer.
  * A no-hook letter whose company or first name fails the slot allowlist is not pre-cleared. It goes through the humanizer, and stays unchecked when that fails.
  * Any other no-hook letter is flagged as template drift and is not checked.
- * A hooked letter is checked only when the humanizer and the voice reference pass.
+ * A hooked letter is checked only when the humanizer passes.
+ * The {hook} slot may be a natural sentence. The approved text around that slot still has to match.
  * event.checked is ignored. sendApproved is not written.
  */
 export async function applyDraftVoiceCheck(company: Company, touch: number) {

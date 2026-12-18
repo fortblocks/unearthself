@@ -6,7 +6,7 @@
 
 import { cameAcrossOutsideNoHookTemplate } from "./coco-no-hook.ts";
 import { draftLeaksInternal, emDashOutsideQuotes, usableFirstName } from "./coco-letter.ts";
-import { fillApprovedVariant, isStyleVariantId, VALUES_VARIANT_ID } from "./coco-variants.ts";
+import { fillApprovedVariant, isStyleVariantId, matchHookedVariantLetter, VALUES_VARIANT_ID } from "./coco-variants.ts";
 import { draftHasPrice, draftSellsCanyon, letterForWordCount, wordCount } from "./lead-copy.ts";
 
 export type HumanizerResult = {
@@ -140,8 +140,9 @@ function hookIsStaffPost(card?: HookCard) {
 }
 
 /**
- * The approved hooked templates insert the source sentence unquoted, then Chris comments on it.
- * That exact letter is the variant. A first-person hook anywhere else is still the letter's own voice.
+ * The approved hooked templates may insert the source sentence unquoted, then Chris comments on it.
+ * That exact letter is the variant. A first-person source quote anywhere else, including a freeform letter, is still the letter's own voice.
+ * A natural rewrite in the {hook} slot is not that quote, so it is not this exception.
  */
 function exactApprovedHookedLetter(
   subject: string,
@@ -162,6 +163,20 @@ function exactApprovedHookedLetter(
   });
   if (!filled) return false;
   return subject.replace(/\r\n/g, "\n").trim() === filled.subject && body.replace(/\r\n/g, "\n").trim() === filled.body;
+}
+
+/** A valid natural sentence in the {hook} slot counts as this company's reference. */
+function hookedSlotIsReference(subject: string, body: string, card: HookCard | undefined, variantId: string | undefined) {
+  if (!variantId || !isStyleVariantId(variantId)) return false;
+  const company = card?.org?.trim() ?? "";
+  if (!company) return false;
+  return matchHookedVariantLetter({
+    variantId,
+    subject,
+    body,
+    company,
+    firstName: usableFirstName(card?.buyerName ?? ""),
+  }).ok;
 }
 
 /**
@@ -212,7 +227,7 @@ export function humanizerCheck(
   if (!/\bI\b/.test(body) || !/\bChris(?:topher)?\b/.test(body)) {
     notes.push("The letter should be from Chris, in the first person.");
   }
-  if (draftLeaksInternal(text)) notes.push("The draft has internal notes or an unfilled slot.");
+  if (draftLeaksInternal(text) || /\{hook\}/.test(text)) notes.push("The draft has internal notes or an unfilled slot.");
   if (
     !exactApprovedHookedLetter(subject, body, reference, card, variantId) &&
     hookSpokenAsOwnVoice(body, reference, card)
@@ -222,7 +237,7 @@ export function humanizerCheck(
   if (/\bI saw a post from someone at\b/i.test(text) && !hookIsStaffPost(card)) {
     notes.push("The hook attribution doesn't match its source.");
   }
-  if (!hasSpecificReference(body, reference)) {
+  if (!hasSpecificReference(body, reference) && !hookedSlotIsReference(subject, body, card, variantId)) {
     notes.push("The letter needs one specific reference to this company or role.");
   }
   const words = wordCount(letterForWordCount(body));
