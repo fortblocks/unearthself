@@ -187,6 +187,11 @@ for (let index = 0; index < US_STATE_NAMES.length; index += 1) {
 export type ConsentCard = {
   place?: string | null;
   city?: string | null;
+  page?: string | null;
+  state?: string | null;
+  country?: string | null;
+  apolloCountry?: string | null;
+  apolloState?: string | null;
   consent?: LeadConsent | null;
   cardFlags?: readonly string[] | null;
   /** Company email source. An Apollo-sourced card can adopt this when consent has no source yet. */
@@ -369,7 +374,7 @@ export function consentDesk(company: ConsentCard): ConsentDesk {
 }
 
 function consentView(company: ConsentCard): Pick<ConsentDesk, "country" | "lines"> {
-  const country = companyCountry({ place: company.place, city: company.city });
+  const country = companyCountry(company);
   if (country === "Canada") return { country, lines: canadaLines(company.consent) };
   if (country === "United States") return { country, lines: [unitedStatesLine(company.consent, company.cardFlags ?? [])] };
   const text = country === "unknown" ? CONSENT_UNKNOWN_COUNTRY : CONSENT_OUTSIDE_COUNTRY;

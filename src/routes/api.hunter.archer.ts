@@ -30,7 +30,7 @@ import { handleArcherFeed } from "@/lib/hunter-feed-run";
  * { "cardId", "noFact": true, "reason", "checkedOn" } marks researched-no-fact and calls noHookLetter.
  * A dated signal with note, sourceUrl, and date is the other sourced fact.
  * A facts snippet is stored and does not by itself make the card eligible.
- * GET uses the same Bearer token and feeds the next run from the held backlog.
+ * GET uses the same Bearer token and feeds the next run from unresearched contact-ready cards, then the held backlog.
  * It returns at most the per-run size, and at most the nightly size across both runs.
  */
 export const Route = createFileRoute("/api/hunter/archer")({

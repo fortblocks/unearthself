@@ -527,8 +527,8 @@ export function applyApolloContact(company: Company, person: ApolloReveal | null
   const sameAddress = company.email.trim().toLowerCase() === usableEmail;
   const addressed = sameAddress ? next : assignMailUnit(next, { email: next.email, emailSource: next.emailSource });
   const enriched = assignEnrichment(addressed, today);
-  // Place is what the country hold reads. A country stored only on apolloCountry would leave the hold in place.
-  return wrotePlace ? applyCountryHold(enriched) : enriched;
+  // Country, province, and Apollo's organization country all clear or keep the hold.
+  return applyCountryHold(enriched);
 }
 
 async function readJson(response: Response, key: string) {
@@ -681,6 +681,10 @@ export async function enrichHunterContacts(input: {
         domain: current.domain,
         place: current.place ?? "",
         city: current.city,
+        country: current.apolloCountry,
+        apolloCountry: current.apolloCountry,
+        state: current.apolloState,
+        apolloState: current.apolloState,
         industry: current.industry,
         apolloIndustry: current.apolloIndustry,
         apolloHeadcount: current.apolloHeadcount,

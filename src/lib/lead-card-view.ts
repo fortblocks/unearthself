@@ -60,8 +60,17 @@ export function hasPublishedEmail(company: { email?: string | null }) {
 }
 
 /** Display only. A card outside Canada and the United States, or with no country, stays stored and stays off the lists. */
-export function leadInPhaseOne(company: { place?: string | null; city?: string | null }) {
-  return !countryHoldReason({ place: company.place, city: company.city });
+export function leadInPhaseOne(company: {
+  place?: string | null;
+  city?: string | null;
+  page?: string | null;
+  state?: string | null;
+  country?: string | null;
+  apolloCountry?: string | null;
+  apolloState?: string | null;
+  orgCountry?: string | null;
+}) {
+  return !countryHoldReason(company);
 }
 
 /**

@@ -1843,7 +1843,7 @@ describe("archer predraft", { concurrency: 1 }, () => {
       apolloCountry: "Canada",
       apolloOrgId: "org-harbour",
     });
-    assert.equal(leadOnDesk(card), false);
+    assert.equal(leadOnDesk(card), true);
     await seedReady(redis, [card]);
     process.env[ARCHER_FACT_RETURN.tokenEnv] = ARCHER_TOKEN;
     process.env.COCO_DRAFT_WEBHOOK_URL = "https://hooks.example/coco";

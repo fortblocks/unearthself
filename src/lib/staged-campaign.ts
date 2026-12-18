@@ -244,8 +244,12 @@ export function apolloEntryQuery(campaignId: string, scopeIndex = 0, page = 1, p
 
 /** Headquarters bucket. Null is outside Canada and the United States. */
 export function geoFromPlace(input: { country?: string | null; place?: string | null; city?: string | null; state?: string | null }): StagedGeo | null {
-  const place = [input.place, input.state, input.country].filter((part) => part && part.trim()).join(", ");
-  const country = companyCountry({ place, city: input.city });
+  const country = companyCountry({
+    place: input.place,
+    city: input.city,
+    state: input.state,
+    country: input.country,
+  });
   if (country !== "Canada" && country !== "United States") return null;
   if (country === "United States") return "US";
   const state = (input.state ?? "").trim().toLowerCase();

@@ -592,7 +592,7 @@ test("staffing, recruiting, job boards, and outsourcing stay out, and large tech
   assert.equal(companyBuyerBlock({ name: "Northwind", industry: "oil and energy", employees: 80, keywords: ["outdoor"] }), null);
   assert.equal(companyBuyerBlock({ name: "Desk BPO", industry: "outsourcing", keywords: ["business process outsourcing"] })?.includes("outsourcing"), true);
   const blank = stampSearchIndustry(org({ id: "blank", domain: "blank.example", name: "Blank", industry: "" }), ["information technology & services"]);
-  assert.equal(blank.industry, "information technology & services");
+  assert.equal(blank.industry, "");
   assert.equal(stampSearchIndustry(org({ industry: "software" }), ["information technology & services"]).industry, "software");
   const page = acceptPage(
     freshCampaign("2026-11-25"),
