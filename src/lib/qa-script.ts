@@ -9,7 +9,7 @@
  */
 
 import { LETTER_SIGN_OFF as TEMPLATE_SIGN_OFF } from "./coco-no-hook.ts";
-import { fillApprovedVariant } from "./coco-variants.ts";
+import { fillApprovedVariant, matchHookedVariantLetter } from "./coco-variants.ts";
 import { dncBlocks, type DncEntry } from "./hunter-phase.ts";
 import { consentSendSnapshot } from "./lead-consent-evidence.ts";
 import { wordCount } from "./lead-copy.ts";
@@ -438,7 +438,18 @@ export function runQaScript(input: QaCheckInput): QaResult {
   const words = wordCount(letter);
   const wordReason = qaWordCountReason(words);
   if (wordReason) add("Q8", wordReason);
-  if (!filled || subject !== filled.subject || letter !== filled.body) add("Q8", "The letter does not match the approved template.");
+  if (hooked) {
+    const slot = matchHookedVariantLetter({
+      variantId,
+      subject,
+      body: letter,
+      company: input.companyName,
+      firstName: input.firstName,
+    });
+    if (!slot.ok) add("Q8", slot.reason);
+  } else if (!filled || subject !== filled.subject || letter !== filled.body) {
+    add("Q8", "The letter does not match the approved template.");
+  }
 
   const confirmed = ruleReady(input.confirmedRules);
   if (!confirmed.ok) add("Q9", "Confirmed rules config cannot be read.");

@@ -240,3 +240,40 @@ test("That tells me is allowed only on us-v1-values, and the no-hook variants pa
     assert.equal(voice.pass, true, `${id}: ${voice.notes.join("; ")}`);
   }
 });
+
+test("a hooked variant accepts a natural hook and a no-hook variant stays exact", () => {
+  const natural = "I saw your team got together with a couple of the other Vancouver studios for a charity softball game.";
+  for (const id of STYLE_VARIANT_IDS) {
+    const letter = fillApprovedVariant(id, { company: "Atomic Cartoons", firstName: "Ada", hook: natural });
+    assert.ok(letter, id);
+    const check = approvedVariantCheck({
+      variantId: id,
+      subject: letter.subject,
+      body: letter.body,
+      company: "Atomic Cartoons",
+      firstName: "Ada",
+      hook: "We posted a photo from our charity game.",
+    });
+    assert.equal(check.ok, true, `${id}: ${check.ok ? "" : check.reasons.join("; ")}`);
+    const tampered = approvedVariantCheck({
+      variantId: id,
+      subject: letter.subject,
+      body: letter.body.replace("hoodoos", "hills"),
+      company: "Atomic Cartoons",
+      firstName: "Ada",
+      hook: natural,
+    });
+    assert.equal(tampered.ok, false, id);
+    if (!tampered.ok) assert.match(tampered.reasons.join(" "), /approved template/);
+  }
+  const nh = filled("us-v2-direct-nh");
+  const edited = approvedVariantCheck({
+    variantId: "us-v2-direct-nh",
+    subject: nh.subject,
+    body: nh.body.replace("hoodoos", "hills"),
+    company: COMPANY,
+    firstName: "Ada",
+  });
+  assert.equal(edited.ok, false);
+  if (!edited.ok) assert.match(edited.reasons.join(" "), /approved variant text/);
+});

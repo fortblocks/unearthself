@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { fillApprovedVariant } from "./coco-variants.ts";
+import { fillApprovedVariant, NO_HOOK_VARIANT_IDS, STYLE_VARIANT_IDS } from "./coco-variants.ts";
 import { humanizerCheck } from "./humanizer.ts";
+import { handleHunterRead } from "./hunter-read.ts";
 import { HUNTER_OUTREACH_KEY, handleOutreach, unsubscribeUrl } from "./hunter-outreach.ts";
 import { QA_LOG_KEY } from "./hunter-config.ts";
 import { wordCount } from "./lead-copy.ts";
@@ -28,6 +29,9 @@ const TODAY = "2026-12-18";
 const COMPANY = "Northwind";
 const FIRST = "Ada";
 const LINK = "https://www.unearthself.xyz/u/card-token";
+const CARDS = "c".repeat(32);
+const ATOMIC_HOOK = "I saw your team got together with a couple of the other Vancouver studios for a charity softball game.";
+const SOURCE_HOOK = "We had a blast at our charity softball game with the other studios.";
 
 function rivers(count: number) {
   return Array.from({ length: count }, () => "river").join(" ");
@@ -271,6 +275,79 @@ async function post(body: unknown, token = WRITE) {
       body: JSON.stringify(body),
     }),
   );
+}
+
+type DraftPayload = {
+  checked?: boolean;
+  cocoDraft?: string | null;
+  qa?: QaResult & { passed?: boolean };
+};
+
+function naturalLetter(variantId: string, hook: string, org = "Atomic Cartoons", firstName = FIRST) {
+  const letter = fillApprovedVariant(variantId, { company: org, firstName, hook });
+  assert.ok(letter, `${variantId} ${org}`);
+  return letter;
+}
+
+async function postDraft(options: {
+  id: string;
+  variantId: string;
+  subject: string;
+  body: string;
+  org?: string;
+  hook?: Company["hook"] | null;
+  noFact?: boolean;
+}) {
+  const redis = memoryRedis();
+  setTestRedis(redis as unknown as LeadsRedis);
+  const card = company({
+    id: options.id,
+    org: options.org ?? COMPANY,
+    domain: `${options.id}.example`,
+    email: `ada@${options.id}.example`,
+    hook: options.hook ?? undefined,
+  });
+  await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+  await redis.hset(HUNTER_OUTREACH_KEY, {
+    [card.id]: JSON.stringify({
+      cardId: card.id,
+      touches: 0,
+      events: [],
+      queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+      ...(options.noFact
+        ? { researchedNoFact: { reason: "No usable fact.", checkedOn: "2026-12-01", at: "2026-12-01T00:00:00.000Z" } }
+        : {}),
+    }),
+  });
+  const response = await post({
+    eventId: randomUUID(),
+    cardId: card.id,
+    type: "drafted",
+    at: new Date().toISOString(),
+    touch: 1,
+    subject: options.subject,
+    body: options.body,
+    experimentId: "exp-1",
+    variantId: options.variantId,
+    checked: true,
+  });
+  return { response, redis, card };
+}
+
+async function readCard(id: string) {
+  const response = await handleHunterRead(
+    new Request(`https://www.unearthself.xyz/api/hunter/read?view=card&id=${encodeURIComponent(id)}`, {
+      headers: { authorization: `Bearer ${CARDS}` },
+    }),
+  );
+  assert.equal(response.status, 200, id);
+  const payload = (await response.json()) as {
+    view?: string;
+    card?: { checked?: boolean; cocoDraft?: string | null; qa?: (QaResult & { passed?: boolean }) | null };
+  };
+  assert.equal(payload.view, "card");
+  assert.ok(payload.card);
+  return payload.card;
 }
 
 describe("deterministic QA script", { concurrency: 1 }, () => {
@@ -1300,8 +1377,14 @@ describe("deterministic QA script", { concurrency: 1 }, () => {
       checked: true,
     });
     assert.equal(quoted.status, 200);
-    const quotedQa = ((await quoted.json()) as { qa?: QaResult }).qa;
-    assert.equal(quotedQa?.failedRules.includes("Q8"), true);
+    const quotedQa = ((await quoted.json()) as { qa?: QaResult & { passed?: boolean } }).qa;
+    assert.equal(quotedQa?.status, "PASS", quotedQa?.reasons.map((item) => item.reason).join("; "));
+    assert.equal(quotedQa?.failedRules.includes("Q8"), false);
+    assert.equal(quotedQa?.passed, true);
+    const quotedStored = JSON.parse(quoteRedis.hashes.get(HUNTER_OUTREACH_KEY)?.[quoteCard.id] ?? "{}") as {
+      drafts?: { "1"?: { humanizerPass?: boolean; humanizerNotes?: string[] } };
+    };
+    assert.equal(quotedStored.drafts?.["1"]?.humanizerPass, true, (quotedStored.drafts?.["1"]?.humanizerNotes ?? []).join("; "));
   });
 
   test("Q5 passes approved segment shapes on a checked draft and holds a segment that is not approved", async () => {
@@ -1434,5 +1517,273 @@ describe("deterministic QA script", { concurrency: 1 }, () => {
     });
     assert.equal(invented.qa?.failedRules.includes("Q5"), true);
     assert.match(invented.qa?.reasons.map((item) => item.reason).join(" ") ?? "", /not an approved/);
+  });
+
+  test("a natural hook passes Q8 and the humanizer on every hooked variant", async () => {
+    const priorCards = process.env.HUNTER_CARDS_TOKEN;
+    process.env.HUNTER_CARDS_TOKEN = CARDS;
+    try {
+      const cardVoice = { org: "Atomic Cartoons", buyerName: "Ada North", hook: { text: SOURCE_HOOK } };
+      for (const variantId of STYLE_VARIANT_IDS) {
+        const letter = naturalLetter(variantId, ATOMIC_HOOK);
+        assert.equal(letter.body.includes(SOURCE_HOOK), false, variantId);
+        assert.equal(letter.body.includes(ATOMIC_HOOK), true, variantId);
+        assert.equal(letter.body.includes("Unearth Self"), true, variantId);
+        assert.equal(letter.body.includes("<"), false, variantId);
+        const voice = humanizerCheck(letter.subject, letter.body, { hookText: SOURCE_HOOK }, cardVoice, variantId);
+        assert.equal(voice.pass, true, `${variantId}: ${voice.notes.join("; ")}`);
+        const posted = await postDraft({
+          id: `atomic-${variantId}`,
+          variantId,
+          subject: letter.subject,
+          body: letter.body,
+          org: "Atomic Cartoons",
+          hook: { text: SOURCE_HOOK, sourceUrl: "https://atomic.example/news", sourceDate: "2026-06-01", kind: "news" },
+        });
+        assert.equal(posted.response.status, 200, variantId);
+        const payload = (await posted.response.json()) as DraftPayload;
+        assert.equal(payload.qa?.status, "PASS", `${variantId}: ${payload.qa?.reasons.map((item) => item.reason).join("; ")}`);
+        assert.equal(payload.qa?.passed, true, variantId);
+        assert.equal(payload.qa?.failedRules.includes("Q8"), false, variantId);
+        assert.equal(typeof payload.qa?.checkedAt, "string", variantId);
+        assert.equal(payload.checked, true, variantId);
+        assert.equal(payload.cocoDraft, "checked", variantId);
+        const card = await readCard(posted.card.id);
+        assert.equal(card.checked, true, variantId);
+        assert.equal(card.cocoDraft, "checked", variantId);
+        assert.equal(card.qa?.passed, true, variantId);
+        assert.equal(card.qa?.status, "PASS", variantId);
+        assert.deepEqual(card.qa?.reasons, [], variantId);
+      }
+
+      const exact = naturalLetter("us-v2-direct", SOURCE_HOOK);
+      const exactVoice = humanizerCheck(exact.subject, exact.body, { hookText: SOURCE_HOOK }, cardVoice, "us-v2-direct");
+      assert.equal(exactVoice.pass, true, exactVoice.notes.join("; "));
+      const freeform = humanizerCheck(
+        "A note",
+        `Hi Ada,\n\nI'm Chris.\n\n${SOURCE_HOOK}\n\nThis is not the approved letter.`,
+        { hookText: SOURCE_HOOK },
+        cardVoice,
+        "us-v2-direct",
+      );
+      assert.equal(freeform.pass, false);
+      assert.equal(freeform.notes.some((note) => note.includes("outside quote marks")), true);
+    } finally {
+      if (priorCards == null) delete process.env.HUNTER_CARDS_TOKEN;
+      else process.env.HUNTER_CARDS_TOKEN = priorCards;
+    }
+  });
+
+  test("rewritten hooks still fail QA outside the slot, and no-hook variants stay exact", async () => {
+    const priorCards = process.env.HUNTER_CARDS_TOKEN;
+    process.env.HUNTER_CARDS_TOKEN = CARDS;
+    try {
+      const base = naturalLetter("us-v2-direct", ATOMIC_HOOK, COMPANY);
+      const source = { text: SOURCE_HOOK, sourceUrl: "https://northwind.example/news", sourceDate: "2026-06-01" };
+      const cases: Array<{ name: string; subject?: string; body: string; reason: RegExp; rule?: "Q6" | "Q8" }> = [
+        { name: "surrounding copy", body: base.body.replace("hoodoos", "hills"), reason: /approved template/ },
+        { name: "subject", subject: "A different subject", body: base.body, reason: /approved template/ },
+        { name: "empty hook", body: base.body.replace(ATOMIC_HOOK, ""), reason: /hook slot is empty/ },
+        {
+          name: "unfilled hook",
+          body: base.body.replace(ATOMIC_HOOK, "I saw the {hook} from the charity softball game with the other Vancouver studios."),
+          reason: /still \{hook\}/,
+        },
+        {
+          name: "internal notes",
+          body: base.body.replace(
+            ATOMIC_HOOK,
+            "The TODO on the research card is that the studio played a charity softball game with other Vancouver teams.",
+          ),
+          reason: /internal notes/,
+        },
+        {
+          name: "banned phrase",
+          body: base.body.replace(ATOMIC_HOOK, "I saw Lisa Hamilton with the other Vancouver studios at the charity softball game."),
+          reason: /first names only/,
+          rule: "Q6",
+        },
+        {
+          name: "short letter",
+          body: naturalLetter("us-v2-direct", "Hi.", COMPANY).body,
+          reason: /This is 115/,
+        },
+        {
+          name: "long letter",
+          body: naturalLetter("us-v2-direct", rivers(80), COMPANY).body,
+          reason: /This is 194/,
+        },
+        {
+          name: "missing brand",
+          body: base.body.replace("Unearth Self", "our studio"),
+          reason: /approved template/,
+        },
+        {
+          name: "linked brand",
+          body: base.body.replace("Unearth Self", "Unearth Self (https://www.unearthself.xyz)"),
+          reason: /approved template/,
+        },
+        {
+          name: "em dash",
+          body: base.body.replace(ATOMIC_HOOK, ATOMIC_HOOK.replace("game.", "game \u2014 a good one.")),
+          reason: /em dash/,
+        },
+      ];
+      for (const item of cases) {
+        const result = runQaScript(
+          passInput({
+            variantId: "us-v2-direct",
+            subject: item.subject ?? base.subject,
+            body: item.body,
+            hook: source,
+          }),
+        );
+        assert.equal(result.status, "HOLD", item.name);
+        assert.match(result.reasons.map((reason) => reason.reason).join(" "), item.reason, item.name);
+        if (item.rule !== "Q6") assert.equal(result.failedRules.includes("Q8"), true, item.name);
+        if (item.name === "banned phrase") {
+          assert.equal(result.failedRules.includes("Q6"), true);
+          assert.equal(result.reasons.some((reason) => reason.reason.includes("approved template")), false);
+        }
+        if (item.name === "short letter" || item.name === "long letter") {
+          assert.equal(result.reasons.some((reason) => reason.reason.includes("approved template")), false, item.name);
+        }
+      }
+      assert.equal(base.body.replace("Unearth Self", "our studio").includes("Unearth Self"), false);
+
+      const dashed = base.body.replace(ATOMIC_HOOK, ATOMIC_HOOK.replace("game.", "game \u2014 a good one."));
+      const dashedVoice = humanizerCheck(base.subject, dashed, { hookText: SOURCE_HOOK }, { org: COMPANY, buyerName: "Ada North", hook: { text: SOURCE_HOOK } }, "us-v2-direct");
+      assert.equal(dashedVoice.pass, false);
+      assert.equal(dashedVoice.notes.some((note) => note.includes("em dash")), true);
+      assert.equal(dashedVoice.notes.some((note) => note.includes("outside quote marks")), false);
+
+      const synergyHook = "I saw your team get together with the other Vancouver studios and call the outing synergy.";
+      const synergy = naturalLetter("us-v2-direct", synergyHook);
+      const synergyVoice = humanizerCheck(
+        synergy.subject,
+        synergy.body,
+        { hookText: SOURCE_HOOK },
+        { org: "Atomic Cartoons", buyerName: "Ada North", hook: { text: SOURCE_HOOK } },
+        "us-v2-direct",
+      );
+      assert.equal(synergyVoice.pass, false);
+      assert.equal(synergyVoice.notes.some((note) => note.includes("synergy")), true);
+      assert.equal(synergyVoice.notes.some((note) => note.includes("specific reference")), false);
+      assert.equal(synergyVoice.notes.some((note) => note.includes("outside quote marks")), false);
+      const synergyQa = runQaScript(
+        passInput({
+          companyName: "Atomic Cartoons",
+          domain: "atomic.example",
+          email: "ada@atomic.example",
+          subject: synergy.subject,
+          body: synergy.body,
+          hook: source,
+        }),
+      );
+      assert.equal(synergyQa.status, "PASS", synergyQa.reasons.map((item) => item.reason).join("; "));
+
+      const placeholder = humanizerCheck(
+        base.subject,
+        base.body.replace(ATOMIC_HOOK, "I saw the {hook} from the charity softball game with the other Vancouver studios."),
+        { hookText: SOURCE_HOOK },
+        { org: COMPANY, buyerName: "Ada North", hook: { text: SOURCE_HOOK } },
+        "us-v2-direct",
+      );
+      assert.equal(placeholder.notes.some((note) => note.includes("unfilled slot")), true);
+
+      for (const variantId of NO_HOOK_VARIANT_IDS) {
+        const letter = fillApprovedVariant(variantId, { company: COMPANY, firstName: FIRST });
+        assert.ok(letter, variantId);
+        const pass = runQaScript(
+          passInput({ variantId, subject: letter.subject, body: letter.body, hook: null, noFact: true }),
+        );
+        assert.equal(pass.status, "PASS", `${variantId}: ${pass.reasons.map((item) => item.reason).join("; ")}`);
+        const held = runQaScript(
+          passInput({
+            variantId,
+            subject: letter.subject,
+            body: letter.body.replace("hoodoos", "hills"),
+            hook: null,
+            noFact: true,
+          }),
+        );
+        assert.equal(held.status, "HOLD", variantId);
+        assert.match(held.reasons.map((item) => item.reason).join(" "), /approved template/);
+      }
+
+      const tampered = await postDraft({
+        id: "tampered-template",
+        variantId: "us-v2-direct",
+        subject: base.subject,
+        body: base.body.replace("hoodoos", "hills"),
+        hook: { ...source, kind: "news" },
+      });
+      assert.equal(tampered.response.status, 200);
+      const tamperedPayload = (await tampered.response.json()) as DraftPayload;
+      assert.equal(tamperedPayload.qa?.passed, false);
+      assert.equal(tamperedPayload.qa?.status, "HOLD");
+      assert.equal(tamperedPayload.qa?.failedRules.includes("Q8"), true);
+      assert.equal(tamperedPayload.checked, false);
+      assert.equal(tamperedPayload.cocoDraft, "drafted");
+      const tamperedCard = await readCard(tampered.card.id);
+      assert.equal(tamperedCard.qa?.passed, false);
+      assert.equal(tamperedCard.checked, false);
+      assert.equal(tamperedCard.cocoDraft, "drafted");
+
+      const poisoned = await postDraft({
+        id: "synergy-hook",
+        variantId: "us-v2-direct",
+        subject: synergy.subject,
+        body: synergy.body,
+        org: "Atomic Cartoons",
+        hook: { text: SOURCE_HOOK, sourceUrl: "https://atomic.example/news", sourceDate: "2026-06-01", kind: "news" },
+      });
+      assert.equal(poisoned.response.status, 200);
+      const poisonedPayload = (await poisoned.response.json()) as DraftPayload;
+      assert.equal(poisonedPayload.qa?.passed, true, poisonedPayload.qa?.reasons.map((item) => item.reason).join("; "));
+      assert.equal(poisonedPayload.checked, false);
+      assert.equal(poisonedPayload.cocoDraft, "drafted");
+      const poisonedCard = await readCard(poisoned.card.id);
+      assert.equal(poisonedCard.qa?.passed, true);
+      assert.equal(poisonedCard.checked, false);
+      assert.equal(poisonedCard.cocoDraft, "drafted");
+
+      const nh = fillApprovedVariant("us-v2-direct-nh", { company: COMPANY, firstName: FIRST });
+      assert.ok(nh);
+      const exactNh = await postDraft({
+        id: "exact-nh",
+        variantId: "us-v2-direct-nh",
+        subject: nh.subject,
+        body: nh.body,
+        hook: null,
+        noFact: true,
+      });
+      assert.equal(exactNh.response.status, 200);
+      const exactPayload = (await exactNh.response.json()) as DraftPayload;
+      assert.equal(exactPayload.qa?.passed, true, exactPayload.qa?.reasons.map((item) => item.reason).join("; "));
+      assert.equal(exactPayload.checked, true);
+      assert.equal(exactPayload.cocoDraft, "checked");
+      const exactCard = await readCard(exactNh.card.id);
+      assert.equal(exactCard.qa?.status, "PASS");
+      assert.equal(exactCard.checked, true);
+      assert.equal(exactCard.cocoDraft, "checked");
+
+      const editedNh = await postDraft({
+        id: "edited-nh",
+        variantId: "us-v2-direct-nh",
+        subject: nh.subject,
+        body: nh.body.replace("hoodoos", "hills"),
+        hook: null,
+        noFact: true,
+      });
+      const editedPayload = (await editedNh.response.json()) as DraftPayload;
+      assert.equal(editedPayload.qa?.passed, false);
+      assert.equal(editedPayload.qa?.failedRules.includes("Q8"), true);
+      assert.equal(editedPayload.checked, false);
+      assert.equal(editedPayload.cocoDraft, "drafted");
+    } finally {
+      if (priorCards == null) delete process.env.HUNTER_CARDS_TOKEN;
+      else process.env.HUNTER_CARDS_TOKEN = priorCards;
+    }
   });
 });
