@@ -4,13 +4,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { fillApprovedVariant } from "./coco-variants.ts";
+import { humanizerCheck } from "./humanizer.ts";
 import { HUNTER_OUTREACH_KEY, handleOutreach, unsubscribeUrl } from "./hunter-outreach.ts";
 import { QA_LOG_KEY } from "./hunter-config.ts";
 import { wordCount } from "./lead-copy.ts";
 import { emptyCoco, LeadCardActions, qaBadgeLabel } from "./lead-card-view.ts";
 import { LEADS_KEY, emptyBook, useRedisClientForTests as setTestRedis, type LeadsRedis } from "./leads-book.ts";
 import type { Company, LeadConsent } from "./lead-score.ts";
-import { CONFIRMED_OUTBOUND_RULES } from "./outbound-rules.ts";
+import { APPROVED_SEGMENTS, CONFIRMED_OUTBOUND_RULES } from "./outbound-rules.ts";
 import { UNSUBSCRIBE_NOTICE, unsubscribePlain } from "./outreach-desk.ts";
 import { redisLockStore } from "./redis-fake.ts";
 import {
@@ -36,6 +37,40 @@ function filled(variantId: string, hook?: string) {
   const letter = fillApprovedVariant(variantId, { company: COMPANY, firstName: FIRST, hook });
   assert.ok(letter, variantId);
   return letter;
+}
+
+function voicedLetter(variantId: string, lead: string, org = COMPANY, firstName = FIRST) {
+  for (let count = 0; count < 80; count += 1) {
+    const hook = count === 0 ? `${lead}.` : `${lead} ${rivers(count)}.`;
+    const letter = fillApprovedVariant(variantId, { company: org, firstName, hook });
+    if (!letter) continue;
+    const words = wordCount(letter.body);
+    if (words >= 120 && words <= 180) return { ...letter, hook, words };
+  }
+  throw new Error(`no ${variantId} letter in house voice for ${org}`);
+}
+
+function firstPersonLetter(variantId: string, org = COMPANY, firstName = FIRST) {
+  return voicedLetter(variantId, "We kept our offsite short", org, firstName);
+}
+
+function lineage(query: string): NonNullable<Company["lineage"]> {
+  return {
+    method: "apollo-campaign",
+    query,
+    promptVersion: "v1",
+    model: "",
+    scoreVersion: "v1",
+    signals: [],
+    sourceUrl: "https://northwind.example/about",
+    experimentId: "exp-1",
+    axis: "",
+    sampleFloor: 0,
+  };
+}
+
+function segmentTags(segment: string): NonNullable<Company["segmentTags"]> {
+  return { segment, titleClass: "people", sizeBand: "51-200", country: "Canada", fitBand: "strong" };
 }
 
 function direct(words: number) {
@@ -175,6 +210,7 @@ function company(partial: Partial<Company> & { id: string }): Company {
     domain: partial.domain ?? "northwind.example",
     city: partial.city ?? "Calgary",
     industry: partial.industry ?? "energy",
+    apolloIndustry: partial.apolloIndustry,
     sizeBand: partial.sizeBand ?? "80-800",
     sourceUrl: partial.sourceUrl ?? "https://northwind.example/about",
     why: partial.why ?? "The about page names a leadership offsite.",
@@ -213,13 +249,16 @@ function company(partial: Partial<Company> & { id: string }): Company {
     hunterRegion: partial.hunterRegion,
     reviewedOn: partial.reviewedOn,
     consent: partial.consent ?? consent(),
-    segmentTags: partial.segmentTags ?? {
-      segment: "energy",
-      titleClass: "people",
-      sizeBand: "80-800",
-      country: "Canada",
-      fitBand: "strong",
-    },
+    segmentTags:
+      "segmentTags" in partial
+        ? partial.segmentTags
+        : {
+            segment: "energy",
+            titleClass: "people",
+            sizeBand: "80-800",
+            country: "Canada",
+            fitBand: "strong",
+          },
     replyWatch: partial.replyWatch,
   };
 }
@@ -417,9 +456,27 @@ describe("deterministic QA script", { concurrency: 1 }, () => {
     assert.match(badSegment.reasons.map((item) => item.reason).join(" "), /not an approved/);
     const badVariant = runQaScript(passInput({ variantId: "var-a" }));
     assert.match(badVariant.reasons.map((item) => item.reason).join(" "), /not an approved/);
-    for (const segment of ["tech", "energy", "professional", "healthcare", "energy-ab", "ca-bcorp"]) {
+    for (const segment of APPROVED_SEGMENTS) {
       assert.equal(runQaScript(passInput({ segment })).status, "PASS", segment);
     }
+    assert.equal(runQaScript(passInput({ segment: "Technology" })).status, "PASS");
+    assert.equal(
+      runQaScript(passInput({ segment: "Technology companies, Canada and the United States, 11 to 500 staff" })).status,
+      "PASS",
+    );
+    assert.equal(runQaScript(passInput({ segment: "ab-drive" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "", briefSegment: "ca-bcorp" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "", lineageQuery: "campaign:energy|queue:canada" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "", lineageQuery: "campaign:tech|queue:cities|brief:energy-ab" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "unassigned", industry: "tech" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "", industry: "information technology & services" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "", apolloIndustry: "oil & energy" })).status, "PASS");
+    assert.equal(runQaScript(passInput({ segment: "ab-drive", briefSegment: "ca-bcorp" })).status, "PASS");
+    const retail = runQaScript(passInput({ segment: "retail", industry: "tech", apolloIndustry: "computer software" }));
+    assert.match(retail.reasons.map((item) => item.reason).join(" "), /not an approved/);
+    assert.equal(runQaScript(passInput({ segment: "", industry: "civic" })).failedRules.includes("Q5"), true);
+    assert.match(runQaScript(passInput({ segment: "", briefSegment: "q1-fintech" })).reasons.map((item) => item.reason).join(" "), /not an approved/);
+    assert.match(runQaScript(passInput({ segment: "" })).reasons.map((item) => item.reason).join(" "), /Segment is missing/);
     for (const variantId of ["us-v1-values", "us-v2-direct", "us-v3-question"] as const) {
       const hook = variantId === "us-v2-direct" ? direct(120).hook : "river";
       const letter = filled(variantId, hook);
@@ -1064,5 +1121,318 @@ describe("deterministic QA script", { concurrency: 1 }, () => {
     assert.equal(payload.qa?.status, "HOLD");
     assert.deepEqual(payload.qa?.failedRules, ["Q9"]);
     assert.equal(payload.qa?.reasons[0]?.reason, "Coulees are on hold this week.");
+  });
+
+  test("a first-person hook in each approved variant passes Q8 and the humanizer", async () => {
+    const arms = ["us-v1-values", "us-v2-direct", "us-v3-question"] as const;
+    for (const variantId of arms) {
+      const letter = firstPersonLetter(variantId);
+      const cardVoice = { org: COMPANY, buyerName: "Ada North", hook: { text: letter.hook } };
+      const voice = humanizerCheck(letter.subject, letter.body, { hookText: letter.hook }, cardVoice, variantId);
+      assert.equal(voice.pass, true, `${variantId}: ${voice.notes.join("; ")}`);
+      const quoted = letter.body.replace(letter.hook, `"${letter.hook}"`);
+      const quotedVoice = humanizerCheck(letter.subject, quoted, { hookText: letter.hook }, cardVoice, variantId);
+      assert.equal(quotedVoice.pass, true, `${variantId} quoted: ${quotedVoice.notes.join("; ")}`);
+      const loose = letter.body.replace(letter.hook, "The team kept its offsite short.");
+      const looseVoice = humanizerCheck(letter.subject, loose, { hookText: letter.hook }, cardVoice, variantId);
+      assert.equal(looseVoice.notes.some((note) => note.includes("outside quote marks")), false, variantId);
+
+      const redis = memoryRedis();
+      setTestRedis(redis as unknown as LeadsRedis);
+      const card = company({
+        id: `hook-${variantId}`,
+        hook: { text: letter.hook, sourceUrl: "https://northwind.example/news", sourceDate: "2026-06-01", kind: "offsite" },
+      });
+      await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+      await redis.hset(HUNTER_OUTREACH_KEY, {
+        [card.id]: JSON.stringify({
+          cardId: card.id,
+          touches: 0,
+          events: [],
+          queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+        }),
+      });
+      const response = await post({
+        eventId: randomUUID(),
+        cardId: card.id,
+        type: "drafted",
+        at: new Date().toISOString(),
+        touch: 1,
+        subject: letter.subject,
+        body: letter.body,
+        experimentId: "exp-1",
+        variantId,
+        checked: true,
+      });
+      assert.equal(response.status, 200, variantId);
+      const payload = (await response.json()) as { qa?: QaResult };
+      assert.equal(payload.qa?.status, "PASS", `${variantId}: ${payload.qa?.reasons.map((item) => item.reason).join("; ")}`);
+      assert.equal(payload.qa?.failedRules.includes("Q8"), false, variantId);
+      const stored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+        draftRejected?: { check?: string };
+        drafts?: { "1"?: { humanizerPass?: boolean; humanizerNotes?: string[] } };
+      };
+      assert.equal(stored.drafts?.["1"]?.humanizerPass, true, `${variantId}: ${(stored.drafts?.["1"]?.humanizerNotes ?? []).join("; ")}`);
+      assert.equal(stored.draftRejected, undefined, variantId);
+      const book = await redis.get<{ companies: Array<{ id: string; cocoDraft?: string }> }>(LEADS_KEY);
+      assert.equal(book?.companies.find((item) => item.id === card.id)?.cocoDraft, "checked", variantId);
+    }
+
+    const values = firstPersonLetter("us-v1-values");
+    const unquoted = humanizerCheck(
+      "A note",
+      `Hi Ada,\n\nI'm Chris.\n\n${values.hook}\n\nThis is not the approved letter.`,
+      { hookText: values.hook },
+      { org: COMPANY, buyerName: "Ada North", hook: { text: values.hook } },
+      "us-v1-values",
+    );
+    assert.equal(unquoted.notes.some((note) => note.includes("outside quote marks")), true);
+  });
+
+  test("an unfaithful template fails Q8, and a banned word in an exact template still fails the humanizer", async () => {
+    const values = firstPersonLetter("us-v1-values");
+    const redis = memoryRedis();
+    setTestRedis(redis as unknown as LeadsRedis);
+    const card = company({
+      id: "unfaithful",
+      hook: { text: values.hook, sourceUrl: "https://northwind.example/news", sourceDate: "2026-06-01", kind: "offsite" },
+    });
+    await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [card.id]: JSON.stringify({
+        cardId: card.id,
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+      }),
+    });
+    const edited = await post({
+      eventId: randomUUID(),
+      cardId: card.id,
+      type: "drafted",
+      at: new Date().toISOString(),
+      touch: 1,
+      subject: values.subject,
+      body: values.body.replace("hoodoos", "hills"),
+      experimentId: "exp-1",
+      variantId: "us-v1-values",
+      checked: true,
+    });
+    assert.equal(edited.status, 200);
+    const editedQa = ((await edited.json()) as { qa?: QaResult }).qa;
+    assert.equal(editedQa?.failedRules.includes("Q8"), true);
+    assert.match(editedQa?.reasons.map((item) => item.reason).join(" ") ?? "", /approved template/);
+    const editedStored = JSON.parse(redis.hashes.get(HUNTER_OUTREACH_KEY)?.[card.id] ?? "{}") as {
+      draftRejected?: { check?: string };
+    };
+    assert.equal(editedStored.draftRejected?.check, "variant-template");
+
+    const poisoned = voicedLetter("us-v2-direct", "We kept our synergy offsite short");
+    const poisonedRedis = memoryRedis();
+    setTestRedis(poisonedRedis as unknown as LeadsRedis);
+    const poisonedCard = company({
+      id: "synergy",
+      domain: "synergy.example",
+      email: "ada@synergy.example",
+      hook: { text: poisoned.hook, sourceUrl: "https://synergy.example/news", sourceDate: "2026-06-01", kind: "offsite" },
+    });
+    await poisonedRedis.set(LEADS_KEY, { ...emptyBook(), companies: [poisonedCard] });
+    await poisonedRedis.hset(HUNTER_OUTREACH_KEY, {
+      [poisonedCard.id]: JSON.stringify({
+        cardId: poisonedCard.id,
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+      }),
+    });
+    const held = await post({
+      eventId: randomUUID(),
+      cardId: poisonedCard.id,
+      type: "drafted",
+      at: new Date().toISOString(),
+      touch: 1,
+      subject: poisoned.subject,
+      body: poisoned.body,
+      experimentId: "exp-1",
+      variantId: "us-v2-direct",
+      checked: true,
+    });
+    assert.equal(held.status, 200);
+    const heldQa = ((await held.json()) as { qa?: QaResult }).qa;
+    assert.equal(heldQa?.status, "PASS", heldQa?.reasons.map((item) => item.reason).join("; "));
+    assert.equal(heldQa?.failedRules.includes("Q8"), false);
+    const heldStored = JSON.parse(poisonedRedis.hashes.get(HUNTER_OUTREACH_KEY)?.[poisonedCard.id] ?? "{}") as {
+      draftRejected?: { check?: string };
+      drafts?: { "1"?: { humanizerPass?: boolean; humanizerNotes?: string[] } };
+    };
+    assert.equal(heldStored.drafts?.["1"]?.humanizerPass, false);
+    assert.equal((heldStored.drafts?.["1"]?.humanizerNotes ?? []).some((note) => note.includes("synergy")), true);
+    assert.equal((heldStored.drafts?.["1"]?.humanizerNotes ?? []).some((note) => note.includes("outside quote marks")), false);
+    assert.equal(heldStored.draftRejected?.check, "humanizer");
+
+    const quoteRedis = memoryRedis();
+    setTestRedis(quoteRedis as unknown as LeadsRedis);
+    const quoteCard = company({
+      id: "quoted-hook",
+      domain: "quoted.example",
+      email: "ada@quoted.example",
+      hook: { text: values.hook, sourceUrl: "https://quoted.example/news", sourceDate: "2026-06-01", kind: "offsite" },
+    });
+    await quoteRedis.set(LEADS_KEY, { ...emptyBook(), companies: [quoteCard] });
+    await quoteRedis.hset(HUNTER_OUTREACH_KEY, {
+      [quoteCard.id]: JSON.stringify({
+        cardId: quoteCard.id,
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+      }),
+    });
+    const quoted = await post({
+      eventId: randomUUID(),
+      cardId: quoteCard.id,
+      type: "drafted",
+      at: new Date().toISOString(),
+      touch: 1,
+      subject: values.subject,
+      body: values.body.replace(values.hook, `"${values.hook}"`),
+      experimentId: "exp-1",
+      variantId: "us-v1-values",
+      checked: true,
+    });
+    assert.equal(quoted.status, 200);
+    const quotedQa = ((await quoted.json()) as { qa?: QaResult }).qa;
+    assert.equal(quotedQa?.failedRules.includes("Q8"), true);
+  });
+
+  test("Q5 passes approved segment shapes on a checked draft and holds a segment that is not approved", async () => {
+    const letter = direct(120);
+    async function send(id: string, extra: Partial<Company>, variantHook = letter.hook) {
+      const redis = memoryRedis();
+      setTestRedis(redis as unknown as LeadsRedis);
+      const card = company({
+        id,
+        hook: { text: variantHook, sourceUrl: "https://northwind.example/news", sourceDate: "2026-06-01", kind: "news" },
+        ...extra,
+      });
+      await redis.set(LEADS_KEY, { ...emptyBook(), companies: [card] });
+      await redis.hset(HUNTER_OUTREACH_KEY, {
+        [card.id]: JSON.stringify({
+          cardId: card.id,
+          touches: 0,
+          events: [],
+          queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+        }),
+      });
+      const response = await post({
+        eventId: randomUUID(),
+        cardId: card.id,
+        type: "drafted",
+        at: new Date().toISOString(),
+        touch: 1,
+        subject: letter.subject,
+        body: letter.body,
+        experimentId: "exp-1",
+        variantId: "us-v2-direct",
+        checked: true,
+      });
+      assert.equal(response.status, 200, id);
+      return (await response.json()) as { qa?: QaResult };
+    }
+
+    const mind = firstPersonLetter("us-v1-values", "Electric Mind", "Stephanie");
+    const mindRedis = memoryRedis();
+    setTestRedis(mindRedis as unknown as LeadsRedis);
+    const mindCard = company({
+      id: "C-91944463836935334",
+      org: "Electric Mind",
+      buyerName: "Stephanie Clarkson",
+      city: "Calgary",
+      place: "Calgary, Alberta, Canada",
+      industry: "tech",
+      apolloIndustry: "information technology & services",
+      segmentTags: segmentTags("ab-drive"),
+      lineage: lineage("campaign:tech|queue:cities|brief:ca-bcorp"),
+      hook: { text: mind.hook, sourceUrl: "https://electricmind.example/news", sourceDate: "2026-06-01", kind: "offsite" },
+    });
+    await mindRedis.set(LEADS_KEY, { ...emptyBook(), companies: [mindCard] });
+    await mindRedis.hset(HUNTER_OUTREACH_KEY, {
+      [mindCard.id]: JSON.stringify({
+        cardId: mindCard.id,
+        touches: 0,
+        events: [],
+        queue: { queuedAt: "2026-12-18T12:00:00.000Z", queuedBy: "chris@unearthself.xyz" },
+      }),
+    });
+    const mindResponse = await post({
+      eventId: randomUUID(),
+      cardId: mindCard.id,
+      type: "drafted",
+      at: new Date().toISOString(),
+      touch: 1,
+      subject: mind.subject,
+      body: mind.body,
+      experimentId: "exp-1",
+      variantId: "us-v1-values",
+      checked: true,
+    });
+    assert.equal(mindResponse.status, 200);
+    const mindQa = ((await mindResponse.json()) as { qa?: QaResult }).qa;
+    assert.equal(mindQa?.status, "PASS", mindQa?.reasons.map((item) => item.reason).join("; "));
+    assert.equal(mindQa?.failedRules.includes("Q5"), false);
+    assert.equal(mindQa?.failedRules.includes("Q8"), false);
+    const mindStored = JSON.parse(mindRedis.hashes.get(HUNTER_OUTREACH_KEY)?.[mindCard.id] ?? "{}") as {
+      drafts?: { "1"?: { humanizerPass?: boolean; humanizerNotes?: string[] } };
+    };
+    assert.equal(mindStored.drafts?.["1"]?.humanizerPass, true, (mindStored.drafts?.["1"]?.humanizerNotes ?? []).join("; "));
+
+    for (const segment of APPROVED_SEGMENTS) {
+      const payload = await send(`seg-${segment}`, { segmentTags: segmentTags(segment) });
+      assert.equal(payload.qa?.status, "PASS", `${segment}: ${payload.qa?.reasons.map((item) => item.reason).join("; ")}`);
+    }
+
+    const legacy = await send("legacy-label", { segmentTags: segmentTags("Technology"), lineage: undefined });
+    assert.equal(legacy.qa?.status, "PASS", legacy.qa?.reasons.map((item) => item.reason).join("; "));
+
+    const preBrief = await send("pre-171", {
+      segmentTags: undefined,
+      lineage: lineage("campaign:energy|queue:canada"),
+      industry: "energy",
+    });
+    assert.equal(preBrief.qa?.status, "PASS", preBrief.qa?.reasons.map((item) => item.reason).join("; "));
+
+    const industryOnly = await send("industry-only", { segmentTags: undefined, lineage: undefined, industry: "tech" });
+    assert.equal(industryOnly.qa?.status, "PASS", industryOnly.qa?.reasons.map((item) => item.reason).join("; "));
+
+    const apolloOnly = await send("apollo-industry", {
+      segmentTags: segmentTags("unassigned"),
+      lineage: undefined,
+      industry: "other",
+      apolloIndustry: "oil & energy",
+    });
+    assert.equal(apolloOnly.qa?.status, "PASS", apolloOnly.qa?.reasons.map((item) => item.reason).join("; "));
+
+    const stagedBrief = await send("staged-brief", {
+      segmentTags: segmentTags("unassigned"),
+      lineage: lineage("campaign:tech|queue:canada|brief:ab-drive"),
+    });
+    assert.equal(stagedBrief.qa?.status, "PASS", stagedBrief.qa?.reasons.map((item) => item.reason).join("; "));
+
+    const retail = await send("retail", {
+      segmentTags: segmentTags("retail"),
+      lineage: undefined,
+      industry: "tech",
+      apolloIndustry: "computer software",
+    });
+    assert.equal(retail.qa?.status, "HOLD");
+    assert.deepEqual(retail.qa?.failedRules, ["Q5"]);
+    assert.match(retail.qa?.reasons.map((item) => item.reason).join(" ") ?? "", /not an approved/);
+
+    const invented = await send("invented-brief", {
+      segmentTags: undefined,
+      lineage: lineage("brief:q1-fintech"),
+      industry: "other",
+    });
+    assert.equal(invented.qa?.failedRules.includes("Q5"), true);
+    assert.match(invented.qa?.reasons.map((item) => item.reason).join(" ") ?? "", /not an approved/);
   });
 });

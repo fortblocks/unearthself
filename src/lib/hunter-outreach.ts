@@ -15,6 +15,7 @@ import { reconciledApolloCasl } from "./apollo-consent.ts";
 import { isContactReady } from "./hunter-cap.ts";
 import {
   appendDoNotContact,
+  cardBriefSegment,
   loadDoNotContact,
 } from "./leads-hunter.ts";
 import { dncBlocks, type DncEntry, type DncReason, type PipelineMark } from "./hunter-phase.ts";
@@ -1679,6 +1680,11 @@ async function qaInputFor(redis: LeadsRedis, company: Company, touch: number): P
     variantId: draft.variantId ?? "",
     experimentId: draft.experimentId ?? "",
     segment: company.segmentTags?.segment?.trim() || draft.segment?.trim() || "",
+    briefSegment: cardBriefSegment(company),
+    lineageQuery: company.lineage?.query ?? "",
+    draftSegment: draft.segment?.trim() || "",
+    industry: company.industry ?? "",
+    apolloIndustry: company.apolloIndustry ?? "",
     companyName: company.org,
     domain: company.domain,
     email: company.email,
