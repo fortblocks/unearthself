@@ -113,8 +113,8 @@ function sentSource(companies: readonly BookRow[]): BookRow[] {
 }
 
 export function contactFromCompany(company: Company): ContactRow {
-  const named = companyCountry({ place: company.place, city: company.city });
-  const country = named === "Canada" || named === "United States" ? named : named ? "other" : "";
+  const named = companyCountry(company);
+  const country = named === "Canada" || named === "United States" ? named : named === "other" ? "other" : "";
   const consent = company.consent;
   const canada = consent?.country === "Canada" ? consent : undefined;
   const united = consent?.country === "United States" ? consent : undefined;

@@ -5,7 +5,7 @@
  * Apollo may add one licensed contact when APOLLO_API_KEY is set. The key is never logged.
  */
 
-import { applyCountryHold, companyCountry, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle } from "../data/hunter-profile.ts";
+import { applyCountryHold, companyCountry, countryHoldReason, HUNTER_DAILY_CARD_TARGET, HUNTER_REGIONS, HUNTER_SIGNALS, regionWeightForPlace, searchRegionCycle, statedCountry } from "../data/hunter-profile.ts";
 import { cocoWebhookEnv, readCocoWakeFailures } from "./coco-wake.ts";
 import { apolloApiKey, apolloCreditCap, apolloFailureCode, buyerTitlesAtCompany, enrichHunterContacts, searchApolloCompanies, searchApolloPeople, type ApolloOrganization, type ApolloPersonHit, type CompanySearchInput } from "./apollo.ts";
 import { applyHunterApolloEmail, applyHunterOrgState, clearHunterEmailConsent, commitHunterConsent } from "./hunter-consent.ts";
@@ -958,7 +958,7 @@ function blankCompany(card: HunterCard, id: string, today: string, segmentMap?: 
       today,
     ),
     lineage: makeLineage({
-      query: card.query || card.hunterRegion,
+      query: withOwnBrief(card.query || card.hunterRegion, tagged.tags.segment),
       signals: card.profileHits.map((hit) => hit.id),
       sourceUrl: card.sourceUrl,
       cardId: id,
@@ -1389,7 +1389,7 @@ async function settleApolloCompany(company: Company, dnc: DncEntry[], today: str
     ...company,
     emailSource: "Apollo",
     caslStatus: "recorded",
-    casl: apolloCaslBasis(pulledOn),
+    casl: apolloCaslBasis(pulledOn, company.buyerTitle),
   });
   if (flag === true) return { ...recorded, emailMx: true };
   return withoutEmailMx(recorded);
@@ -1815,6 +1815,30 @@ export const HUNTER_BRIEF_DERIVATION_KEY = "unearth:hunter:brief-derivation";
 export function briefSegmentLabel(id: string) {
   if (id === "unassigned") return "Unassigned";
   return id;
+}
+
+/**
+ * The brief on the card. A valid `brief:` tag wins.
+ * Otherwise the company's own segment tag is the brief, when it is a real slug and not unassigned.
+ * A campaign id is not a brief. An old card with no brief tag and no segment tag stays null.
+ */
+export function cardBriefSegment(company: {
+  lineage?: { query?: string } | null;
+  segmentTags?: { segment?: string } | null;
+}): string | null {
+  const fromQuery = briefSegmentFromQuery(company.lineage?.query);
+  if (fromQuery) return fromQuery;
+  const tag = company.segmentTags?.segment ?? "";
+  if (!tag || tag === "unassigned") return null;
+  return briefSegmentId(tag);
+}
+
+function withOwnBrief(query: string, segment: string) {
+  if (/(?:^|\|)brief:/.test(query)) return query;
+  if (!/(?:^|\|)campaign:/.test(query)) return query;
+  const id = briefSegmentId(segment);
+  if (!id || id === "unassigned") return query;
+  return `${query}|brief:${id}`;
 }
 
 /** Reads `brief:<id>` from a lineage query. An invalid id, or an old card with no brief part, returns null. */
@@ -3250,13 +3274,14 @@ export async function runHunterBatch(
 }
 
 function judgmentCountry(card: HunterCard) {
-  const fromPlace = companyCountry({ place: card.place, city: card.city });
-  if (fromPlace === "Canada" || fromPlace === "United States") return fromPlace;
-  const apollo = (card.apolloCountry ?? "").trim();
-  if (/^canada$/i.test(apollo)) return "Canada";
-  if (/^(united states|usa|us)$/i.test(apollo)) return "United States";
-  if (apollo) return apollo;
-  return "";
+  return statedCountry({
+    place: card.place,
+    city: card.city,
+    state: card.apolloState,
+    country: card.apolloCountry,
+    apolloCountry: card.apolloCountry,
+    apolloState: card.apolloState,
+  });
 }
 
 export function judgmentInput(card: HunterCard): BuyerJudgmentInput {

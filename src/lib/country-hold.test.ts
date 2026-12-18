@@ -221,7 +221,9 @@ describe("country hold", { concurrency: 1 }, () => {
     assert.equal(companyCountry({ city: "Edmonton" }), "Canada");
     assert.equal(companyCountry({ city: "Red Deer" }), "Canada");
     assert.equal(countryHoldReason({ place: "CA" }), COUNTRY_HOLD_REASON);
-    assert.equal(phaseOneCountry("CA", "", "canada"), false);
+    assert.equal(phaseOneCountry("CA", "", "canada"), true);
+    assert.equal(companyCountry({ country: "CA" }), "Canada");
+    assert.equal(companyCountry({ state: "CA" }), "United States");
     assert.deepEqual(CAMPAIGN_SPLIT, { canada: 38, us: 10 });
   });
 

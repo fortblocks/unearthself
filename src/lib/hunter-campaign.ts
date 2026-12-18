@@ -357,12 +357,14 @@ export function campaignCompanySearchInput(input: {
   };
 }
 
-/** The industry filter is known even when Apollo leaves the company industry blank. Headcount is not invented. */
+/**
+ * Apollo's own industry is the company's industry.
+ * A blank stays blank. The search tranche's label, including "oil & energy", is not copied onto the company.
+ * Headcount is not invented.
+ */
 export function stampSearchIndustry(org: ApolloOrganization, industries: string[]): ApolloOrganization {
-  if (org.industry.trim()) return org;
-  const industry = industries.map((item) => item.trim()).find(Boolean) ?? "";
-  if (!industry) return org;
-  return { ...org, industry };
+  void industries;
+  return org;
 }
 
 function numberQueue(value: unknown, fallback: QueueCounts): QueueCounts {
@@ -620,15 +622,25 @@ export function applyBuyerTitleBoost(ranked: RankedCompany[], titlesByDomain: Re
  */
 export function phaseOneCountry(country: string, place: string, searched?: "canada" | "us") {
   void searched;
-  const hay = `${country} ${place}`.toLowerCase().trim();
-  if (hay === "" || hay === "unknown" || hay === "elsewhere") return false;
-  if (hay.includes("canada")) return true;
-  if (hay.includes("united states") || hay.includes("usa") || hay.includes("u.s.")) return true;
-  return false;
+  const named = companyCountry({ country, place });
+  return named === "Canada" || named === "United States";
 }
 
-function organizationCountryText(org: { country?: string | null; place?: string | null } | null | undefined) {
-  return `${org?.place ?? ""} ${org?.country ?? ""}`.replace(/\s+/g, " ").trim();
+type OrgLocation = {
+  country?: string | null;
+  place?: string | null;
+  state?: string | null;
+  orgCountry?: string | null;
+};
+
+function organizationCountry(org: OrgLocation | null | undefined) {
+  return companyCountry({
+    place: org?.place,
+    country: org?.country,
+    state: org?.state,
+    orgCountry: org?.orgCountry,
+    apolloCountry: org?.orgCountry,
+  });
 }
 
 /**
@@ -637,8 +649,8 @@ function organizationCountryText(org: { country?: string | null; place?: string 
  * hold: blank or unknown. The row can be stored, and the card is held.
  * outside: a printed other country. It is not queued.
  */
-export function ownCountryDecision(org: { country?: string | null; place?: string | null }): "keep" | "hold" | "outside" {
-  const named = companyCountry({ place: organizationCountryText(org) });
+export function ownCountryDecision(org: OrgLocation): "keep" | "hold" | "outside" {
+  const named = organizationCountry(org);
   if (named === "Canada" || named === "United States") return "keep";
   if (named === "unknown") return "hold";
   return "outside";
@@ -652,9 +664,9 @@ export function ownCountryDecision(org: { country?: string | null; place?: strin
  */
 export function queueForOrganization(
   queue: CampaignQueue,
-  org: { country?: string | null; place?: string | null } | null | undefined,
+  org: OrgLocation | null | undefined,
 ): CampaignQueue {
-  const named = companyCountry({ place: organizationCountryText(org) });
+  const named = organizationCountry(org);
   if (named === "United States") return "us";
   if (named === "Canada") return queue === "us" ? "canada" : queue;
   return queue;

@@ -190,7 +190,11 @@ const EXTRA_ROLE_TITLES = [
   "chief executive",
 ];
 
-/** True when the title is one Hunter already treats as a buyer role. A blank title is not a fit. */
+/**
+ * True when the title is one Hunter already treats as a buyer role.
+ * Head of HR matches on its own. A blank title is not a fit. Software Engineer is not.
+ * Culture Manager stays out of this list. The legal role check is separate and still accepts it.
+ */
 export function titleFitsBuyerRole(title: string) {
   const normalized = title
     .toLowerCase()
@@ -200,7 +204,7 @@ export function titleFitsBuyerRole(title: string) {
     .trim();
   if (normalized.length < 2) return false;
   if ([...BUYER_ROLE_TITLES, ...EXTRA_ROLE_TITLES].some((term) => normalized.includes(term))) return true;
-  return /\b(ceo|coo|cpo|chro)\b/.test(normalized);
+  return /\b(ceo|coo|cpo|chro|hr)\b/.test(normalized);
 }
 
 /** Apollo is the basis. The pull date is the day the row was retrieved. No page URL is created. */

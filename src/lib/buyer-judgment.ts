@@ -5,6 +5,7 @@
  * company and the role. It does not see a checklist of job titles.
  */
 
+import { statedCountry } from "../data/hunter-profile.ts";
 import { edmontonToday } from "./lead-score.ts";
 import { HUNTER_SEARCH_MODEL, type XaiUsage } from "./xai-search.ts";
 
@@ -60,6 +61,9 @@ export type BuyerJudgmentInput = {
   city: string;
   /** Canada, United States, or the Apollo country. Blank when the card has none. */
   country?: string;
+  apolloCountry?: string;
+  state?: string;
+  apolloState?: string;
   industry: string;
   /** Apollo headcount when the company row includes one. Blank stays unstated. */
   headcount?: string;
@@ -113,6 +117,9 @@ export function buyerCheckInput(input: {
   place?: string;
   city: string;
   country?: string;
+  apolloCountry?: string;
+  state?: string;
+  apolloState?: string;
   industry?: string;
   apolloIndustry?: string;
   headcount?: string;
@@ -135,7 +142,14 @@ export function buyerCheckInput(input: {
     domain: input.domain,
     place: input.place ?? "",
     city: input.city,
-    country: (input.country ?? "").trim(),
+    country: statedCountry({
+      place: input.place,
+      city: input.city,
+      country: input.country,
+      apolloCountry: input.apolloCountry,
+      state: input.state,
+      apolloState: input.apolloState,
+    }),
     industry: peopleIndustry || storedIndustry,
     headcount: peopleHead || storedHead,
     sizeBand: peopleRange || ((input.sizeBand ?? "").trim() && input.sizeBand !== "unknown" ? input.sizeBand!.trim() : "") || peopleHead || storedHead,

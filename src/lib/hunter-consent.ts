@@ -1,7 +1,8 @@
 /**
  * Hunter's consent write at filing.
  * A US organization state is stamped only from Apollo's organization object.
- * A Canadian Apollo email stamps emailSource and nothing Archer attests.
+ * A Canadian Apollo email stamps emailSource, the Apollo id, and the pull date.
+ * checkedOn, noUnsolicitedStatement, and roleFit stay absent until Archer or a person writes them.
  * A field a person already wrote is left as it is. A different Apollo value is a conflict.
  */
 
@@ -223,7 +224,7 @@ export function applyHunterOrgState(company: Company, nowIso = consentNowIso()):
 }
 
 /**
- * Canadian Apollo email. Writes emailSource only.
+ * Canadian Apollo email. Writes emailSource, the Apollo id, and the pull date.
  * checkedOn, noUnsolicitedStatement, and roleFit stay absent until Archer or a person writes them.
  */
 export function applyHunterApolloEmail(company: Company, nowIso = consentNowIso()): Company {

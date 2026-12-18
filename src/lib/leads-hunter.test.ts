@@ -583,13 +583,13 @@ Employees: 80. Noted on 2026-11-01: hiring a guide.
   const ranges = edmontonWeekRanges(today);
   const week = tallyOutcomeCards(filed.companies, ranges.weekToDate.start, ranges.weekToDate.end);
   assert.equal(week.counts.cardsFiled, 3);
-  assert.equal(week.cards.find((card) => card.org === "None Co")?.briefSegment, null);
+  assert.equal(week.cards.find((card) => card.org === "None Co")?.briefSegment, "ab-drive");
   assert.equal(week.cards.find((card) => card.org === "None Co")?.segment, "unassigned");
   assert.equal(week.cards.find((card) => card.org === "Fintech Co")?.briefSegment, "q1-fintech");
-  assert.equal(week.cards.find((card) => card.org === "Bad Co")?.briefSegment, null);
+  assert.equal(week.cards.find((card) => card.org === "Bad Co")?.briefSegment, "ab-drive");
   assert.equal(week.byBriefSegment.find((row) => row.id === "q1-fintech")?.cardsFiled, 1);
-  assert.equal(week.byBriefSegment.find((row) => row.id === "unassigned")?.cardsFiled, 2);
-  assert.deepEqual(week.byBriefSegment.map((row) => row.id).sort(), ["q1-fintech", "unassigned"]);
+  assert.equal(week.byBriefSegment.find((row) => row.id === "ab-drive")?.cardsFiled, 2);
+  assert.deepEqual(week.byBriefSegment.map((row) => row.id).sort(), ["ab-drive", "q1-fintech"]);
   const previousWrite = process.env.HUNTER_WRITE_TOKEN;
   process.env.HUNTER_WRITE_TOKEN = "w".repeat(32);
   try {
@@ -689,9 +689,10 @@ Employees: 80. Noted on 2026-11-01: hiring a guide.
       assert.equal(filed.companies[0]?.cocoDraft, "pending");
       assert.equal(leadOnDesk(filed.companies[0]!), true);
       const week = tallyOutcomeCards(filed.companies, edmontonWeekRanges(today).weekToDate.start, edmontonWeekRanges(today).weekToDate.end);
-      assert.equal(week.cards[0]?.briefSegment, spec.brief);
-      assert.equal(week.byBriefSegment.find((row) => row.id === (spec.brief ?? "unassigned"))?.cardsFiled, 1);
-      assert.equal(week.byBriefSegment.some((row) => row.id !== (spec.brief ?? "unassigned")), false);
+      const expectedBrief = spec.brief ?? "ab-drive";
+      assert.equal(week.cards[0]?.briefSegment, expectedBrief);
+      assert.equal(week.byBriefSegment.find((row) => row.id === expectedBrief)?.cardsFiled, 1);
+      assert.equal(week.byBriefSegment.some((row) => row.id !== expectedBrief), false);
       const predraft = selectPredraftCompanies(filed.companies, new Map(), [], today);
       assert.deepEqual(predraft.map((company) => company.org), [spec.name]);
     }
