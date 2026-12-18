@@ -63,6 +63,8 @@ import {
   unsubscribePlain,
   type BadlandsFooterChoice,
 } from "./outreach-desk.ts";
+import { HUMAN_SEND_LOG_KEY, QA_LOG_KEY } from "./hunter-config.ts";
+import { qaLogLine, readStoredQa, runQaScript, type QaCheckInput, type QaContact, type QaResult } from "./qa-script.ts";
 
 export {
   BADLANDS_BUSINESS_LINE,
@@ -272,6 +274,8 @@ type OutreachDraft = {
   humanizerNotes?: string[];
   /** Site predraft used the no-hook slot. Cleared when a sourced fact replaces the letter. */
   noHook?: boolean;
+  /** Latest deterministic QA script result. Absent until a checked draft is stored. */
+  qa?: QaResult;
 };
 
 /** A no-hook letter that was not v2. The active draft is left in place. This copy is the history. */
@@ -1565,6 +1569,218 @@ async function applyCocoEvent(
   return { ok: true, duplicate: false, record, lift: false };
 }
 
+function qaContact(cardId: string, domain: string, email: string): QaContact {
+  return { cardId, domain: normalizeDomain(domain), email: email.trim().toLowerCase() };
+}
+
+function hardBounceContacts(companies: readonly Company[], records: Map<string, OutreachRecord>): QaContact[] {
+  const found: QaContact[] = [];
+  for (const company of companies) {
+    const events = company.replyWatch?.events ?? [];
+    if (events.some((event) => event.type === "bounce" && event.bounceKind === "hard")) {
+      found.push(qaContact(company.id, company.domain, company.email));
+    }
+  }
+  for (const [id, record] of records) {
+    if (!record.bouncedAt) continue;
+    const company = companies.find((item) => item.id === id);
+    found.push(
+      qaContact(id, record.domain || company?.domain || "", record.bouncedEmail || record.email || company?.email || ""),
+    );
+  }
+  return found;
+}
+
+function optOutContacts(records: Map<string, OutreachRecord>, companies: readonly Company[]): QaContact[] {
+  const rows: QaContact[] = [];
+  for (const [id, record] of records) {
+    if (!record.optedOutAt) continue;
+    const company = companies.find((item) => item.id === id);
+    const domain = record.domain || company?.domain || "";
+    const email = record.optOutScope === "company" ? "" : record.email || company?.email || "";
+    rows.push(qaContact(id, domain, email));
+  }
+  return rows;
+}
+
+function sentContacts(records: Map<string, OutreachRecord>, companies: readonly Company[], log: readonly QaContact[]): QaContact[] {
+  const rows: QaContact[] = [];
+  for (const [id, record] of records) {
+    const sentEvent = record.events.some((event) => event.type === "sent" || event.type === "followup_sent");
+    if ((record.touches ?? 0) <= 0 && !record.firstSentAt && !sentEvent) continue;
+    const company = companies.find((item) => item.id === id);
+    rows.push(qaContact(id, record.domain || company?.domain || "", record.email || company?.email || ""));
+  }
+  return [...rows, ...log];
+}
+
+async function readSentLog(redis: LeadsRedis, companies: readonly Company[]): Promise<{ rows: QaContact[]; unreadable: boolean }> {
+  if (typeof redis.lrange !== "function") return { rows: [], unreadable: true };
+  let raw: unknown[];
+  try {
+    raw = await redis.lrange(HUMAN_SEND_LOG_KEY, 0, -1);
+  } catch {
+    return { rows: [], unreadable: true };
+  }
+  const rows: QaContact[] = [];
+  for (const item of raw) {
+    let parsed: unknown = item;
+    if (typeof item === "string") {
+      try {
+        parsed = JSON.parse(item);
+      } catch {
+        continue;
+      }
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    const row = parsed as { result?: unknown; recipient?: unknown; card?: unknown };
+    if (row.result !== "sent") continue;
+    const cardId = typeof row.card === "string" ? row.card : "";
+    const email = typeof row.recipient === "string" ? row.recipient : "";
+    const company = companies.find((entry) => entry.id === cardId);
+    rows.push(qaContact(cardId, company?.domain || email.split("@")[1] || "", email || company?.email || ""));
+  }
+  return { rows, unreadable: false };
+}
+
+/** Stored draft, card, suppression lists, and sent history. Not Coco's notes. */
+async function qaInputFor(redis: LeadsRedis, company: Company, touch: number): Promise<QaCheckInput | null> {
+  let listsUnreadable = false;
+  let sentHistoryUnreadable = false;
+  let dnc: DncEntry[] = [];
+  try {
+    dnc = await loadDoNotContact(redis);
+  } catch {
+    listsUnreadable = true;
+  }
+  let records = new Map<string, OutreachRecord>();
+  try {
+    records = await readOutreachMap(redis);
+  } catch {
+    sentHistoryUnreadable = true;
+  }
+  const loaded = await loadBook();
+  const companies = loaded.storage === "redis" ? loaded.book.companies : [company];
+  const record = records.get(company.id) ?? (await readOutreachRecord(redis, company.id));
+  const draft = record?.drafts?.[touchKey(touch)];
+  if (!draft) return null;
+  let log: QaContact[] = [];
+  const sentLog = await readSentLog(redis, companies);
+  log = sentLog.rows;
+  if (sentLog.unreadable) sentHistoryUnreadable = true;
+  const selfSent = log.some((item) => item.cardId === company.id);
+  return {
+    today: edmontonToday(),
+    eventType: "drafted",
+    sender: outreachSendFromAddress(),
+    subject: draft.editedSubject ?? draft.subject ?? "",
+    body: draft.editedBody ?? draft.body ?? "",
+    variantId: draft.variantId ?? "",
+    experimentId: draft.experimentId ?? "",
+    segment: company.segmentTags?.segment?.trim() || draft.segment?.trim() || "",
+    companyName: company.org,
+    domain: company.domain,
+    email: company.email,
+    cardId: company.id,
+    firstName: usableFirstName(company.buyerName),
+    hook: company.hook ? { text: company.hook.text, sourceUrl: company.hook.sourceUrl, sourceDate: company.hook.sourceDate } : null,
+    noFact: Boolean(record?.researchedNoFact),
+    unsubscribeLink: unsubscribeUrl(company.id),
+    consent: company.consent,
+    touches: record?.touches ?? 0,
+    pipeline: company.pipeline ?? "",
+    cardEventTypes: (record?.events ?? []).map((event) => event.type),
+    draftWasSent: Boolean(draft.sent) || selfSent,
+    dnc,
+    optOuts: optOutContacts(records, companies),
+    hardBounces: hardBounceContacts(companies, records),
+    sent: sentContacts(records, companies, log),
+    listsUnreadable,
+    sentHistoryUnreadable,
+  };
+}
+
+async function storeDraftQa(cardId: string, touch: number, eventId: string, qa: QaResult): Promise<OutreachRecord | null> {
+  const redis = await getRedisClient();
+  if (!redis) return null;
+  const stored = await withOutreachLock(redis, cardId, async () => {
+    const record = await readOutreachRecord(redis, cardId);
+    if (!record?.drafts) return null;
+    const key = touchKey(touch);
+    const draft = record.drafts[key];
+    if (!draft) return null;
+    record.drafts = { ...record.drafts, [key]: { ...draft, qa } };
+    await writeOutreachRecord(redis, record);
+    return record;
+  });
+  if (typeof redis.rpush === "function") {
+    try {
+      await redis.rpush(
+        QA_LOG_KEY,
+        qaLogLine({
+          cardId,
+          eventId,
+          touch,
+          status: qa.status,
+          failedRules: qa.failedRules,
+          reasons: qa.reasons,
+          checkedAt: qa.checkedAt,
+        }),
+      );
+    } catch {
+      console.error("[qa] log append failed");
+    }
+  }
+  return stored;
+}
+
+function qaHold(reason: string): QaResult {
+  return {
+    status: "HOLD",
+    failedRules: ["Q3"],
+    reasons: [{ rule: "Q3", reason }],
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+/** Runs Q1–Q9 on the stored draft and writes the result. Does not send or edit the letter. */
+async function runCheckedDraftQa(company: Company, touch: number, eventId: string): Promise<{ qa: QaResult; record: OutreachRecord | null }> {
+  const redis = await getRedisClient();
+  if (!redis) return { qa: qaHold("Suppression lists could not be read."), record: null };
+  const input = await qaInputFor(redis, company, touch);
+  const qa = input
+    ? runQaScript(input)
+    : runQaScript({
+        today: edmontonToday(),
+        eventType: "drafted",
+        sender: outreachSendFromAddress(),
+        subject: "",
+        body: "",
+        variantId: "",
+        experimentId: "",
+        segment: "",
+        companyName: company.org,
+        domain: company.domain,
+        email: company.email,
+        cardId: company.id,
+        noFact: false,
+        unsubscribeLink: unsubscribeUrl(company.id),
+        consent: company.consent,
+        touches: 0,
+        pipeline: company.pipeline ?? "",
+        cardEventTypes: [],
+        draftWasSent: false,
+        dnc: [],
+        optOuts: [],
+        hardBounces: [],
+        sent: [],
+        listsUnreadable: true,
+        sentHistoryUnreadable: true,
+      });
+  const record = await storeDraftQa(company.id, touch, eventId, qa);
+  return { qa, record };
+}
+
 export async function handleOutreach(request: Request) {
   const started = Date.now();
   let eventId = "";
@@ -1644,11 +1860,23 @@ export async function handleOutreach(request: Request) {
         console.error("[outreach] pipeline lift was not saved");
       }
     }
+    let outreachRecord = outcome.applied.record;
+    let qa: QaResult | undefined;
     if (parsed.event.type === "drafted") {
       try {
         await applyDraftVoiceCheck(outcome.company, parsed.event.touch ?? 1);
       } catch {
         console.error("[leads] coco draft status was not saved");
+      }
+      if (parsed.event.checked === true) {
+        try {
+          const checked = await runCheckedDraftQa(outcome.company, parsed.event.touch ?? 1, parsed.event.eventId);
+          qa = checked.qa;
+          if (checked.record) outreachRecord = checked.record;
+        } catch {
+          console.error("[qa] check was not saved");
+          qa = qaHold("The QA check could not be completed.");
+        }
       }
     }
     const liftedBook = await loadBook();
@@ -1656,8 +1884,9 @@ export async function handleOutreach(request: Request) {
     return finish(200, {
       ok: true,
       duplicate: outcome.applied.duplicate,
-      outreach: outcome.applied.record,
-      pipeline: pipelineFor(lifted, outcome.applied.record),
+      outreach: outreachRecord,
+      pipeline: pipelineFor(lifted, outreachRecord),
+      ...(qa ? { qa } : {}),
     });
   } catch {
     return finish(503, { error: "Unavailable", retryable: true });
@@ -1948,6 +2177,8 @@ export type CocoJoin = {
   voiceReference?: LetterReference;
   /** Approved variant id on the stored draft. The desk humanizer uses it for the values exception. */
   variantId?: string;
+  /** Deterministic QA script result for the stored draft. Absent until a checked draft is stored. */
+  qa?: QaResult;
 };
 
 function shownDraftSources(draft: OutreachDraft | undefined): DraftSource[] {
@@ -2027,6 +2258,7 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     letterSignal: specifics.signalNote,
     voiceReference,
     variantId: draft?.variantId,
+    qa: readStoredQa(draft?.qa),
   };
 }
 

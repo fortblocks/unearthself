@@ -135,6 +135,9 @@ export const HUMAN_SEND_DAILY_CAP = HUNTER_DAILY_CARD_TARGET;
 /** Append-only send log. Writers use RPUSH. Nothing in the app trims or deletes this list. */
 export const HUMAN_SEND_LOG_KEY = "unearth:hunter:send-log:v1";
 
+/** Append-only QA script log. Writers use RPUSH. Nothing in the app trims or deletes this list. */
+export const QA_LOG_KEY = "unearth:hunter:qa-log:v1";
+
 /** When this key is set to anything other than an explicit off, human sends stop. */
 export const HUMAN_SEND_HALT_KEY = "unearth:hunter:send-halt:v1";
 

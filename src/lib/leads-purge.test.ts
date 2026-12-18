@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ApolloOrganization } from "./apollo.ts";
 import { CONSENT_LOG_REMOVAL_REFUSED } from "./consent-conflict.ts";
 import { acceptPage, collectRegion, freshCampaign, HUNTER_CAMPAIGN_KEY } from "./hunter-campaign.ts";
-import { HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY } from "./hunter-config.ts";
+import { HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY, QA_LOG_KEY } from "./hunter-config.ts";
 import { HUNTER_OUTREACH_KEY } from "./hunter-outreach.ts";
 import { replaceLeadsCompaniesBook, saveBook, useRedisClientForTests, LEADS_KEY, LEADS_REMOVED_KEY, emptyBook, parseBook, type LeadsBook, type LeadsRedis } from "./leads-book.ts";
 import { loadDoNotContact } from "./leads-hunter.ts";
@@ -300,8 +300,8 @@ function keptFrom(companies: readonly Company[]) {
   return companies.filter((company) => ids.has(company.id));
 }
 
-test("the purge names the live outreach, do-not-contact, and send-log keys and leaves them off the reset list", () => {
-  assert.deepEqual(PURGE_UNTOUCHED_KEYS, [HUNTER_OUTREACH_KEY, HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY]);
+test("the purge names the live outreach, do-not-contact, send-log, and QA log keys and leaves them off the reset list", () => {
+  assert.deepEqual(PURGE_UNTOUCHED_KEYS, [HUNTER_OUTREACH_KEY, HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY, QA_LOG_KEY]);
   assert.equal(PURGE_UNTOUCHED_KEYS.includes(LEADS_KEY), false);
   assert.equal(PURGE_UNTOUCHED_KEYS.includes(HUNTER_CAMPAIGN_KEY), false);
   assert.deepEqual([...KEPT_SENT_CARD_IDS], [
