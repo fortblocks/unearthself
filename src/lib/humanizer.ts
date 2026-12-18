@@ -5,8 +5,16 @@
  */
 
 import { cameAcrossOutsideNoHookTemplate } from "./coco-no-hook.ts";
+import { companyNameAppears, conversationalCompanyNames } from "./company-name.ts";
 import { draftLeaksInternal, emDashOutsideQuotes, usableFirstName } from "./coco-letter.ts";
-import { fillApprovedVariant, isStyleVariantId, matchHookedVariantLetter, VALUES_VARIANT_ID } from "./coco-variants.ts";
+import {
+  fillApprovedVariant,
+  isNoHookVariantId,
+  isStyleVariantId,
+  matchHookedVariantLetter,
+  matchNoHookVariantLetter,
+  VALUES_VARIANT_ID,
+} from "./coco-variants.ts";
 import { draftHasPrice, draftSellsCanyon, letterForWordCount, wordCount } from "./lead-copy.ts";
 
 export type HumanizerResult = {
@@ -77,7 +85,10 @@ function comparable(text: string) {
   return text.replace(/\u2014/g, ",").replace(/\s+/g, " ");
 }
 
-/** The hook or the signal note has to appear word for word. Extra bridge text around it is allowed. */
+/**
+ * The hook or the signal note has to appear word for word. Extra bridge text around it is allowed.
+ * With neither of those, the sourced fact may be the company name, including a shorter conversational form.
+ */
 function hasSpecificReference(body: string, reference?: LetterReference) {
   const hay = comparable(body);
   const hook = reference?.hookText?.trim() ?? "";
@@ -85,7 +96,8 @@ function hasSpecificReference(body: string, reference?: LetterReference) {
   if (hook || signal) return [hook, signal].filter((part) => part.length > 0).some((part) => hay.includes(comparable(part)));
   const sourced = reference?.sourcedFact?.trim() ?? "";
   if (!sourced) return false;
-  return hay.includes(comparable(sourced));
+  if (hay.includes(comparable(sourced))) return true;
+  return conversationalCompanyNames(sourced).some((name) => name !== sourced && companyNameAppears(hay, name));
 }
 
 /**
@@ -152,17 +164,16 @@ function exactApprovedHookedLetter(
   variantId: string | undefined,
 ) {
   if (!variantId || !isStyleVariantId(variantId)) return false;
-  const company = card?.org?.trim() ?? "";
-  if (!company) return false;
+  const names = conversationalCompanyNames(card?.org ?? "");
   const hook = hookSource(reference, card);
-  if (!hook) return false;
-  const filled = fillApprovedVariant(variantId, {
-    company,
-    firstName: usableFirstName(card?.buyerName ?? ""),
-    hook,
+  if (!hook || names.length === 0) return false;
+  const firstName = usableFirstName(card?.buyerName ?? "");
+  const shownSubject = subject.replace(/\r\n/g, "\n").trim();
+  const shownBody = body.replace(/\r\n/g, "\n").trim();
+  return names.some((company) => {
+    const filled = fillApprovedVariant(variantId, { company, firstName, hook });
+    return Boolean(filled && shownSubject === filled.subject && shownBody === filled.body);
   });
-  if (!filled) return false;
-  return subject.replace(/\r\n/g, "\n").trim() === filled.subject && body.replace(/\r\n/g, "\n").trim() === filled.body;
 }
 
 /** A valid natural sentence in the {hook} slot counts as this company's reference. */
@@ -171,6 +182,20 @@ function hookedSlotIsReference(subject: string, body: string, card: HookCard | u
   const company = card?.org?.trim() ?? "";
   if (!company) return false;
   return matchHookedVariantLetter({
+    variantId,
+    subject,
+    body,
+    company,
+    firstName: usableFirstName(card?.buyerName ?? ""),
+  }).ok;
+}
+
+/** An approved no-hook letter names the company, including a shorter conversational form. */
+function noHookSlotIsReference(subject: string, body: string, card: HookCard | undefined, variantId: string | undefined) {
+  if (!variantId || !isNoHookVariantId(variantId)) return false;
+  const company = card?.org?.trim() ?? "";
+  if (!company) return false;
+  return matchNoHookVariantLetter({
     variantId,
     subject,
     body,
@@ -237,7 +262,11 @@ export function humanizerCheck(
   if (/\bI saw a post from someone at\b/i.test(text) && !hookIsStaffPost(card)) {
     notes.push("The hook attribution doesn't match its source.");
   }
-  if (!hasSpecificReference(body, reference) && !hookedSlotIsReference(subject, body, card, variantId)) {
+  if (
+    !hasSpecificReference(body, reference) &&
+    !hookedSlotIsReference(subject, body, card, variantId) &&
+    !noHookSlotIsReference(subject, body, card, variantId)
+  ) {
     notes.push("The letter needs one specific reference to this company or role.");
   }
   const words = wordCount(letterForWordCount(body));

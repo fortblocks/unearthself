@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { conversationalCompanyNames } from "./company-name.ts";
 import { companyBridge } from "./coco-letter.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { renderOutreachParts } from "./outreach-rfc822.ts";
@@ -276,4 +277,159 @@ test("a hooked variant accepts a natural hook and a no-hook variant stays exact"
   });
   assert.equal(edited.ok, false);
   if (!edited.ok) assert.match(edited.reasons.join(" "), /approved variant text/);
+});
+
+const MAPLESOFT = "Maplesoft Group, an SEB Company";
+const MAPLESOFT_HOOK = "I saw Maplesoft Group celebrated its 30th anniversary.";
+const MAPLESOFT_SOURCE = "Maplesoft Group marked 30 years with its team.";
+const LEGAL_NAMES: Array<[string, string]> = [
+  ["Acme Widgets, Inc.", "Acme Widgets"],
+  ["Acme Widgets Inc", "Acme Widgets"],
+  ["North Line Ltd.", "North Line"],
+  ["North Line Ltd", "North Line"],
+  ["North Line Limited", "North Line"],
+  ["Harbor Corp.", "Harbor"],
+  ["Harbor Corp", "Harbor"],
+  ["Harbor Corporation", "Harbor"],
+  ["Bright Path LLC", "Bright Path"],
+  ["Bright Path, L.L.C.", "Bright Path"],
+  ["Summit LLP", "Summit"],
+  ["Summit LP", "Summit"],
+  ["Prairie ULC", "Prairie"],
+  ["Field Co.", "Field"],
+  ["Alpine PLC", "Alpine"],
+  ["Keller GmbH", "Keller"],
+  ["Foo Labs, a division of Bar Holdings", "Foo Labs"],
+  ["Foo Labs, part of Bar Holdings", "Foo Labs"],
+  ["Foo Labs, a Canadian Company", "Foo Labs"],
+];
+
+test("conversational company names keep the exact org and only the stripped forms", () => {
+  assert.deepEqual(conversationalCompanyNames(MAPLESOFT), [MAPLESOFT, "Maplesoft Group", "Maplesoft"]);
+  assert.deepEqual(conversationalCompanyNames("Maplesoft Group Inc."), ["Maplesoft Group Inc.", "Maplesoft Group", "Maplesoft"]);
+  assert.deepEqual(conversationalCompanyNames("Widgets, Inc."), ["Widgets, Inc.", "Widgets"]);
+  assert.deepEqual(conversationalCompanyNames("The Group"), ["The Group"]);
+  assert.deepEqual(conversationalCompanyNames("Burnet, Duckworth & Palmer"), ["Burnet, Duckworth & Palmer"]);
+  assert.equal(conversationalCompanyNames("Maple").includes("Maplesoft"), false);
+  for (const [full, short] of LEGAL_NAMES) {
+    const names = conversationalCompanyNames(full);
+    assert.equal(names[0], full, full);
+    assert.equal(names.includes(short), true, `${full} -> ${short}`);
+    assert.equal(names.includes("OtherCo"), false, full);
+    assert.equal(names.includes("Bar"), false, full);
+    assert.equal(names.includes("Bar Holdings"), false, full);
+  }
+});
+
+test("shortened company names pass hooked and no-hook checks, and a different name does not", () => {
+  const spoken = [MAPLESOFT, "Maplesoft Group", "Maplesoft"] as const;
+  for (const company of spoken) {
+    for (const variantId of STYLE_VARIANT_IDS) {
+      const letter = fillApprovedVariant(variantId, { company, firstName: "Ada", hook: MAPLESOFT_HOOK });
+      assert.ok(letter, `${variantId} ${company}`);
+      const check = approvedVariantCheck({
+        variantId,
+        subject: letter.subject,
+        body: letter.body,
+        company: MAPLESOFT,
+        firstName: "Ada",
+        hook: MAPLESOFT_SOURCE,
+      });
+      assert.equal(check.ok, true, `${variantId} ${company}: ${check.ok ? "" : check.reasons.join("; ")}`);
+      const voice = humanizerCheck(
+        letter.subject,
+        letter.body,
+        { hookText: MAPLESOFT_SOURCE },
+        { org: MAPLESOFT, buyerName: "Ada North", hook: { text: MAPLESOFT_SOURCE } },
+        variantId,
+      );
+      assert.equal(voice.pass, true, `${variantId} ${company}: ${voice.notes.join("; ")}`);
+      assert.equal(voice.notes.some((note) => note.includes("specific reference")), false, company);
+    }
+    for (const variantId of NO_HOOK_VARIANT_IDS) {
+      const letter = fillApprovedVariant(variantId, { company, firstName: "Ada" });
+      assert.ok(letter, `${variantId} ${company}`);
+      const check = approvedVariantCheck({
+        variantId,
+        subject: letter.subject,
+        body: letter.body,
+        company: MAPLESOFT,
+        firstName: "Ada",
+      });
+      assert.equal(check.ok, true, `${variantId} ${company}: ${check.ok ? "" : check.reasons.join("; ")}`);
+      const voice = humanizerCheck(
+        letter.subject,
+        letter.body,
+        { sourcedFact: MAPLESOFT },
+        { org: MAPLESOFT, buyerName: "Ada North" },
+        variantId,
+      );
+      assert.equal(voice.pass, true, `${variantId} ${company}: ${voice.notes.join("; ")}`);
+    }
+  }
+
+  const other = fillApprovedVariant("us-v3-question", { company: "OtherCo", firstName: "Ada", hook: MAPLESOFT_HOOK });
+  assert.ok(other);
+  const unrelated = approvedVariantCheck({
+    variantId: "us-v3-question",
+    subject: other.subject,
+    body: other.body,
+    company: MAPLESOFT,
+    firstName: "Ada",
+    hook: MAPLESOFT_SOURCE,
+  });
+  assert.equal(unrelated.ok, false);
+  if (!unrelated.ok) assert.match(unrelated.reasons.join(" "), /approved template/);
+
+  const short = fillApprovedVariant("us-v3-question", { company: "Maplesoft", firstName: "Ada", hook: MAPLESOFT_HOOK });
+  const mid = fillApprovedVariant("us-v3-question", { company: "Maplesoft Group", firstName: "Ada", hook: MAPLESOFT_HOOK });
+  assert.ok(short && mid);
+  const mixed = approvedVariantCheck({
+    variantId: "us-v3-question",
+    subject: short.subject,
+    body: mid.body,
+    company: MAPLESOFT,
+    firstName: "Ada",
+  });
+  assert.equal(mixed.ok, false);
+  if (!mixed.ok) assert.match(mixed.reasons.join(" "), /approved template/);
+
+  const bare = humanizerCheck(
+    short.subject,
+    short.body,
+    { hookText: MAPLESOFT_SOURCE },
+    { hook: { text: MAPLESOFT_SOURCE } },
+    "us-v3-question",
+  );
+  assert.equal(bare.notes.some((note) => note.includes("specific reference")), true);
+
+  for (const [full, shortName] of LEGAL_NAMES) {
+    for (const variantId of ["us-v2-direct", "us-v2-direct-nh"] as const) {
+      const hooked = variantId === "us-v2-direct";
+      const letter = fillApprovedVariant(variantId, {
+        company: shortName,
+        firstName: "Ada",
+        hook: hooked ? "I saw the team celebrated its 30th anniversary." : undefined,
+      });
+      assert.ok(letter, `${variantId} ${full}`);
+      const check = approvedVariantCheck({
+        variantId,
+        subject: letter.subject,
+        body: letter.body,
+        company: full,
+        firstName: "Ada",
+      });
+      assert.equal(check.ok, true, `${variantId} ${full}: ${check.ok ? "" : check.reasons.join("; ")}`);
+      const voice = hooked
+        ? humanizerCheck(
+            letter.subject,
+            letter.body,
+            { hookText: "The team marked 30 years together." },
+            { org: full, buyerName: "Ada North", hook: { text: "The team marked 30 years together." } },
+            variantId,
+          )
+        : humanizerCheck(letter.subject, letter.body, { sourcedFact: full }, { org: full, buyerName: "Ada North" }, variantId);
+      assert.equal(voice.pass, true, `${variantId} ${full}: ${voice.notes.join("; ")}`);
+    }
+  }
 });

@@ -7,6 +7,7 @@ import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cocoLetter, letterParagraph, noHookLetter, renderCocoLetter } from "./coco-letter.ts";
+import { fillApprovedVariant } from "./coco-variants.ts";
 import { RETIRED_NO_HOOK_OPENER } from "./coco-no-hook.ts";
 import { runFooterScan, STORED_FOOTER_REASON } from "./footer-scan.ts";
 import { mainStoredFooterBlock } from "./historical-footers.ts";
@@ -41,6 +42,7 @@ import { consentHistoryPointer, consentSendSnapshot, consentSendSnapshotHash } f
 import { LeadCardActions, emptyCoco } from "./lead-card-view.ts";
 import { readConsentWrite, EVIDENCE_NOT_RECORDED, consentDesk, consentSendRefusal } from "./lead-consent.ts";
 import { resolveConsentConflictRecord, writeStampedCardConsent } from "./lead-consent-write.ts";
+import { wordCount } from "./lead-copy.ts";
 import { edmontonToday, type Company } from "./lead-score.ts";
 import { emptyBook, LEADS_KEY, useRedisClientForTests, type LeadsRedis } from "./leads-book.ts";
 import { HUMAN_SEND_FROM, buildOutreachRfc822, outreachMessageId, renderOutreachParts } from "./outreach-rfc822.ts";
@@ -50,11 +52,13 @@ import {
   DefiniteSendFailure,
   humanSendCapKey,
   humanSendClaimKey,
+  assessOutreachSend,
   previewOutreach,
   sendOutreachCurrent,
   sendOutreachNow,
   setHumanSendModeForTests,
   useBeforeOutreachSendRawForTests,
+  type GateSnapshot,
 } from "./outreach-send.ts";
 import { evalBookScript, redisLockStore } from "./redis-fake.ts";
 
@@ -2938,5 +2942,114 @@ describe("human outreach send", { concurrency: 1 }, () => {
     assert.ok(row);
     assert.equal(row.result, "refused");
     assert.equal((row.rules ?? []).some((rule) => rule.includes("The hook attribution doesn't match its source.")), true);
+  });
+
+  test("a shortened Maplesoft name is ready to send, and a generic letter is not", async () => {
+    const org = "Maplesoft Group, an SEB Company";
+    const rewrite = "I saw Maplesoft Group celebrated its 30th anniversary.";
+    const source = "Maplesoft Group marked 30 years with its team.";
+    const gates = (): GateSnapshot => ({
+      mode: null,
+      halt: null,
+      cocoDraft: null,
+      humanizer: null,
+      qualifying: null,
+      dnc: null,
+      consent: null,
+      unsubscribe: null,
+      touch: null,
+      contentHash: null,
+      account: null,
+      idempotency: null,
+      cap: null,
+    });
+    const redis = memoryRedis();
+    useRedisClientForTests(redis as unknown as LeadsRedis);
+    for (const companyName of [org, "Maplesoft Group", "Maplesoft"]) {
+      const letter = fillApprovedVariant("us-v3-question", { company: companyName, firstName: "Ada", hook: rewrite });
+      assert.ok(letter, companyName);
+      const card = company({
+        id: `maplesoft-${companyName.length}`,
+        org,
+        domain: "maplesoft.example",
+        email: "ada@maplesoft.example",
+        buyerName: "Ada North",
+        hook: { text: source, sourceUrl: "https://maplesoft.example/news", sourceDate: "2026-06-01", kind: "news" },
+      });
+      await redis.set("unearth:leads:v1", { ...emptyBook(), companies: [card] });
+      await redis.hset(HUNTER_OUTREACH_KEY, {
+        [card.id]: JSON.stringify({
+          cardId: card.id,
+          touches: 0,
+          events: [],
+          drafts: {
+            "1": { subject: letter.subject, body: letter.body, experimentId: "exp-1", variantId: "us-v3-question" },
+          },
+        }),
+      });
+      const preview = await previewOutreach(card.id, 1);
+      const snapshot = gates();
+      const assessed = await assessOutreachSend({
+        redis: redis as unknown as LeadsRedis,
+        cardId: card.id,
+        touch: 1,
+        contentHash: preview.contentHash,
+        accountEmail: HUMAN_SEND_ACCOUNT,
+        gates: snapshot,
+      });
+      assert.equal(assessed.ok, true, `${companyName}: ${assessed.reason} ${assessed.rules.join("; ")}`);
+      assert.equal(snapshot.humanizer, true, companyName);
+    }
+
+    let generic = [
+      "Hi Ada,",
+      "",
+      "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+      "",
+      "I am writing because a few days away from the office can help people talk. This note names no workplace.",
+      "",
+      "The coulees and hoodoos make that easier than a meeting room does. We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience, skills that matter at work and in life, and ones we all forget now and then. Each evening ends at Basecamp, our retreat centre in downtown Drumheller.",
+      "",
+      "We're taking bookings for 2027 now. If you'd like to hear more, just reply.",
+      "",
+      "Kind regards,",
+      "Chris",
+    ].join("\n");
+    while (wordCount(generic) < 120) {
+      generic = generic.replace("\n\nKind regards,", " A quiet day outside is enough time to talk.\n\nKind regards,");
+    }
+    const card = company({
+      id: "generic-letter",
+      org,
+      domain: "maplesoft.example",
+      email: "ada@maplesoft.example",
+      buyerName: "Ada North",
+      hook: { text: source, sourceUrl: "https://maplesoft.example/news", sourceDate: "2026-06-01", kind: "news" },
+    });
+    await redis.set("unearth:leads:v1", { ...emptyBook(), companies: [card] });
+    await redis.hset(HUNTER_OUTREACH_KEY, {
+      [card.id]: JSON.stringify({
+        cardId: card.id,
+        touches: 0,
+        events: [],
+        drafts: {
+          "1": { subject: "A note for the team", body: generic, experimentId: "exp-1", variantId: "us-v3-question" },
+        },
+      }),
+    });
+    const preview = await previewOutreach(card.id, 1);
+    const snapshot = gates();
+    const assessed = await assessOutreachSend({
+      redis: redis as unknown as LeadsRedis,
+      cardId: card.id,
+      touch: 1,
+      contentHash: preview.contentHash,
+      accountEmail: HUMAN_SEND_ACCOUNT,
+      gates: snapshot,
+    });
+    assert.equal(assessed.ok, false);
+    assert.equal(assessed.reason, "humanizer");
+    assert.equal(snapshot.humanizer, false);
+    assert.equal(assessed.rules.some((rule) => rule.includes("specific reference")), true, assessed.rules.join("; "));
   });
 });
