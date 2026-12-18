@@ -4,6 +4,7 @@
  * The stored letters are plain text. The website link is added at render time from VARIANT_SITE_URL.
  */
 
+import { conversationalCompanyNames } from "./company-name.ts";
 import { draftLeaksInternal, draftMentionsTessAndI, emDashOutsideQuotes, usableFirstName } from "./coco-letter.ts";
 import { LETTER_SIGN_OFF } from "./coco-no-hook.ts";
 import { draftHasPrice, letterForWordCount, wordCount } from "./lead-copy.ts";
@@ -204,9 +205,34 @@ function hookedShell(variantId: StyleVariantId, slots: { company: string; firstN
   return { subject, prefix, suffix };
 }
 
+function matchHookedCompany(
+  variantId: StyleVariantId,
+  subject: string,
+  body: string,
+  company: string,
+  firstName: string | undefined,
+  leakOrg: string,
+): HookedVariantMatch {
+  const shell = hookedShell(variantId, { company, firstName });
+  if (!shell) return { ok: false, reason: "The variant slots are incomplete." };
+  const shownSubject = subject.replace(/\r\n/g, "\n").trim();
+  const letter = body.replace(/\r\n/g, "\n").trim();
+  const suffixAt = letter.length - shell.suffix.length;
+  if (shownSubject !== shell.subject || !letter.startsWith(shell.prefix) || suffixAt < shell.prefix.length || !letter.endsWith(shell.suffix)) {
+    return { ok: false, reason: "The letter does not match the approved template." };
+  }
+  const hook = letter.slice(shell.prefix.length, suffixAt);
+  if (!hook.trim()) return { ok: false, reason: "The hook slot is empty." };
+  if (hook.includes("{") || hook.includes("}")) return { ok: false, reason: "The hook slot is still {hook}." };
+  if (hook.includes("<")) return { ok: false, reason: "The letter does not match the approved template." };
+  if (draftLeaksInternal(hook, leakOrg)) return { ok: false, reason: "The hook slot has internal notes." };
+  return { ok: true, hook };
+}
+
 /**
  * Hooked variants only. The subject and the text around `{hook}` have to be the approved template.
- * The slot may be a natural sentence. It has to be non-empty, not `{hook}`, and not an internal note.
+ * `{company}` may be the card org or one shorter conversational form, and the same form in every slot.
+ * The hook slot may be a natural sentence. It has to be non-empty, not `{hook}`, and not an internal note.
  */
 export function matchHookedVariantLetter(input: {
   variantId: string;
@@ -216,25 +242,55 @@ export function matchHookedVariantLetter(input: {
   firstName?: string;
 }): HookedVariantMatch {
   if (!isStyleVariantId(input.variantId)) return { ok: false, reason: "Variant id is not one of the approved variants." };
-  const shell = hookedShell(input.variantId, input);
-  if (!shell) return { ok: false, reason: "The variant slots are incomplete." };
-  const subject = input.subject.replace(/\r\n/g, "\n").trim();
-  const letter = input.body.replace(/\r\n/g, "\n").trim();
-  const suffixAt = letter.length - shell.suffix.length;
-  if (subject !== shell.subject || !letter.startsWith(shell.prefix) || suffixAt < shell.prefix.length || !letter.endsWith(shell.suffix)) {
-    return { ok: false, reason: "The letter does not match the approved template." };
+  const names = conversationalCompanyNames(input.company);
+  if (names.length === 0) return { ok: false, reason: "The variant slots are incomplete." };
+  const failures: Array<{ ok: false; reason: string }> = [];
+  for (const company of names) {
+    const result = matchHookedCompany(input.variantId, input.subject, input.body, company, input.firstName, input.company);
+    if (result.ok) return result;
+    failures.push(result);
   }
-  const hook = letter.slice(shell.prefix.length, suffixAt);
-  if (!hook.trim()) return { ok: false, reason: "The hook slot is empty." };
-  if (hook.includes("{") || hook.includes("}")) return { ok: false, reason: "The hook slot is still {hook}." };
-  if (hook.includes("<")) return { ok: false, reason: "The letter does not match the approved template." };
-  if (draftLeaksInternal(hook, input.company)) return { ok: false, reason: "The hook slot has internal notes." };
-  return { ok: true, hook };
+  const specific = failures.find(
+    (item) => item.reason !== "The letter does not match the approved template." && item.reason !== "The variant slots are incomplete.",
+  );
+  return specific ?? failures[0] ?? { ok: false, reason: "The letter does not match the approved template." };
 }
 
 /**
- * No-hook variants have to match the approved text with the name and company filled in.
+ * No-hook variants only. Subject and body have to be the approved letter for one conversational company name.
+ * A subject that uses one form and a body that uses another does not match.
+ */
+export function matchNoHookVariantLetter(input: {
+  variantId: string;
+  subject: string;
+  body: string;
+  company: string;
+  firstName?: string;
+}): { ok: true } | { ok: false; reason: string } {
+  if (!isNoHookVariantId(input.variantId)) return { ok: false, reason: "Variant id is not one of the approved variants." };
+  const names = conversationalCompanyNames(input.company);
+  const subject = input.subject.replace(/\r\n/g, "\n").trim();
+  const body = input.body.replace(/\r\n/g, "\n").trim();
+  let sawFill = false;
+  let sawSubject = false;
+  for (const company of names) {
+    const filled = fillApprovedVariant(input.variantId, { company, firstName: input.firstName });
+    if (!filled) continue;
+    sawFill = true;
+    const subjectOk = subject === filled.subject;
+    const bodyOk = body === filled.body;
+    if (subjectOk && bodyOk) return { ok: true };
+    if (subjectOk) sawSubject = true;
+  }
+  if (!sawFill) return { ok: false, reason: "The variant slots are incomplete." };
+  if (sawSubject) return { ok: false, reason: "Body is not the approved variant text." };
+  return { ok: false, reason: "Subject is not the approved variant subject." };
+}
+
+/**
+ * No-hook variants have to match the approved text with the name and one conversational company name filled in.
  * Hooked variants keep that text around `{hook}`. The slot may be a natural sentence.
+ * Subject and body have to use the same company form.
  */
 export function approvedVariantCheck(input: {
   variantId: string;
@@ -250,12 +306,8 @@ export function approvedVariantCheck(input: {
     const slot = matchHookedVariantLetter(input);
     if (!slot.ok) reasons.push(slot.reason);
   } else {
-    const filled = fillApprovedVariant(input.variantId, { company: input.company, firstName: input.firstName, hook: input.hook });
-    if (!filled) reasons.push("The variant slots are incomplete.");
-    else {
-      if (input.subject.trim() !== filled.subject) reasons.push("Subject is not the approved variant subject.");
-      if (input.body.replace(/\r\n/g, "\n").trim() !== filled.body) reasons.push("Body is not the approved variant text.");
-    }
+    const slot = matchNoHookVariantLetter(input);
+    if (!slot.ok) reasons.push(slot.reason);
   }
   const text = `${input.subject}\n${input.body}`;
   if (draftHasPrice(text)) reasons.push("The letter has a price.");

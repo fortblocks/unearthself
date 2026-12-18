@@ -368,7 +368,7 @@ export function LeadCardActions({
     subject,
     body,
     coco.voiceReference ?? { hookText: coco.letterHook, signalNote: coco.letterSignal },
-    { hook: { text: coco.cardHook } },
+    { org: coco.org, buyerName: coco.buyerName, hook: { text: coco.cardHook } },
     coco.variantId,
   );
   const badGreeting = greetingNameCheck(body);

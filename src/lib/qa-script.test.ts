@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { fillApprovedVariant, NO_HOOK_VARIANT_IDS, STYLE_VARIANT_IDS } from "./coco-variants.ts";
+import { approvedVariantCheck, fillApprovedVariant, NO_HOOK_VARIANT_IDS, STYLE_VARIANT_IDS } from "./coco-variants.ts";
 import { humanizerCheck } from "./humanizer.ts";
 import { handleHunterRead } from "./hunter-read.ts";
-import { HUNTER_OUTREACH_KEY, handleOutreach, unsubscribeUrl } from "./hunter-outreach.ts";
+import { HUNTER_OUTREACH_KEY, cocoJoin, handleOutreach, unsubscribeUrl, type OutreachRecord } from "./hunter-outreach.ts";
 import { QA_LOG_KEY } from "./hunter-config.ts";
 import { wordCount } from "./lead-copy.ts";
 import { emptyCoco, LeadCardActions, qaBadgeLabel } from "./lead-card-view.ts";
@@ -1781,6 +1781,201 @@ describe("deterministic QA script", { concurrency: 1 }, () => {
       assert.equal(editedPayload.qa?.failedRules.includes("Q8"), true);
       assert.equal(editedPayload.checked, false);
       assert.equal(editedPayload.cocoDraft, "drafted");
+    } finally {
+      if (priorCards == null) delete process.env.HUNTER_CARDS_TOKEN;
+      else process.env.HUNTER_CARDS_TOKEN = priorCards;
+    }
+  });
+
+  test("a shortened Maplesoft name passes Q8, the humanizer, the live banner, and the outreach check", async () => {
+    const org = "Maplesoft Group, an SEB Company";
+    const rewrite = "I saw Maplesoft Group celebrated its 30th anniversary.";
+    const source = "Maplesoft Group marked 30 years with its team.";
+    const hook = { text: source, sourceUrl: "https://maplesoft.example/news", sourceDate: "2026-06-01", kind: "news" as const };
+    const priorCards = process.env.HUNTER_CARDS_TOKEN;
+    process.env.HUNTER_CARDS_TOKEN = CARDS;
+    try {
+      for (const companyName of [org, "Maplesoft Group", "Maplesoft"]) {
+        const letter = fillApprovedVariant("us-v3-question", { company: companyName, firstName: FIRST, hook: rewrite });
+        assert.ok(letter, companyName);
+        const voice = humanizerCheck(
+          letter.subject,
+          letter.body,
+          { hookText: source },
+          { org, buyerName: "Ada North", hook: { text: source } },
+          "us-v3-question",
+        );
+        assert.equal(voice.pass, true, `${companyName}: ${voice.notes.join("; ")}`);
+        const qa = runQaScript(
+          passInput({
+            variantId: "us-v3-question",
+            companyName: org,
+            subject: letter.subject,
+            body: letter.body,
+            firstName: FIRST,
+            hook,
+          }),
+        );
+        assert.equal(qa.status, "PASS", `${companyName}: ${qa.reasons.map((item) => item.reason).join("; ")}`);
+        assert.equal(qa.failedRules.includes("Q8"), false, companyName);
+
+        const posted = await postDraft({
+          id: `maplesoft-${companyName.length}`,
+          variantId: "us-v3-question",
+          subject: letter.subject,
+          body: letter.body,
+          org,
+          hook,
+        });
+        assert.equal(posted.response.status, 200, companyName);
+        const payload = (await posted.response.json()) as DraftPayload;
+        assert.equal(payload.checked, true, `${companyName}: ${payload.qa?.reasons.map((item) => item.reason).join("; ")}`);
+        assert.equal(payload.qa?.passed, true, companyName);
+        assert.equal(payload.cocoDraft, "checked", companyName);
+        const record = JSON.parse(posted.redis.hashes.get(HUNTER_OUTREACH_KEY)?.[posted.card.id] ?? "null") as OutreachRecord;
+        const view = cocoJoin(posted.card, record, [], TODAY);
+        assert.equal(view.org, org, companyName);
+        assert.equal(view.buyerName, "Ada North", companyName);
+        assert.equal(view.variantId, "us-v3-question", companyName);
+        assert.equal(view.humanizerPass, true, `${companyName}: ${view.humanizerNotes.join("; ")}`);
+        const html = renderToStaticMarkup(
+          createElement(LeadCardActions, {
+            cardId: posted.card.id,
+            coco: view,
+            subject: letter.subject,
+            body: letter.body,
+          }),
+        );
+        assert.equal(html.includes("This letter is not ready to send."), false, companyName);
+        assert.equal(html.includes("The letter needs one specific reference to this company or role."), false, companyName);
+      }
+
+      const other = fillApprovedVariant("us-v3-question", { company: "OtherCo", firstName: FIRST, hook: rewrite });
+      assert.ok(other);
+      const unrelated = approvedVariantCheck({
+        variantId: "us-v3-question",
+        subject: other.subject,
+        body: other.body,
+        company: org,
+        firstName: FIRST,
+        hook: source,
+      });
+      assert.equal(unrelated.ok, false);
+      const unrelatedQa = runQaScript(
+        passInput({
+          variantId: "us-v3-question",
+          companyName: org,
+          subject: other.subject,
+          body: other.body,
+          hook,
+        }),
+      );
+      assert.equal(unrelatedQa.failedRules.includes("Q8"), true);
+      assert.match(unrelatedQa.reasons.map((item) => item.reason).join(" "), /approved template/);
+
+      const short = fillApprovedVariant("us-v3-question", { company: "Maplesoft", firstName: FIRST, hook: rewrite });
+      const mid = fillApprovedVariant("us-v3-question", { company: "Maplesoft Group", firstName: FIRST, hook: rewrite });
+      assert.ok(short && mid);
+      const mixed = runQaScript(
+        passInput({
+          variantId: "us-v3-question",
+          companyName: org,
+          subject: short.subject,
+          body: mid.body,
+          hook,
+        }),
+      );
+      assert.equal(mixed.failedRules.includes("Q8"), true);
+
+      let generic = [
+        "Hi Ada,",
+        "",
+        "I'm Chris, one of the founders of Unearth Self, and we run team retreats in Drumheller, Alberta, in the Canadian Badlands.",
+        "",
+        "I am writing because a few days away from the office can help people talk. This note names no workplace.",
+        "",
+        "The coulees and hoodoos make that easier than a meeting room does. We build our days around PACE, a retreat concept based on Play, Adaptability, Connection and Experience, skills that matter at work and in life, and ones we all forget now and then. Each evening ends at Basecamp, our retreat centre in downtown Drumheller.",
+        "",
+        "We're taking bookings for 2027 now. If you'd like to hear more, just reply.",
+        "",
+        "Kind regards,",
+        "Chris",
+      ].join("\n");
+      while (wordCount(generic) < 120) {
+        generic = generic.replace("\n\nKind regards,", " A quiet day outside is enough time to talk.\n\nKind regards,");
+      }
+      assert.ok(wordCount(generic) <= 180, String(wordCount(generic)));
+      const genericVoice = humanizerCheck(
+        "A note for the team",
+        generic,
+        { hookText: source },
+        { org, buyerName: "Ada North", hook: { text: source } },
+        "us-v3-question",
+      );
+      assert.equal(genericVoice.pass, false);
+      assert.equal(genericVoice.notes.some((note) => note.includes("specific reference")), true, genericVoice.notes.join("; "));
+      const genericHtml = renderToStaticMarkup(
+        createElement(LeadCardActions, {
+          cardId: "generic",
+          coco: emptyCoco({
+            stage: "draft-ready",
+            stageLabel: "Draft ready",
+            touch: 1,
+            variantId: "us-v3-question",
+            org,
+            buyerName: "Ada North",
+            letterHook: source,
+            cardHook: source,
+            subject: "A note for the team",
+            body: generic,
+          }),
+          subject: "A note for the team",
+          body: generic,
+        }),
+      );
+      assert.equal(genericHtml.includes("This letter is not ready to send."), true);
+      assert.equal(genericHtml.includes("The letter needs one specific reference to this company or role."), true);
+
+      const legalHook = "I saw the team celebrated its 30th anniversary.";
+      const legalSource = { text: "The team marked 30 years together.", sourceUrl: "https://example.com/news", sourceDate: "2026-06-01" };
+      const legalNames: Array<[string, string]> = [
+        ["Acme Widgets, Inc.", "Acme Widgets"],
+        ["North Line Ltd.", "North Line"],
+        ["Harbor Corp.", "Harbor"],
+        ["Bright Path LLC", "Bright Path"],
+        ["Summit LLP", "Summit"],
+        ["Prairie ULC", "Prairie"],
+        ["Field Co.", "Field"],
+        ["Alpine PLC", "Alpine"],
+        ["Keller GmbH", "Keller"],
+        ["Foo Labs, a division of Bar Holdings", "Foo Labs"],
+      ];
+      for (const [full, shortName] of legalNames) {
+        for (const variantId of ["us-v2-direct", "us-v2-direct-nh"] as const) {
+          const hooked = variantId === "us-v2-direct";
+          const letter = fillApprovedVariant(variantId, {
+            company: shortName,
+            firstName: FIRST,
+            hook: hooked ? legalHook : undefined,
+          });
+          assert.ok(letter, `${variantId} ${full}`);
+          const result = runQaScript(
+            passInput({
+              variantId,
+              companyName: full,
+              domain: "example.com",
+              email: "ada@example.com",
+              subject: letter.subject,
+              body: letter.body,
+              firstName: FIRST,
+              hook: hooked ? legalSource : null,
+              noFact: !hooked,
+            }),
+          );
+          assert.equal(result.status, "PASS", `${variantId} ${full}: ${result.reasons.map((item) => item.reason).join("; ")}`);
+          assert.equal(result.failedRules.includes("Q8"), false, `${variantId} ${full}`);
+        }
+      }
     } finally {
       if (priorCards == null) delete process.env.HUNTER_CARDS_TOKEN;
       else process.env.HUNTER_CARDS_TOKEN = priorCards;

@@ -2198,6 +2198,10 @@ export type CocoJoin = {
   voiceReference?: LetterReference;
   /** Approved variant id on the stored draft. The desk humanizer uses it for the values exception. */
   variantId?: string;
+  /** Card org. The live humanizer needs it to accept a shortened company name. */
+  org?: string;
+  /** Card contact. The live humanizer needs the given name for the greeting slot. */
+  buyerName?: string;
   /** Deterministic QA script result for the stored draft. Absent until a checked draft is stored. */
   qa?: QaResult;
 };
@@ -2279,6 +2283,8 @@ export function cocoJoin(company: Company, record: OutreachRecord | null, dnc: D
     letterSignal: specifics.signalNote,
     voiceReference,
     variantId: draft?.variantId,
+    org: company.org,
+    buyerName: company.buyerName,
     qa: readStoredQa(draft?.qa),
   };
 }
