@@ -26,6 +26,7 @@ import {
   draftPollDecision,
   emptyCoco,
   LeadCardActions,
+  qaBadgeLabel,
 } from "@/lib/lead-card-view";
 import type { CocoJoin } from "@/lib/hunter-outreach";
 import { CONSENT_LEGACY_UNSTAMPED, consentDesk } from "@/lib/lead-consent";
@@ -895,6 +896,14 @@ function CompanyRow({
           ) : null}
           {cocoById[company.id]?.stage === "draft-ready" ? (
             <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">Draft ready</span>
+          ) : null}
+          {qaBadgeLabel(cocoById[company.id]?.qa) ? (
+            <span
+              className="mt-1 inline-flex border border-line bg-paper px-1.5 py-0.5 text-xs font-semibold normal-case tracking-normal text-coal"
+              data-qa-badge={cocoById[company.id]?.qa?.status === "HOLD" ? "hold" : "pass"}
+            >
+              {qaBadgeLabel(cocoById[company.id]?.qa)}
+            </span>
           ) : null}
           {company.cocoDraft && company.cocoDraft !== "checked" ? (
             <span className="mt-1 block text-xs font-normal normal-case tracking-normal text-shale">

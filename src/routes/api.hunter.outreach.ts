@@ -24,7 +24,10 @@ import { handleOutreach } from "@/lib/hunter-outreach";
  *   "checked": true
  * }
  * checked true means the Copy Humanizer pass is done and the card becomes checked.
- * Omit checked, or send false, and the card becomes drafted.
+ * checked true also runs the deterministic QA script on the stored draft.
+ * The response then includes qa.status of PASS or HOLD, plus failedRules.
+ * The script does not send mail, does not change the letter, and does not message anyone.
+ * Omit checked, or send false, and the card becomes drafted. QA does not run.
  * Bots draft only. sent, followup_sent, send_approved, and send_withdrawn are refused.
  * Chris sends from /admin.
  */

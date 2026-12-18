@@ -429,6 +429,7 @@ export function LeadCardActions({
       skip.status ? createElement("p", { className: "mt-1 text-sm text-shale" }, skip.status) : null,
       skip.note ? createElement("p", { className: "mt-1 text-sm text-coal" }, skip.note) : null,
     ),
+    qaBadge(coco.qa),
     waitReason ? flaggedPanel(waitReason) : wait ? draftingPanel(wait) : null,
     coco.blocked.length > 0
       ? createElement(
@@ -669,6 +670,38 @@ function spinner() {
       strokeWidth: "2",
       strokeLinecap: "round",
     }),
+  );
+}
+
+/** Short mark for the leads list and the open card. Details stay on the open card. */
+export function qaBadgeLabel(qa: CocoJoin["qa"]): string {
+  if (!qa) return "";
+  if (qa.status === "PASS") return "QA pass";
+  const rules = qa.failedRules.filter(Boolean).join(", ");
+  return rules ? `QA hold (${rules})` : "QA hold";
+}
+
+function qaBadge(qa: CocoJoin["qa"]) {
+  const label = qaBadgeLabel(qa);
+  if (!qa || !label) return null;
+  const hold = qa.status === "HOLD";
+  return createElement(
+    "div",
+    { className: "mt-3", "data-qa-badge": hold ? "hold" : "pass" },
+    createElement(
+      "p",
+      { className: "inline-flex items-center border border-line bg-paper px-2 py-1 text-xs font-semibold text-coal" },
+      label,
+    ),
+    hold
+      ? createElement(
+          "ul",
+          { className: "mt-2 space-y-1", "data-qa-reasons": "true" },
+          qa.reasons.map((item, index) =>
+            createElement("li", { key: `${item.rule}-${index}`, className: "text-sm text-coal" }, `${item.rule}: ${item.reason}`),
+          ),
+        )
+      : null,
   );
 }
 

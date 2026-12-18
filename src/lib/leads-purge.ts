@@ -8,8 +8,8 @@
  * happens only after that archive is stored and a backup of the current raw
  * book is stored. A later saveBook or replace still refuses the same drop.
  *
- * The 11 sent cards stay as stored objects. Outreach, do-not-contact, and the
- * send log are not read or written here.
+ * The 11 sent cards stay as stored objects. Outreach, do-not-contact, the
+ * send log, and the QA log are not read or written here.
  * GET stores a backup and downloads it. POST is a dry run unless confirm is true.
  * The token is checked by the route. Nothing here reads or logs a secret.
  */
@@ -17,7 +17,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { consentLogBlocksRemoval } from "./consent-conflict.ts";
 import { buildDefaultCampaign, HUNTER_CAMPAIGN_KEY, loadCampaignState } from "./hunter-campaign.ts";
-import { HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY } from "./hunter-config.ts";
+import { HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY, QA_LOG_KEY } from "./hunter-config.ts";
 import { edmontonToday, normalizeDomain, type Company } from "./lead-score.ts";
 import {
   acquireBookLock,
@@ -54,7 +54,7 @@ export const LEADS_PURGE_LOG_KEY = "unearth:leads:purge-log:v1";
 export const PURGE_OUTREACH_KEY = "unearth:hunter:outreach:v1";
 
 /** Keys this operation must not write. Tests compare these strings with the live key constants. */
-export const PURGE_UNTOUCHED_KEYS = [PURGE_OUTREACH_KEY, HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY] as const;
+export const PURGE_UNTOUCHED_KEYS = [PURGE_OUTREACH_KEY, HUNTER_DNC_KEY, HUMAN_SEND_LOG_KEY, QA_LOG_KEY] as const;
 
 const NO_STORE = { "cache-control": "no-store" };
 const MAX_BODY_BYTES = 2048;
